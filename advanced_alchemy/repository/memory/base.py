@@ -61,7 +61,6 @@ from advanced_alchemy.repository.typing import (
     MISSING,
     ModelT,
 )
-from advanced_alchemy.utils.deprecation import warn_deprecation
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Mapper
@@ -133,19 +132,6 @@ class InMemoryStore(Generic[T]):
 
     def get_all(self) -> List[T]:
         return list(self._store.values())
-
-    def list(self) -> List[T]:
-        """.. deprecated:: 1.10.0
-        Use :meth:`get_all` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_all",
-        )
-        return self.get_all()
 
     def remove_all(self) -> None:
         self._store = {}

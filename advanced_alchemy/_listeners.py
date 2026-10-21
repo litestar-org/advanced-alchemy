@@ -15,12 +15,9 @@ from sqlalchemy.util.concurrency import await_only, in_greenlet
 from advanced_alchemy.types.file_object import (
     FileObject,
     FileObjectSessionTracker,
-    StorageRegistry,
     StoredObject,
 )
 from advanced_alchemy.types.mutables import MutableList
-from advanced_alchemy.utils.deprecation import warn_deprecation
-from advanced_alchemy.utils.sync_tools import is_async_context as _is_async_context_util
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import async_scoped_session
@@ -87,53 +84,6 @@ def get_file_tracker(
         tracker = FileObjectSessionTracker(raise_on_error=raise_on_error)
         session.info[_FILE_TRACKER_KEY] = tracker
     return tracker
-
-
-def set_async_context(is_async: bool = True) -> None:  # noqa: ARG001
-    """Set the async context flag.
-
-    .. deprecated:: 1.9.0
-        This function is no longer needed as listeners are now explicitly sync or async.
-    """
-    warn_deprecation(
-        version="1.9.0",
-        deprecated_name="set_async_context",
-        kind="function",
-        removal_in="2.0.0",
-        info="Listeners are now explicitly sync or async, so this context flag is no longer needed.",
-    )
-
-
-def reset_async_context(token: Any) -> None:  # noqa: ARG001
-    """Reset the async context flag using the provided token.
-
-    .. deprecated:: 1.9.0
-        This function is no longer needed as listeners are now explicitly sync or async.
-    """
-    warn_deprecation(
-        version="1.9.0",
-        deprecated_name="reset_async_context",
-        kind="function",
-        removal_in="2.0.0",
-        info="Listeners are now explicitly sync or async, so this context flag is no longer needed.",
-    )
-
-
-def is_async_context() -> bool:
-    """Check if we're in an async context.
-
-    .. deprecated:: 1.9.0
-        This function is no longer needed as listeners are now explicitly sync or async.
-    """
-    warn_deprecation(
-        version="1.9.0",
-        deprecated_name="is_async_context",
-        kind="function",
-        removal_in="2.0.0",
-        alternative="advanced_alchemy.utils.sync_tools.is_async_context",
-        info="This function in `_listeners` is deprecated. Use the utility in `sync_tools` or relying on explicit listener classes.",
-    )
-    return _is_async_context_util()
 
 
 class FileObjectInspector:
@@ -400,54 +350,6 @@ class AsyncFileObjectListener(BaseFileObjectListener):
         _register_session_async_task(session, t)
         if in_greenlet():
             await_only(t)
-
-
-class FileObjectListener(SyncFileObjectListener, AsyncFileObjectListener):
-    """Legacy FileObject listener that handles both sync and async via runtime checks.
-
-    .. deprecated:: 1.9.0
-        Use :class:`SyncFileObjectListener` or :class:`AsyncFileObjectListener` instead.
-    """
-
-    @classmethod
-    def after_commit(cls, session: Session) -> None:
-        if is_async_context():
-            AsyncFileObjectListener.after_commit(session)
-        else:
-            SyncFileObjectListener.after_commit(session)
-
-    @classmethod
-    def after_rollback(cls, session: Session) -> None:
-        if is_async_context():
-            AsyncFileObjectListener.after_rollback(session)
-        else:
-            SyncFileObjectListener.after_rollback(session)
-
-
-def setup_file_object_listeners(registry: Optional[StorageRegistry] = None) -> None:  # noqa: ARG001
-    """Registers the FileObject event listeners globally.
-
-    .. deprecated:: 1.9.0
-        This function registers listeners globally on the Session class.
-        Prefer using scoped listeners via SQLAlchemyConfig.
-    """
-    listeners = {
-        "before_flush": FileObjectListener.before_flush,
-        "after_commit": FileObjectListener.after_commit,
-        "after_rollback": FileObjectListener.after_rollback,
-    }
-
-    for event_name, listener_func in listeners.items():
-        if not event.contains(Session, event_name, listener_func):  # type: ignore[arg-type]
-            event.listen(Session, event_name, listener_func)  # type: ignore[arg-type]
-
-    async_listeners_to_register = {
-        "after_commit": FileObjectListener.after_commit,
-        "after_rollback": FileObjectListener.after_rollback,
-    }
-    for event_name, listener_func in async_listeners_to_register.items():
-        if hasattr(AsyncSession, event_name) and not event.contains(AsyncSession, event_name, listener_func):
-            event.listen(AsyncSession, event_name, listener_func)
 
 
 class CacheInvalidationTracker:

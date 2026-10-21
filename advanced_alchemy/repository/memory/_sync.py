@@ -2,7 +2,7 @@
 # advanced_alchemy/repository/memory/_async.py
 import datetime as dt
 from collections.abc import Iterable, Sequence
-from typing import Any, List, Optional, Union, cast, overload
+from typing import Any, List, cast, overload
 from unittest.mock import create_autospec
 
 from sqlalchemy import (
@@ -46,7 +46,6 @@ from advanced_alchemy.repository.memory.base import (
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
-from advanced_alchemy.utils.deprecation import warn_deprecation
 
 
 class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncRepositoryProtocol[ModelT]):
@@ -54,13 +53,13 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     __database__: SQLAlchemyMultiStore[ModelT] = SQLAlchemyMultiStore(SQLAlchemyInMemoryStore)
     __database_registry__: dict[type[Self], SQLAlchemyMultiStore[ModelT]] = {}
-    loader_options: Optional[LoadSpec] = None
+    loader_options: LoadSpec | None = None
     """Default loader options for the repository."""
-    execution_options: Optional[dict[str, Any]] = None
+    execution_options: dict[str, Any] | None = None
     """Default execution options for the repository."""
     model_type: type[ModelT]
     id_attribute: Any = "id"
-    match_fields: Optional[Union[List[str], str]] = None
+    match_fields: List[str] | str | None = None
     uniquify: bool = False
     _exclude_kwargs: set[str] = {
         "statement",
@@ -84,18 +83,18 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
     def __init__(
         self,
         *,
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        session: Union[Session, scoped_session[Session]],
-        model_type: Optional[type[ModelT]] = None,
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        session: Session | scoped_session[Session],
+        model_type: type[ModelT] | None = None,
         auto_expunge: bool = False,
         auto_refresh: bool = True,
         auto_commit: bool = False,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
         wrap_exceptions: bool = True,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         **kwargs: Any,
     ) -> None:
         if model_type is not None:
@@ -148,30 +147,30 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def __collection__(
         self,
-        identity: Optional[type[AnyObject]] = None,
-    ) -> Union[InMemoryStore[AnyObject], InMemoryStore[ModelT]]:
+        identity: type[AnyObject] | None = None,
+    ) -> InMemoryStore[AnyObject] | InMemoryStore[ModelT]:
         if identity:
             return self.__database__.store(identity)
         return self.__filtered_store__ or self.__database__.store(self.model_type)
 
     @classmethod
-    def check_health(cls, session: Union[Session, scoped_session[Session]]) -> bool:
+    def check_health(cls, session: Session | scoped_session[Session]) -> bool:
         return True
 
     def get(
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        id_attribute: Union[str, InstrumentedAttribute[Any], None] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         return self._find_or_raise_not_found(item_id)
 
@@ -179,44 +178,44 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        id_attribute: Union[str, InstrumentedAttribute[Any], None] = None,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
-    ) -> Optional[ModelT]:
+        bind_group: str | None = None,
+    ) -> ModelT | None:
         return self.__collection__().get_or_none(self._get_store_key(item_id))
 
     def get_one(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> ModelT:
         return self.check_not_found(self.get_one_or_none(*filters, **kwargs))
 
     def get_one_or_none(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Union[ModelT, None]:
+    ) -> ModelT | None:
         result = self._apply_filters(self._get_collection_items(), *filters)
         result = self._filter_result_by_kwargs(result, kwargs)
         if len(result) > 1:
@@ -226,19 +225,19 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def get_or_upsert(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Union[List[str], str, None] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
         upsert: bool = True,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]:
         kwargs_ = self._exclude_unused_kwargs(kwargs)
@@ -263,18 +262,18 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def get_and_update(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Union[List[str], str, None] = None,
-        attribute_names: Optional[Iterable[str]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]:
         kwargs_ = self._exclude_unused_kwargs(kwargs)
@@ -298,9 +297,9 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def exists(
         self,
-        *filters: "Union[StatementFilter, ColumnElement[bool]]",
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: "StatementFilter | ColumnElement[bool]",
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> bool:
         existing = self.count(*filters, **kwargs)
@@ -308,9 +307,9 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def count(
         self,
-        *filters: "Union[StatementFilter, ColumnElement[bool]]",
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: "StatementFilter | ColumnElement[bool]",
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> int:
         result = self._apply_filters(self._get_collection_items(), *filters, apply_pagination=False)
@@ -320,11 +319,11 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: ModelT,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> ModelT:
         try:
             self.__database__.add(self.model_type, data)
@@ -337,10 +336,10 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         for obj in data:
             self.add(obj)  # pyright: ignore[reportCallIssue]
@@ -350,17 +349,17 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         pk_value = self.get_primary_key_value(data)
         self._find_or_raise_not_found(pk_value)
@@ -370,13 +369,13 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         return [self.__collection__().update(obj) for obj in data if obj in self.__collection__()]
 
@@ -384,14 +383,14 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         store_key = self._get_store_key(item_id)
         item = self._find_or_raise_not_found(item_id)
@@ -402,15 +401,15 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        chunk_size: Optional[int] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        chunk_size: int | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         deleted = self._find_many_by_ids(
             item_ids,
@@ -423,15 +422,15 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def delete_where(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
         sanity_check: bool = True,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> List[ModelT]:
         result = self._get_collection_items()
@@ -444,17 +443,17 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
+        auto_refresh: bool | None = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         if data in self.__collection__():
             return self.update(data)
@@ -464,98 +463,47 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         data: List[ModelT],
         *,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
         no_merge: bool = False,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
-        chunk_size: Optional[int] = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
+        chunk_size: int | None = None,
     ) -> List[ModelT]:
         _ = chunk_size
         return [self.upsert(item) for item in data]
 
     def get_many_and_count(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        auto_expunge: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        statement: Select[Any] | StatementLambdaElement | None = None,
+        auto_expunge: bool | None = None,
+        count_with_window_function: bool | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         return self._get_many_and_count_basic(*filters, **kwargs)
 
-    def list_and_count(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Union[Select[Any], StatementLambdaElement, None] = None,
-        auto_expunge: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        """List of records and total count returned by query.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many_and_count` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list_and_count",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many_and_count",
-        )
-        return self.get_many_and_count(*filters, **kwargs)
-
     def get_many(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        uniquify: bool | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> List[ModelT]:
         result = self._filter_result_by_kwargs(self._get_collection_items(), kwargs)
         return self._apply_filters(result, *filters)
-
-    def list(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> List[ModelT]:
-        """List of records returned by query.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many",
-        )
-        return self.get_many(*filters, **kwargs)
 
     def _get_store_key(self, pk_value: PrimaryKeyType) -> str:
         """Generate a store key from a primary key value.
@@ -589,11 +537,11 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
     def _filter_on_datetime_field(
         self,
         result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
-        before: Optional[dt.datetime] = None,
-        after: Optional[dt.datetime] = None,
-        on_or_before: Optional[dt.datetime] = None,
-        on_or_after: Optional[dt.datetime] = None,
+        field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]",
+        before: dt.datetime | None = None,
+        after: dt.datetime | None = None,
+        on_or_before: dt.datetime | None = None,
+        on_or_after: dt.datetime | None = None,
     ) -> List[ModelT]:
         return InMemoryFilterEvaluator.filter_on_datetime_field(
             result,
@@ -608,7 +556,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         result: Iterable[ModelT],
         /,
-        kwargs: Union[dict[Any, Any], Iterable[tuple[Any, Any]]],
+        kwargs: dict[Any, Any] | Iterable[tuple[Any, Any]],
     ) -> List[ModelT]:
         kwargs_: dict[Any, Any] = kwargs if isinstance(kwargs, dict) else dict(*kwargs)  # pyright: ignore
         kwargs_ = self._exclude_unused_kwargs(kwargs_)  # pyright: ignore
@@ -617,7 +565,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
     def _apply_filters(
         self,
         result: List[ModelT],
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
     ) -> List[ModelT]:
         from advanced_alchemy.filters import FilterSet
@@ -634,7 +582,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def _get_many_and_count_basic(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         filtered = self._filter_result_by_kwargs(self._get_collection_items(), kwargs)
@@ -644,7 +592,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
 
     def _get_many_and_count_window(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         return self._get_many_and_count_basic(*filters, **kwargs)
@@ -672,7 +620,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
     ) -> List[ModelT]:
         resolved_attr = (
             id_attribute.key if isinstance(id_attribute, InstrumentedAttribute) else (id_attribute or self.id_attribute)
@@ -707,9 +655,9 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         self,
         model_type: type[ModelT],
         supports_returning: bool,
-        loader_options: Optional[Sequence[ExecutableOption]],
-        execution_options: Optional[dict[str, Any]],
-    ) -> Union[Update, ReturningUpdate[tuple[ModelT]]]:
+        loader_options: Sequence[ExecutableOption] | None,
+        execution_options: dict[str, Any] | None,
+    ) -> Update | ReturningUpdate[tuple[ModelT]]:
         return self.statement  # type: ignore[no-any-return] # pyright: ignore[reportReturnType]
 
 

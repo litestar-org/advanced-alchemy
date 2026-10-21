@@ -109,7 +109,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         config: Union[
             "SQLAlchemyAsyncConfig",
             "SQLAlchemySyncConfig",
-            "Sequence[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]",
+            "Sequence[SQLAlchemyAsyncConfig | SQLAlchemySyncConfig]",
         ],
     ) -> None:
         """Initialize ``SQLAlchemyPlugin``.
@@ -121,7 +121,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         self._cursor_defaults = resolve_cursor_defaults(self.config)
 
     @property
-    def config(self) -> "Sequence[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]":
+    def config(self) -> "Sequence[SQLAlchemyAsyncConfig | SQLAlchemySyncConfig]":
         return self._config if isinstance(self._config, Sequence) else [self._config]
 
     @property

@@ -80,7 +80,6 @@ from advanced_alchemy.repository._util import (
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType, T
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
-from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.serialization import schema_dump
 from advanced_alchemy.utils.text import slugify
 
@@ -404,26 +403,6 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]: ...
 
-    async def list_and_count(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        count_with_window_function: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        """Use :meth:`get_many_and_count` instead.
-
-        .. deprecated:: 1.10.0
-        """
-        ...
-
     async def get_many(
         self,
         *filters: Union[StatementFilter, ColumnElement[bool]],
@@ -437,25 +416,6 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> List[ModelT]: ...
-
-    async def list(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> List[ModelT]:
-        """Use :meth:`get_many` instead.
-
-        .. deprecated:: 1.10.0
-        """
-        ...
 
     @classmethod
     async def check_health(cls, session: Union[AsyncSession, async_scoped_session[AsyncSession]]) -> bool: ...
@@ -3374,88 +3334,6 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             ),
         )
 
-    async def list_and_count(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Optional[Select[Any]] = None,
-        auto_expunge: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        """Get records with total count.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many_and_count` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list_and_count",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many_and_count",
-        )
-        return await self.get_many_and_count(
-            *filters,
-            statement=statement,
-            auto_expunge=auto_expunge,
-            count_with_window_function=count_with_window_function,
-            order_by=order_by,
-            error_messages=error_messages,
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            use_cache=use_cache,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
-    async def list(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> List[ModelT]:
-        """Get a list of instances, optionally filtered.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many",
-        )
-        return await self.get_many(
-            *filters,
-            auto_expunge=auto_expunge,
-            statement=statement,
-            order_by=order_by,
-            error_messages=error_messages,
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            use_cache=use_cache,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
     @classmethod
     async def check_health(cls, session: Union[AsyncSession, async_scoped_session[AsyncSession]]) -> bool:
         """Perform a health check on the database.
@@ -3729,32 +3607,6 @@ class SQLAlchemyAsyncQueryRepository:
             return await self._get_many_and_count_basic(statement=statement, bind_group=bind_group, **kwargs)
         return await self._get_many_and_count_window(statement=statement, bind_group=bind_group, **kwargs)
 
-    async def list_and_count(
-        self,
-        statement: Select[Any],
-        count_with_window_function: Optional[bool] = None,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[Row[Any]], int]:
-        """Get records with total count.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many_and_count` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list_and_count",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many_and_count",
-        )
-        return await self.get_many_and_count(
-            statement=statement,
-            count_with_window_function=count_with_window_function,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
     async def _get_many_and_count_window(
         self,
         statement: Select[Any],
@@ -3849,21 +3701,6 @@ class SQLAlchemyAsyncQueryRepository:
             execution_options = {"bind_group": bind_group} if bind_group else None
             result = await self.execute(statement, execution_options=execution_options)
             return list(result.all())
-
-    async def list(self, statement: Select[Any], bind_group: Optional[str] = None, **kwargs: Any) -> List[Row[Any]]:
-        """Get a list of instances, optionally filtered.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many",
-        )
-        return await self.get_many(statement=statement, bind_group=bind_group, **kwargs)
 
     def _filter_statement_by_kwargs(
         self,
