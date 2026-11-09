@@ -111,6 +111,7 @@ Advanced Alchemy provides declarative bases with primary keys and audit timestam
     Starlette <usage/frameworks/starlette>
     Flask <usage/frameworks/flask>
     Sanic <usage/frameworks/sanic>
+    Google ADK <usage/adk/index>
 
 .. toctree::
     :titlesonly:
@@ -133,6 +134,7 @@ Advanced Alchemy provides declarative bases with primary keys and audit timestam
     Replica Routing <reference/routing>
     Caching <reference/cache>
     Framework Extensions <reference/extensions/index>
+    ADK Compatibility Matrix <reference/adk-compatibility-matrix>
     Alembic <reference/alembic/index>
     CLI Commands <reference/cli>
     Exceptions <reference/exceptions>
