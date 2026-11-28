@@ -374,7 +374,7 @@ class NotInCollectionFilter(InAnyFilter, Generic[T]):
     This filter restricts records based on a field's absence in a collection of values.
 
     The filter supports both ``NOT IN`` and ``!= ALL`` operators for collection exclusion.
-    Use ``prefer_any=True`` in ``append_to_statement`` to use the ``ANY`` operator.
+    Use ``prefer_any=True`` in ``append_to_statement`` to use the ``!= ALL`` operator.
 
     Args:
         field_name: Name of the model attribute to filter on.
