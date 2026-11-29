@@ -1,7 +1,11 @@
 """Statement filter base class, shared type variables, and ORDER BY NULL placement."""
 
+import datetime as dt
+import decimal
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Final, Literal, Optional, Union, cast
+from uuid import UUID
 
 from sqlalchemy import ColumnElement, Delete, Integer, Select, Update, case, inspect, literal_column
 from sqlalchemy.ext.compiler import compiles
@@ -21,6 +25,7 @@ else:
     InstrumentedField: TypeAlias = Any
 
 __all__ = (
+    "ARRAY_BIND_SAFE_TYPES",
     "FilterFieldName",
     "InstrumentedField",
     "ModelT",
@@ -28,6 +33,7 @@ __all__ = (
     "StatementFilter",
     "StatementFilterT",
     "StatementTypeT",
+    "can_bind_as_array",
     "ordering_term",
 )
 
@@ -39,6 +45,51 @@ StatementTypeT = TypeVar(
         ReturningDelete[tuple[Any]], ReturningUpdate[tuple[Any]], Select[tuple[Any]], Select[Any], Update, Delete
     ],
 )
+
+ARRAY_BIND_SAFE_TYPES: Final[frozenset[type[Any]]] = frozenset(
+    {
+        int,
+        float,
+        str,
+        bool,
+        bytes,
+        decimal.Decimal,
+        dt.date,
+        dt.datetime,
+        dt.time,
+        dt.timedelta,
+        UUID,
+    }
+)
+"""Value types every array-capable driver binds natively inside a single list parameter."""
+
+
+def can_bind_as_array(values: Iterable[Any], field_type: Any = None) -> bool:
+    """Return whether ``values`` can be sent as one array parameter (``= ANY(:values)``).
+
+    The array form binds the whole list without the column type's bind processing, so
+    it is only safe for values the driver adapts natively and that already match the
+    column's ``python_type``. Anything else (enum members, strings compared against a
+    UUID column, custom objects) needs ``IN (...)``, which processes each value.
+
+    Args:
+        values: Values for the collection predicate.
+        field_type: Optional SQLAlchemy type of the compared column.
+
+    Returns:
+        ``True`` when the array form binds ``values`` correctly.
+    """
+    values = list(values)
+    if field_type is not None:
+        try:
+            expected_python_type = getattr(field_type, "python_type", None)
+        except (AttributeError, NotImplementedError):
+            return False
+        if expected_python_type is not None and any(
+            value is not None and not isinstance(value, expected_python_type) for value in values
+        ):
+            return False
+    return all(value is None or type(value) in ARRAY_BIND_SAFE_TYPES for value in values)
 
 
 class StatementFilter(ABC):

@@ -1,8 +1,6 @@
 """Native and ORM fallback upsert planning utilities for SQLAlchemy repositories."""
 
 import contextlib
-import datetime as dt
-import decimal
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final, Generic, Optional, cast
 
@@ -11,6 +9,7 @@ from sqlalchemy.sql import ColumnElement
 
 from advanced_alchemy.base import model_to_dict
 from advanced_alchemy.exceptions import RepositoryError
+from advanced_alchemy.filters._base import ARRAY_BIND_SAFE_TYPES, can_bind_as_array
 from advanced_alchemy.operations import UpsertStrategy, resolve_column_default
 from advanced_alchemy.repository._typing import arrays_equal, is_numpy_array
 from advanced_alchemy.repository.typing import MISSING, ModelT
@@ -31,18 +30,7 @@ __all__ = (
 
 DEFAULT_INSERTMANYVALUES_MAX_PARAMETERS: Final = 950
 
-DEFAULT_SAFE_TYPES: Final[set[type[Any]]] = {
-    int,
-    float,
-    str,
-    bool,
-    bytes,
-    decimal.Decimal,
-    dt.date,
-    dt.datetime,
-    dt.time,
-    dt.timedelta,
-}
+DEFAULT_SAFE_TYPES: Final = ARRAY_BIND_SAFE_TYPES
 
 
 def was_attribute_set(instance: Any, mapper: Any, attr_name: str) -> bool:
@@ -145,23 +133,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         Returns:
             bool: ``True`` if ``field.in_()`` should be used instead of ``any_()``.
         """
-        if not matched_values:
-            return False
-
-        if field_type is None:
-            return any(value is not None and type(value) not in DEFAULT_SAFE_TYPES for value in matched_values)
-
-        try:
-            expected_python_type = getattr(field_type, "python_type", None)
-        except (AttributeError, NotImplementedError):
-            return True
-
-        if expected_python_type is not None and any(
-            value is not None and not isinstance(value, expected_python_type) for value in matched_values
-        ):
-            return True
-
-        return any(value is not None and type(value) not in DEFAULT_SAFE_TYPES for value in matched_values)
+        return not can_bind_as_array(matched_values, field_type)
 
     def _get_insertmanyvalues_max_parameters(self, chunk_size: Optional[int] = None) -> int:
         if chunk_size is not None:

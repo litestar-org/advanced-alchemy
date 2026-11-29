@@ -1053,7 +1053,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             self.model_type,
             id_attribute if id_attribute is not None else self.id_attribute,
         )
-        if self._prefer_any:
+        if self._prefer_any and not self._type_must_use_in_instead_of_any(item_ids, id_attr.type):
             chunk_size = len(item_ids) + 1
         chunk_size = self._get_insertmanyvalues_max_parameters(chunk_size)
         supports_returning = self._supports_delete_returning(loader_options)
@@ -1246,7 +1246,9 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 id_attribute if id_attribute is not None else self.id_attribute,
             )
             effective_chunk_size = (
-                len(item_ids) + 1 if self._prefer_any else self._get_insertmanyvalues_max_parameters(chunk_size)
+                len(item_ids) + 1
+                if self._prefer_any and not self._type_must_use_in_instead_of_any(item_ids, id_attr.type)
+                else self._get_insertmanyvalues_max_parameters(chunk_size)
             )
             for idx in range(0, len(item_ids), effective_chunk_size):
                 chunk = cast("List[Any]", item_ids[idx : min(idx + effective_chunk_size, len(item_ids))])

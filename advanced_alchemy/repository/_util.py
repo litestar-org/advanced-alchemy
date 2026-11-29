@@ -908,7 +908,7 @@ class FilterableRepository(
 
     model_type: type[ModelT]
     """The SQLAlchemy model class this repository manages."""
-    prefer_any_dialects: Optional[tuple[str]] = ("postgresql",)
+    prefer_any_dialects: Optional[tuple[str, ...]] = ("postgresql", "cockroachdb", "duckdb")
     """List of dialects that prefer to use ``field.id = ANY(:1)`` instead of ``field.id IN (...)``."""
     order_by: Optional[Union[list[OrderingPair], OrderingPair]] = None
     """List or single :class:`~advanced_alchemy.repository.typing.OrderingPair` to use for sorting."""
@@ -1180,6 +1180,10 @@ def _detach_transient_backrefs(instance: Any, related_items: Sequence[Any], back
         back_value: Any = related.__dict__.get(back_attr)
         if isinstance(back_value, (list, set)) and instance in back_value:
             cast("Any", back_value).remove(instance)
+        elif isinstance(back_value, Mapping):
+            mapped_back = cast("dict[Any, Any]", back_value)
+            for key in [key for key, value in mapped_back.items() if value is instance]:
+                del mapped_back[key]
         elif back_value is instance:
             setattr(related, back_attr, None)
         else:

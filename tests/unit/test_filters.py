@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from typing import Any, Literal, Optional
 
 import pytest
@@ -227,6 +228,39 @@ def test_not_in_collection_filter_prefer_any_excludes_every_value() -> None:
     assert "= ANY" in in_sql
     assert "!= ALL" in not_in_sql or "<> ALL" in not_in_sql
     assert "ANY" not in not_in_sql
+
+
+class _UnitColor(enum.Enum):
+    RED = "red"
+
+
+@pytest.mark.parametrize(
+    ("field_name", "values", "array_form"),
+    [
+        ("name", ["a", "b"], True),
+        ("id", [1, 2], True),
+        ("id", ["1", "2"], False),
+        ("name", [_UnitColor.RED], False),
+    ],
+)
+def test_collection_filter_prefer_any_needs_array_bindable_values(
+    field_name: str, values: list[Any], array_form: bool
+) -> None:
+    """``prefer_any`` keeps IN / NOT IN for values the array parameter cannot bind without type processing."""
+    pg_dialect = PGDialect()  # type: ignore[no-untyped-call]
+    in_sql = str(
+        InCollectionFilter(field_name=field_name, values=values)
+        .append_to_statement(select(UnitTag), UnitTag, prefer_any=True)
+        .compile(dialect=pg_dialect)
+    )
+    not_in_sql = str(
+        NotInCollectionFilter(field_name=field_name, values=values)
+        .append_to_statement(select(UnitTag), UnitTag, prefer_any=True)
+        .compile(dialect=pg_dialect)
+    )
+    assert ("= ANY" in in_sql) is array_form
+    assert ("ALL" in not_in_sql) is array_form
+    assert ("NOT IN" in not_in_sql) is not array_form
 
 
 @pytest.mark.parametrize("filter_cls", [InCollectionFilter, NotInCollectionFilter])
