@@ -5,15 +5,19 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import (
+    DataError,
+    InterfaceError,
+    MultipleResultsFound,
+    OperationalError,
+    ProgrammingError,
+    SQLAlchemyError,
+    StatementError,
+)
+from sqlalchemy.exc import (
     IntegrityError as SQLAlchemyIntegrityError,
 )
 from sqlalchemy.exc import (
     InvalidRequestError as SQLAlchemyInvalidRequestError,
-)
-from sqlalchemy.exc import (
-    MultipleResultsFound,
-    SQLAlchemyError,
-    StatementError,
 )
 
 from advanced_alchemy.exceptions import (
@@ -98,9 +102,55 @@ def test_wrap_sqlalchemy_exception_invalid_request_error() -> None:
         raise SQLAlchemyInvalidRequestError("original", {}, Exception("original"))
 
 
-def test_wrap_sqlalchemy_exception_statement_error() -> None:
-    with pytest.raises(IntegrityError), wrap_sqlalchemy_exception():
-        raise StatementError("original", None, {}, Exception("original"))  # pyright: ignore[reportArgumentType]
+@pytest.mark.parametrize(
+    "error",
+    [
+        StatementError("original", "SELECT 1", {}, Exception("original")),  # pyright: ignore[reportArgumentType]
+        OperationalError("SELECT 1", {}, RuntimeError("connection refused")),
+        ProgrammingError("SELECT 1", {}, RuntimeError("no such table")),
+        DataError("SELECT 1", {}, RuntimeError("value too long")),
+        InterfaceError("SELECT 1", {}, RuntimeError("connection closed")),
+    ],
+    ids=["statement", "operational", "programming", "data", "interface"],
+)
+def test_wrap_sqlalchemy_exception_statement_error_is_not_integrity_error(error: StatementError) -> None:
+    with pytest.raises(RepositoryError) as exc_info, wrap_sqlalchemy_exception():
+        raise error
+
+    assert type(exc_info.value) is RepositoryError
+    assert exc_info.value.detail == "There was an issue processing the statement."
+    assert exc_info.value.__cause__ is error
+
+
+def test_wrap_sqlalchemy_exception_statement_error_uses_driver_detail() -> None:
+    orig = RuntimeError("lock timeout")
+    orig.detail = "Lock wait timeout exceeded"  # type: ignore[attr-defined]
+
+    with pytest.raises(RepositoryError) as exc_info, wrap_sqlalchemy_exception():
+        raise OperationalError("UPDATE t SET x = 1", {}, orig)
+
+    assert exc_info.value.detail == "Lock wait timeout exceeded"
+
+
+def test_wrap_sqlalchemy_exception_statement_error_uses_other_message() -> None:
+    error_messages: ErrorMessages = {"other": "database unavailable", "integrity": "conflict"}
+
+    with pytest.raises(RepositoryError) as exc_info, wrap_sqlalchemy_exception(error_messages=error_messages):
+        raise OperationalError("SELECT 1", {}, RuntimeError("connection refused"))
+
+    assert type(exc_info.value) is RepositoryError
+    assert exc_info.value.detail == "database unavailable"
+
+
+def test_wrap_sqlalchemy_exception_missing_table_is_not_integrity_error() -> None:
+    engine = sa.create_engine("sqlite://")
+    with engine.connect() as connection:
+        with pytest.raises(RepositoryError) as exc_info, wrap_sqlalchemy_exception(dialect_name="sqlite"):
+            connection.execute(sa.text("SELECT * FROM missing_table"))
+
+    assert not isinstance(exc_info.value, IntegrityError)
+    assert isinstance(exc_info.value.__cause__, OperationalError)
+    engine.dispose()
 
 
 def test_wrap_sqlalchemy_exception_sqlalchemy_error() -> None:
