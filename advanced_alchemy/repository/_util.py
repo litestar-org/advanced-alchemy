@@ -908,7 +908,7 @@ class FilterableRepository(
 
     model_type: type[ModelT]
     """The SQLAlchemy model class this repository manages."""
-    prefer_any_dialects: Optional[tuple[str]] = ("postgresql",)
+    prefer_any_dialects: Optional[tuple[str, ...]] = ("postgresql", "cockroachdb", "duckdb")
     """List of dialects that prefer to use ``field.id = ANY(:1)`` instead of ``field.id IN (...)``."""
     order_by: Optional[Union[list[OrderingPair], OrderingPair]] = None
     """List or single :class:`~advanced_alchemy.repository.typing.OrderingPair` to use for sorting."""

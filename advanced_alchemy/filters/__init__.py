@@ -57,6 +57,7 @@ from advanced_alchemy.filters._base import (
     StatementFilter,
     StatementFilterT,
     StatementTypeT,
+    can_bind_as_array,
     ordering_term,
 )
 from advanced_alchemy.filters._cursor import register_cursor_type
@@ -324,7 +325,8 @@ class InCollectionFilter(InAnyFilter, Generic[T]):
             statement: The SQLAlchemy statement to modify.
             model: The SQLAlchemy model class.
             prefer_any: If True, uses the SQLAlchemy :func:`sqlalchemy.any_` operator instead of
-                :meth:`sqlalchemy.sql.expression.ColumnOperators.in_` for the filter condition.
+                :meth:`sqlalchemy.sql.expression.ColumnOperators.in_` when the values bind as a
+                single array parameter. Other values, such as enum members, keep ``IN``.
 
         Returns:
             StatementTypeT: Modified statement with the appropriate IN conditions.
@@ -337,7 +339,7 @@ class InCollectionFilter(InAnyFilter, Generic[T]):
         rel_statement = self._append_relationship_collection(statement, model, field, self.values, negate=False)
         if rel_statement is not None:
             return rel_statement
-        if prefer_any:
+        if prefer_any and can_bind_as_array(self.values, getattr(field, "type", None)):
             return cast("StatementTypeT", statement.where(any_(self.values) == field))  # type: ignore[arg-type]
         return cast("StatementTypeT", statement.where(field.in_(self.values)))
 
@@ -399,7 +401,8 @@ class NotInCollectionFilter(InAnyFilter, Generic[T]):
             statement: The SQLAlchemy statement to modify.
             model: The SQLAlchemy model class.
             prefer_any: If True, uses the SQLAlchemy :func:`sqlalchemy.all_` operator instead of
-                :meth:`sqlalchemy.sql.expression.ColumnOperators.notin_` for the filter condition.
+                :meth:`sqlalchemy.sql.expression.ColumnOperators.notin_` when the values bind as a
+                single array parameter. Other values, such as enum members, keep ``NOT IN``.
 
         Returns:
             StatementTypeT: Modified statement with the appropriate NOT IN conditions.
@@ -410,7 +413,7 @@ class NotInCollectionFilter(InAnyFilter, Generic[T]):
         rel_statement = self._append_relationship_collection(statement, model, field, self.values, negate=True)
         if rel_statement is not None:
             return rel_statement
-        if prefer_any:
+        if prefer_any and can_bind_as_array(self.values, getattr(field, "type", None)):
             return cast("StatementTypeT", statement.where(all_(self.values) != field))  # type: ignore[arg-type]
         return cast("StatementTypeT", statement.where(field.notin_(self.values)))
 
