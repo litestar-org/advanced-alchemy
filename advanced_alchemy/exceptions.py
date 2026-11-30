@@ -557,9 +557,12 @@ def _translate_repository_exception(
     elif isinstance(exc, SQLAlchemyInvalidRequestError):
         translated = InvalidRequestError(detail="An invalid request was made.")
     elif isinstance(exc, StatementError):
-        translated = IntegrityError(
-            detail=cast("str", getattr(exc.orig, "detail", "There was an issue processing the statement."))
+        msg = (
+            _get_error_message(error_messages=error_messages, key="other", exc=exc)
+            if error_messages is not None
+            else cast("str", getattr(exc.orig, "detail", "There was an issue processing the statement."))
         )
+        translated = RepositoryError(detail=msg)
     elif isinstance(exc, SQLAlchemyError):
         msg = (
             _get_error_message(error_messages=error_messages, key="other", exc=exc)
@@ -605,7 +608,8 @@ def wrap_sqlalchemy_exception(
         MultipleResultsFound: Raised when multiple rows matched the specified data.
         IntegrityError: Raised when an integrity error occurs.
         InvalidRequestError: Raised when an invalid request was made to SQLAlchemy.
-        RepositoryError: Raised for other SQLAlchemy errors.
+        RepositoryError: Raised for other SQLAlchemy errors, including statement, operational,
+            programming, data and interface errors.
         AttributeError: Raised when an attribute error occurs during processing.
         SQLAlchemyError: Raised for general SQLAlchemy errors.
         StatementError: Raised when there is an issue processing the statement.
