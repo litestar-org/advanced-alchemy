@@ -5,7 +5,8 @@ should be a SQLAlchemy model.
 """
 
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import fields as dataclass_fields
 from decimal import Decimal
 from enum import Enum
 from functools import lru_cache, partial
@@ -39,6 +40,7 @@ from advanced_alchemy.utils.serialization import (
     fields,
     get_type_adapter,
     is_attrs_schema,
+    is_dataclass,
     schema_dump,
 )
 
@@ -327,7 +329,10 @@ class ResultConverter:
               Type: :class:`~advanced_alchemy.repository.typing.ModelOrRowMappingT`
             total: The total number of rows in the data.
             filters: :class:`~advanced_alchemy.filters.StatementFilter` | :class:`~sqlalchemy.sql.expression.ColumnElement` collection of route filters.
-            schema_type: :class:`~advanced_alchemy.utils.serialization.ModelDTOT` Optional schema type to convert the data to
+            schema_type: :class:`~advanced_alchemy.utils.serialization.ModelDTOT` Optional schema type to convert the data to.
+                Dataclasses are converted with ``msgspec`` when it is installed, so values are coerced to the declared
+                field types; Pydantic dataclasses are validated by Pydantic. Without ``msgspec``, the declared fields
+                are read from each item and passed to the dataclass unchanged.
             pagination_type: Pagination container to build. Omitted, a :class:`~advanced_alchemy.filters.CursorFilter`
                 in ``filters`` returns a :class:`~advanced_alchemy.service.pagination.CursorPagination` and anything
                 else an :class:`~advanced_alchemy.service.pagination.OffsetPagination`. ``"cursor"`` and
@@ -335,11 +340,12 @@ class ResultConverter:
                 ignored for cursor pages.
 
         Raises:
-            AdvancedAlchemyError: If `schema_type` is not a valid Pydantic, Msgspec, or attrs schema and all libraries are not installed.
+            AdvancedAlchemyError: If `schema_type` is not a valid Pydantic, Msgspec, attrs, or dataclass schema, or is not
+                a dataclass and none of those libraries are installed.
             ImproperConfigurationError: If ``pagination_type`` does not match the pagination filter in ``filters``.
 
         Returns:
-            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class
+            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class | dataclass
         """
         if filters is None:
             filters = []
@@ -353,7 +359,7 @@ class ResultConverter:
                 "OffsetPagination[ModelOrRowMappingT]",
                 _create_pagination(cast("Sequence[ModelOrRowMappingT]", data), filters, total),
             )
-        if MSGSPEC_INSTALLED and issubclass(schema_type, Struct):
+        if MSGSPEC_INSTALLED and _is_msgspec_schema(schema_type):
             if not isinstance(data, Sequence):
                 return cast(
                     "ModelDTOT",
@@ -366,7 +372,7 @@ class ResultConverter:
                 )
             converted_items = convert(
                 obj=data,
-                type=_get_list_schema_type(schema_type),
+                type=_get_list_schema_type(cast("Any", schema_type)),
                 from_attributes=True,
                 dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
             )
@@ -382,6 +388,11 @@ class ResultConverter:
                 data, from_attributes=True
             )
             return cast("OffsetPagination[ModelDTOT]", _create_pagination(validated_items, filters, total))
+        if is_dataclass(schema_type):
+            return cast(
+                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
+                _convert_to_dataclass(data, schema_type, filters, total),
+            )
         if CATTRS_INSTALLED and is_attrs_schema(schema_type):
             cattrs_converter = _get_cattrs_converter()
             if not isinstance(data, Sequence):
@@ -400,12 +411,7 @@ class ResultConverter:
             converted_items = [_convert_attrs_item(item, schema_type, field_names) for item in data]
             return cast("OffsetPagination[ModelDTOT]", _create_pagination(converted_items, filters, total))
 
-        if not MSGSPEC_INSTALLED and not PYDANTIC_INSTALLED and not ATTRS_INSTALLED:
-            msg = "Either Msgspec, Pydantic, or attrs must be installed to use schema conversion"
-            raise AdvancedAlchemyError(msg)
-
-        msg = "`schema_type` should be a valid Pydantic, Msgspec, or attrs schema"
-        raise AdvancedAlchemyError(msg)
+        raise _unsupported_schema_type_error()
 
     def _to_cursor_page(
         self,
@@ -568,6 +574,106 @@ def _convert_attrs_item(item: Any, schema_type: "type[ModelDTOT]", field_names: 
     filtered_dict = {k: v for k, v in item_dict.items() if k in field_names}
     converted: Any = schema_type(**filtered_dict)
     return cast("ModelDTOT", converted)
+
+
+def _unsupported_schema_type_error() -> AdvancedAlchemyError:
+    """Build the error raised when ``to_schema`` cannot convert to the requested ``schema_type``.
+
+    Returns:
+        The error naming the missing libraries, or the supported schema kinds when one is installed.
+    """
+    if not MSGSPEC_INSTALLED and not PYDANTIC_INSTALLED and not ATTRS_INSTALLED:
+        return AdvancedAlchemyError("Either Msgspec, Pydantic, or attrs must be installed to use schema conversion")
+    return AdvancedAlchemyError("`schema_type` should be a valid Pydantic, Msgspec, attrs, or dataclass schema")
+
+
+def _is_msgspec_schema(schema_type: "type[Any]") -> bool:
+    """Return whether ``msgspec`` builds ``schema_type``: a ``Struct`` or a dataclass Pydantic does not validate.
+
+    Args:
+        schema_type: Class to check.
+
+    Returns:
+        ``True`` when ``schema_type`` is converted with :func:`msgspec.convert`.
+    """
+    if issubclass(schema_type, Struct):
+        return True
+    return is_dataclass(schema_type) and not _is_pydantic_dataclass(schema_type)
+
+
+def _is_pydantic_dataclass(schema_type: "type[Any]") -> bool:
+    """Return whether ``schema_type`` is a Pydantic dataclass, which Pydantic validates.
+
+    Args:
+        schema_type: Class to check.
+
+    Returns:
+        ``True`` for a class built with ``pydantic.dataclasses.dataclass``.
+    """
+    return is_dataclass(schema_type) and "__pydantic_validator__" in vars(schema_type)
+
+
+@lru_cache(maxsize=128)
+def _get_dataclass_init_field_names(schema_type: "type[Any]") -> "tuple[str, ...]":
+    """Get and cache the names of the fields a dataclass accepts in ``__init__``.
+
+    Args:
+        schema_type: Dataclass to get field names for.
+
+    Returns:
+        Names of the dataclass fields declared with ``init=True``, in declaration order.
+    """
+    return tuple(field.name for field in dataclass_fields(schema_type) if field.init)
+
+
+def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, Any]":
+    """Read the values of ``field_names`` from a model, row, row mapping or dict.
+
+    Names the item does not provide are left out, so the target's defaults apply.
+
+    Args:
+        item: Item to read from.
+        field_names: Names of the values to read.
+
+    Returns:
+        The values keyed by field name.
+    """
+    source: Any = getattr(item, "_mapping", item)
+    if isinstance(source, Mapping):
+        mapping = cast("Mapping[str, Any]", source)
+        return {name: mapping[name] for name in field_names if name in mapping}
+    return {name: getattr(item, name) for name in field_names if hasattr(item, name)}
+
+
+def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "Optional[int]") -> Any:
+    """Convert ``data`` to a dataclass that ``msgspec`` does not build.
+
+    Pydantic dataclasses are validated by Pydantic. Other dataclasses receive the declared field values unchanged.
+
+    Args:
+        data: A single item or a sequence of items.
+        schema_type: Target dataclass.
+        filters: Filters used to build the pagination container.
+        total: Total row count for the pagination container.
+
+    Returns:
+        A ``schema_type`` instance, or an :class:`~advanced_alchemy.service.pagination.OffsetPagination` of them.
+    """
+    dataclass_type: Any = schema_type
+    field_names = _get_dataclass_init_field_names(dataclass_type)
+    validated = _is_pydantic_dataclass(dataclass_type)
+    if not isinstance(data, Sequence):
+        values = _read_field_values(data, field_names)
+        return get_type_adapter(dataclass_type).validate_python(values) if validated else dataclass_type(**values)
+    rows = cast("Sequence[Any]", data)  # type: ignore[redundant-cast]
+    items: Any
+    if validated:
+        items = get_type_adapter(_get_list_schema_type(dataclass_type)).validate_python(
+            [_read_field_values(row, field_names) for row in rows]
+        )
+    else:
+        items = [dataclass_type(**_read_field_values(row, field_names)) for row in rows]
+    return _create_pagination(items, filters, total)
 
 
 def _create_pagination(items: Any, filters: Any, total: "Optional[int]") -> "OffsetPagination[Any]":

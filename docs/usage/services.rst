@@ -144,13 +144,17 @@ Services integrate with all five supported Python schema libraries, omitting uns
             from dataclasses import dataclass
             from advanced_alchemy.utils.dataclass import Empty, EmptyType
 
+            @dataclass(frozen=True)
+            class BlogPostData:
+                id: int
+                title: str
+
             @dataclass
             class BlogPostDataPatch:
                 title: str | EmptyType = Empty
                 published: bool | EmptyType = Empty
-
-            def dump_dataclass_patch(patch: BlogPostDataPatch) -> dict[str, object]:
-                return schema_dump(patch)
+            def as_dataclass(service: BlogPostService, post: BlogPost) -> BlogPostData:
+                return service.to_schema(post, schema_type=BlogPostData)
 
     .. tab-item:: attrs
 
