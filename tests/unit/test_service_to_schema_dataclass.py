@@ -115,7 +115,7 @@ def test_cursor_page(session: Session) -> None:
 
 @pytest.mark.usefixtures("msgspec_installed")
 def test_rows_mappings_and_dicts(session: Session) -> None:
-    rows = list(session.execute(select(Book.id, Book.title).where(Book.id == 4)).all())
+    rows: list[Any] = list(session.execute(select(Book.id, Book.title).where(Book.id == 4)).all())
     mapping = session.execute(select(Book.id, Book.title).where(Book.id == 5)).mappings().one()
     converter = ResultConverter()
 
