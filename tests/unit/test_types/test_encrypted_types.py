@@ -143,26 +143,132 @@ def test_empty_default_key_raises_without_env_fallback(
         enc.mount_vault()
 
 
-def test_config_encryption_key_sets_default_and_redacts_repr() -> None:
+def test_config_encryption_key_is_engine_scoped_and_redacts_repr() -> None:
     async_config = SQLAlchemyAsyncConfig(
         connection_string="sqlite+aiosqlite:///:memory:",
         encryption_key="async-config-secret",
     )
-    assert get_default_encryption_key() == "async-config-secret"
+    assert get_default_encryption_key() is None
     assert "async-config-secret" not in repr(async_config)
 
-    dialect = sqlite.dialect()
-    enc = EncryptedString()
-    token = enc.process_bind_param("payload", dialect)
-    assert token is not None
-    assert EncryptedString(key="async-config-secret").process_result_value(token, dialect) == "payload"
-
+    async_engine = async_config.get_engine()
     sync_config = SQLAlchemySyncConfig(
         connection_string="sqlite:///:memory:",
         encryption_key=b"sync-config-secret",
     )
-    assert get_default_encryption_key() == b"sync-config-secret"
+    sync_engine = sync_config.get_engine()
     assert "sync-config-secret" not in repr(sync_config)
+
+    try:
+        enc = EncryptedString()
+        async_token = enc.process_bind_param("async-payload", async_engine.sync_engine.dialect)
+        sync_token = enc.process_bind_param("sync-payload", sync_engine.dialect)
+        assert async_token is not None
+        assert sync_token is not None
+        assert (
+            EncryptedString(key="async-config-secret").process_result_value(
+                async_token, async_engine.sync_engine.dialect
+            )
+            == "async-payload"
+        )
+        assert (
+            EncryptedString(key=b"sync-config-secret").process_result_value(sync_token, sync_engine.dialect)
+            == "sync-payload"
+        )
+    finally:
+        sync_engine.dispose()
+
+
+def test_config_repr_redacts_connection_string_passwords() -> None:
+    from advanced_alchemy.config import RoutingConfig
+    from advanced_alchemy.config.routing import EngineConfig as RoutingEngineConfig
+
+    cfg = SQLAlchemyAsyncConfig(
+        connection_string="postgresql+asyncpg://appuser:topsecretpw@db.example.com:5432/appdb",
+        pagination_cursor_secret="cursor-topsecret",
+    )
+    rendered = repr(cfg)
+    assert "topsecretpw" not in rendered
+    assert "cursor-topsecret" not in rendered
+    assert "db.example.com" in rendered
+
+    routing = RoutingConfig(
+        engines={
+            "default": [RoutingEngineConfig(connection_string="postgresql://u:pw_primary@primary/db")],
+            "read": ["postgresql://u:pw_replica@replica/db"],
+        }
+    )
+    routing_cfg = SQLAlchemySyncConfig(routing_config=routing)
+    rendered_routing = repr(routing_cfg)
+    assert "pw_primary" not in rendered_routing
+    assert "pw_replica" not in rendered_routing
+    assert "primary/db" in rendered_routing
+    assert "replica/db" in rendered_routing
+
+
+def test_empty_or_missing_env_var_raises_without_random_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "")
+    with pytest.raises(ImproperConfigurationError, match=DEFAULT_ENCRYPTION_KEY_ENV):
+        EncryptedString().mount_vault()
+
+    monkeypatch.delenv("CUSTOM_MISSING_ENC_KEY", raising=False)
+    with pytest.raises(ImproperConfigurationError, match="CUSTOM_MISSING_ENC_KEY"):
+        EncryptedString(key_env="CUSTOM_MISSING_ENC_KEY").mount_vault()
+
+    monkeypatch.setenv("CUSTOM_MISSING_ENC_KEY", "")
+    with pytest.raises(ImproperConfigurationError, match="CUSTOM_MISSING_ENC_KEY"):
+        EncryptedString(key_env="CUSTOM_MISSING_ENC_KEY").mount_vault()
+
+
+def test_pgcrypto_resolves_passphrase_per_execution_and_engine() -> None:
+    """PGCryptoBackend resolves per-engine and rotating keys on every execution even when SQL is cached."""
+    import base64
+
+    from sqlalchemy.dialects import postgresql
+
+    from advanced_alchemy.types.encrypted_string import PGCryptoBackend
+
+    current = {"key": "pg-key-1"}
+    enc = EncryptedString(key=lambda: current["key"], backend=PGCryptoBackend)
+    metadata = MetaData()
+    tbl = Table("pg_items", metadata, Column("id", Integer, primary_key=True), Column("secret", enc))
+
+    pg_dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    stmt = tbl.insert().values(id=1, secret="hello")
+    compiled = stmt.compile(dialect=pg_dialect)
+    params_1 = compiled.construct_params()
+    key_param_names = [name for name in params_1 if name.startswith("aa_pgcrypto_key")]
+    assert len(key_param_names) == 1
+    param_name = key_param_names[0]
+    param_type = compiled.binds[param_name].type
+    assert param_type.process_bind_param(params_1[param_name], pg_dialect) == base64.urlsafe_b64encode(
+        b"pg-key-1"
+    ).decode("ascii")
+
+    current["key"] = "pg-key-2"
+    assert param_type.process_bind_param(params_1[param_name], pg_dialect) == base64.urlsafe_b64encode(
+        b"pg-key-2"
+    ).decode("ascii")
+
+    enc_engine = EncryptedString(backend=PGCryptoBackend)
+    tbl_multi = Table("pg_multi", metadata, Column("id", Integer, primary_key=True), Column("secret", enc_engine))
+    cfg_a = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key="engine-a-key")
+    cfg_b = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key="engine-b-key")
+    eng_a = cfg_a.get_engine()
+    eng_b = cfg_b.get_engine()
+    try:
+        sel_compiled = select(tbl_multi.c.secret).compile(dialect=pg_dialect)
+        sel_key_name = next(name for name in sel_compiled.binds if name.startswith("aa_pgcrypto_key"))
+        sel_param_type = sel_compiled.binds[sel_key_name].type
+        assert sel_param_type.process_bind_param(None, eng_a.dialect) == base64.urlsafe_b64encode(
+            b"engine-a-key"
+        ).decode("ascii")
+        assert sel_param_type.process_bind_param(None, eng_b.dialect) == base64.urlsafe_b64encode(
+            b"engine-b-key"
+        ).decode("ascii")
+    finally:
+        eng_a.dispose()
+        eng_b.dispose()
 
 
 def test_fernet_backend_is_client_side() -> None:
@@ -344,5 +450,13 @@ def test_lazy_encrypted_columns_sqlite_round_trip(monkeypatch: pytest.MonkeyPatc
             raw_row = conn.exec_driver_sql("SELECT token, notes FROM lazy_secrets WHERE id = 1").one()
             assert raw_row[0] != "api-secret"
             assert raw_row[1] != "private-note"
+            assert (
+                EncryptedString(key="config-sqlite-key").process_result_value(raw_row[0], engine.dialect)
+                == "api-secret"
+            )
+            assert (
+                EncryptedText(key="custom-env-sqlite-key").process_result_value(raw_row[1], engine.dialect)
+                == "private-note"
+            )
     finally:
         engine.dispose()

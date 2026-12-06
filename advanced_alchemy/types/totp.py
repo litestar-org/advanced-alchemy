@@ -143,7 +143,7 @@ class TOTPSecret(EncryptedString):
         digest: "Optional[Any]" = None,
         issuer: "Optional[str]" = None,
         length: "Optional[int]" = None,
-        key_env: str = DEFAULT_ENCRYPTION_KEY_ENV,
+        key_env: "Optional[str]" = None,
         **kwargs: Any,
     ) -> None:
         """Initialize the TOTPSecret type.

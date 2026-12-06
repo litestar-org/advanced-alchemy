@@ -67,7 +67,7 @@ class AlembicAsyncConfig(GenericAlembicConfig):
     """
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, async_sessionmaker[AsyncSession]]):
     """Async SQLAlchemy Configuration.
 
@@ -165,12 +165,16 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
         from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSession
 
         if self.routing_config is not None:
-            routing_maker: Callable[[], AsyncSession] = RoutingAsyncSessionMaker(
+            routing_maker = RoutingAsyncSessionMaker(
                 routing_config=self.routing_config,
                 engine_config=self.engine_config_dict,
                 session_config=self.session_config_dict,
                 create_engine_callable=self.create_engine_callable,
             )
+            if self.encryption_key is not None:
+                for group_engines in routing_maker.engines.values():
+                    for eng in group_engines:
+                        self._register_engine_encryption_key(eng)
             self.session_maker = routing_maker
         else:
             self.session_maker = cast("Callable[[], AsyncSession]", super().create_session_maker())  # type: ignore[redundant-cast]

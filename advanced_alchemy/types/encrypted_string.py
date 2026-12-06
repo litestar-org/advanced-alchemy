@@ -4,8 +4,10 @@ import hashlib
 import os
 import threading
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import String, Text, TypeDecorator
+from sqlalchemy import bindparam as sa_bindparam
 from sqlalchemy import func as sql_func
 from sqlalchemy.sql.cache_key import NO_CACHE
 
@@ -131,6 +133,18 @@ class PGCryptoBackend(EncryptionBackend):
         passphrase: The base64-encoded passphrase used for encryption and decryption.
     """
 
+    def __init__(self) -> None:
+        self.passphrase: str = ""
+        self._key_resolver: Optional[Callable[[Optional[Dialect]], str]] = None
+
+    def set_key_resolver(self, resolver: "Optional[Callable[[Optional[Dialect]], str]]") -> None:
+        """Bind a per-execution, dialect-aware passphrase resolver for server-side SQL expressions.
+
+        Args:
+            resolver: Callable receiving the runtime SQLAlchemy dialect and returning the base64 passphrase.
+        """
+        self._key_resolver = resolver
+
     def init_engine(self, key: "Union[bytes, str]") -> None:
         """Initializes the pgcrypto engine with the provided key.
 
@@ -178,7 +192,17 @@ class PGCryptoBackend(EncryptionBackend):
         Returns:
             The SQL expression producing ASCII-armored ciphertext.
         """
-        return sql_func.armor(sql_func.pgp_sym_encrypt(bindvalue, self.passphrase))
+        passphrase_expr: Any = (
+            sa_bindparam(
+                "aa_pgcrypto_key",
+                value=_PGCRYPTO_KEY_SENTINEL,
+                unique=True,
+                type_=_PGCryptoKeyParam(self._key_resolver),
+            )
+            if self._key_resolver is not None
+            else self.passphrase
+        )
+        return sql_func.armor(sql_func.pgp_sym_encrypt(bindvalue, passphrase_expr))
 
     def column_expression(self, column: Any) -> "Optional[Any]":
         """Wraps the column in ``pgp_sym_decrypt(dearmor(...))``.
@@ -189,7 +213,17 @@ class PGCryptoBackend(EncryptionBackend):
         Returns:
             The SQL expression producing the decrypted plaintext.
         """
-        return sql_func.pgp_sym_decrypt(sql_func.dearmor(column), self.passphrase)
+        passphrase_expr: Any = (
+            sa_bindparam(
+                "aa_pgcrypto_key",
+                value=_PGCRYPTO_KEY_SENTINEL,
+                unique=True,
+                type_=_PGCryptoKeyParam(self._key_resolver),
+            )
+            if self._key_resolver is not None
+            else self.passphrase
+        )
+        return sql_func.pgp_sym_decrypt(sql_func.dearmor(column), passphrase_expr)
 
 
 class FernetBackend(EncryptionBackend):
@@ -275,8 +309,48 @@ class FernetBackend(EncryptionBackend):
 DEFAULT_ENCRYPTION_KEY = os.urandom(32)
 DEFAULT_ENCRYPTION_KEY_ENV = "ADVANCED_ALCHEMY_ENCRYPTION_KEY"
 
+_PGCRYPTO_KEY_SENTINEL = "__aa_pgcrypto_key__"
 _default_encryption_key_lock = threading.Lock()
 _default_encryption_key_state: dict[str, Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]] = {"key": None}
+_dialect_encryption_keys: "WeakKeyDictionary[Dialect, Union[str, bytes, Callable[[], Union[str, bytes]]]]" = (
+    WeakKeyDictionary()
+)
+
+
+class _PGCryptoKeyParam(TypeDecorator[str]):
+    """Bind parameter type that resolves the pgcrypto passphrase per execution and dialect."""
+
+    impl = String
+    cache_ok = True
+
+    def __init__(self, resolver: Callable[[Optional["Dialect"]], str]) -> None:
+        super().__init__()
+        self._resolver = resolver
+
+    def process_bind_param(self, value: Any, dialect: "Dialect") -> str:
+        return self._resolver(dialect)
+
+    def process_literal_param(self, value: Any, dialect: "Dialect") -> str:
+        return self._resolver(dialect)
+
+
+def register_dialect_encryption_key(
+    dialect: "Dialect",
+    key: "Union[str, bytes, Callable[[], Union[str, bytes]]]",
+) -> None:
+    """Associate an encryption key or callable with a specific SQLAlchemy engine dialect."""
+    with _default_encryption_key_lock:
+        _dialect_encryption_keys[dialect] = key
+
+
+def _get_dialect_encryption_key(
+    dialect: "Optional[Dialect]",
+) -> "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]":
+    """Return the encryption key associated with ``dialect``, if any."""
+    if dialect is None:
+        return None
+    with _default_encryption_key_lock:
+        return _dialect_encryption_keys.get(dialect)
 
 
 def set_default_encryption_key(
@@ -311,16 +385,18 @@ class EncryptedString(TypeDecorator[str]):
     When ``key`` is omitted, the key is resolved lazily when the vault is mounted in the following order:
 
     1. Explicit ``key`` argument (if provided; called if callable).
-    2. Process-wide default configured via :func:`set_default_encryption_key` or
-       ``SQLAlchemy*Config(encryption_key=...)`` (called if callable).
-    3. Environment variable named by ``key_env`` (defaults to ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``).
-    4. Deprecated process-random fallback key (scheduled for removal in 2.0.0).
+    2. Explicit ``key_env`` environment variable (when passed to the constructor; missing or empty raises).
+    3. Engine-scoped key configured via ``SQLAlchemy*Config(encryption_key=...)`` (called if callable).
+    4. Process-wide default configured via :func:`set_default_encryption_key` (called if callable).
+    5. Default ``ADVANCED_ALCHEMY_ENCRYPTION_KEY`` environment variable (empty raises).
+    6. Deprecated process-random fallback key (scheduled for removal in 2.0.0; disallowed by :class:`TOTPSecret`).
 
     Args:
         key: Optional encryption key (``str``, ``bytes``, or callable returning either).
         backend: The encryption backend class to use. Defaults to :class:`FernetBackend`.
         length: The length of the unencrypted string. This is used for documentation and validation purposes only, as encrypted strings will be longer.
-        key_env: Environment variable name consulted when no explicit or default key is configured. Defaults to ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``.
+        key_env: Optional environment variable name consulted for key lookup. When explicitly passed,
+            the variable must be set and non-empty. Defaults to ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``.
         **kwargs: Additional arguments passed to the underlying String type.
 
     Attributes:
@@ -339,7 +415,7 @@ class EncryptedString(TypeDecorator[str]):
         key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = None,
         backend: "type[EncryptionBackend]" = FernetBackend,
         length: "Optional[int]" = None,
-        key_env: str = DEFAULT_ENCRYPTION_KEY_ENV,
+        key_env: "Optional[str]" = None,
         **kwargs: Any,
     ) -> None:
         """Initializes the EncryptedString TypeDecorator.
@@ -348,17 +424,20 @@ class EncryptedString(TypeDecorator[str]):
             key: Optional encryption key (``str``, ``bytes``, or callable returning either).
             backend: The encryption backend class to use. Defaults to :class:`FernetBackend`.
             length: The length of the unencrypted string. This is used for documentation and validation purposes only.
-            key_env: Environment variable name consulted when no explicit or default key is configured.
+            key_env: Optional environment variable name consulted for key lookup.
             **kwargs: Additional arguments passed to the underlying String type.
         """
         super().__init__()
         self.key = key
         self.backend = backend()
         self.length = length
-        self.key_env = key_env
+        self._explicit_key_env = key_env is not None
+        self.key_env = DEFAULT_ENCRYPTION_KEY_ENV if key_env is None else key_env
         self._vault_mounted = False
         self._last_resolved_key: Optional[Union[str, bytes]] = None
         self._vault_lock = threading.Lock()
+        if isinstance(self.backend, PGCryptoBackend):
+            self.backend.set_key_resolver(self._resolve_pgcrypto_passphrase)
 
     @property
     def python_type(self) -> type[str]:
@@ -410,7 +489,7 @@ class EncryptedString(TypeDecorator[str]):
             raise IntegrityError(msg)
 
         with self._vault_lock:
-            self._mount_vault_unlocked()
+            self._mount_vault_unlocked(dialect)
             return self.backend.encrypt(value)
 
     def process_result_value(self, value: Any, dialect: "Dialect") -> "Union[str, None]":
@@ -428,17 +507,20 @@ class EncryptedString(TypeDecorator[str]):
         if value is None:
             return value
         with self._vault_lock:
-            self._mount_vault_unlocked()
+            self._mount_vault_unlocked(dialect)
             return self.backend.decrypt(value)
 
-    def mount_vault(self) -> None:
+    def mount_vault(self, dialect: "Optional[Dialect]" = None) -> None:
         """Mounts the vault with the resolved encryption key.
 
         Resolves the key lazily and reuses the mounted backend state as long as the
         resolved key is unchanged. Guarded by an internal lock for thread safety.
+
+        Args:
+            dialect: Optional SQLAlchemy dialect used to look up engine-scoped config keys.
         """
         with self._vault_lock:
-            self._mount_vault_unlocked()
+            self._mount_vault_unlocked(dialect)
 
     def bind_expression(self, bindparam: Any) -> "Optional[Any]":
         """Wraps the bound parameter with the backend's server-side encryption, if any.
@@ -454,6 +536,9 @@ class EncryptedString(TypeDecorator[str]):
         """
         if type(self.backend).bind_expression is EncryptionBackend.bind_expression:
             return bindparam
+        if isinstance(self.backend, PGCryptoBackend):
+            wrapped = self.backend.bind_expression(bindparam)
+            return wrapped if wrapped is not None else bindparam
         with self._vault_lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.bind_expression(bindparam)
@@ -473,6 +558,9 @@ class EncryptedString(TypeDecorator[str]):
         """
         if type(self.backend).column_expression is EncryptionBackend.column_expression:
             return column
+        if isinstance(self.backend, PGCryptoBackend):
+            wrapped = self.backend.column_expression(column)
+            return wrapped if wrapped is not None else column
         with self._vault_lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.column_expression(column)
@@ -484,8 +572,13 @@ class EncryptedString(TypeDecorator[str]):
             or type(self.backend).column_expression is not EncryptionBackend.column_expression
         )
 
-    def _mount_vault_unlocked(self) -> None:
-        resolved_key = self._resolve_key()
+    def _resolve_pgcrypto_passphrase(self, dialect: "Optional[Dialect]" = None) -> str:
+        resolved_key = self._resolve_key(dialect)
+        key_bytes = resolved_key.encode() if isinstance(resolved_key, str) else resolved_key
+        return base64.urlsafe_b64encode(key_bytes).decode("ascii")
+
+    def _mount_vault_unlocked(self, dialect: "Optional[Dialect]" = None) -> None:
+        resolved_key = self._resolve_key(dialect)
         if self._vault_mounted and resolved_key == self._last_resolved_key:
             return
         self.backend.mount_vault(resolved_key)
@@ -498,11 +591,15 @@ class EncryptedString(TypeDecorator[str]):
             return NO_CACHE
         return super()._static_cache_key
 
-    def _resolve_key(self) -> "Union[str, bytes]":
+    def _resolve_key(self, dialect: "Optional[Dialect]" = None) -> "Union[str, bytes]":
         """Resolve the encryption key according to precedence order.
 
+        Args:
+            dialect: Optional SQLAlchemy dialect used for engine-scoped config key lookup.
+
         Raises:
-            ImproperConfigurationError: If an explicitly configured key or default key resolves to an empty value,
+            ImproperConfigurationError: If an explicitly configured key, explicit ``key_env``,
+                engine-scoped config key, default key, or set environment variable is empty/missing,
                 or if the type disallows the deprecated process-random fallback key and no key is configured.
 
         Returns:
@@ -515,6 +612,21 @@ class EncryptedString(TypeDecorator[str]):
                 raise ImproperConfigurationError(msg)
             return resolved
 
+        if self._explicit_key_env:
+            env_key = os.environ.get(self.key_env)
+            if not env_key:
+                msg = f"Environment variable '{self.key_env}' must be set and non-empty for {type(self).__name__}."
+                raise ImproperConfigurationError(msg)
+            return env_key
+
+        dialect_key = _get_dialect_encryption_key(dialect)
+        if dialect_key is not None:
+            resolved = dialect_key() if callable(dialect_key) else dialect_key
+            if not resolved:
+                msg = "Engine encryption key must not be empty."
+                raise ImproperConfigurationError(msg)
+            return resolved
+
         default_key = get_default_encryption_key()
         if default_key is not None:
             resolved = default_key() if callable(default_key) else default_key
@@ -523,8 +635,11 @@ class EncryptedString(TypeDecorator[str]):
                 raise ImproperConfigurationError(msg)
             return resolved
 
-        env_key = os.environ.get(self.key_env)
-        if env_key:
+        if self.key_env in os.environ:
+            env_key = os.environ[self.key_env]
+            if not env_key:
+                msg = f"Environment variable '{self.key_env}' must not be empty."
+                raise ImproperConfigurationError(msg)
             return env_key
 
         if not self._allow_random_default_key:
