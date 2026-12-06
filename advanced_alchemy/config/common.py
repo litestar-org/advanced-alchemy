@@ -249,7 +249,6 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     """Internal counter for ensuring unique identification of sessionmaker state keys in the class."""
 
     def __post_init__(self) -> None:
-        self._apply_external_config()
         if self.connection_string is not None and self.engine_instance is not None:
             msg = "Only one of 'connection_string' or 'engine_instance' can be provided."
             raise ImproperConfigurationError(msg)
@@ -365,6 +364,53 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         self.session_maker = cast("Callable[[], SessionT]", self.session_maker_class(**session_kws))
         return self.session_maker
 
+    @classmethod
+    def from_env(cls, **kwargs: Any) -> Self:
+        """Build a configuration populated from ``ADVANCED_ALCHEMY_*`` environment variables.
+
+        Explicit keyword arguments always take precedence over environment variables.
+        ``ADVANCED_ALCHEMY_CONNECTION_STRING`` is ignored when ``connection_string``,
+        ``engine_instance``, or ``routing_config`` is passed explicitly.
+
+        Args:
+            **kwargs: Explicit configuration arguments passed to ``cls(...)``.
+
+        Returns:
+            A configured instance of ``cls``.
+        """
+        resolved = cls._resolve_external_kwargs(kwargs, pyproject_section={}, include_env=True)
+        return cls(**resolved)
+
+    @classmethod
+    def from_pyproject(
+        cls,
+        path: "Optional[Union[str, Path]]" = None,
+        *,
+        include_env: bool = True,
+        **kwargs: Any,
+    ) -> Self:
+        """Build a configuration populated from ``pyproject.toml`` (and optionally env vars).
+
+        Reads ``[tool.advanced-alchemy]`` (or ``[tool.advanced_alchemy]`` / ``[tool.alchemy]``)
+        along with nested ``engine_config`` / ``engine`` and ``alembic_config`` / ``alembic``
+        tables. Explicit keyword arguments take precedence over environment variables (when
+        ``include_env=True``), which take precedence over ``pyproject.toml``.
+
+        Args:
+            path: Optional explicit path to a ``pyproject.toml`` file. When ``None``, walks
+                upward from the current working directory until a ``pyproject.toml`` or
+                ``.git`` boundary is found.
+            include_env: Whether ``ADVANCED_ALCHEMY_*`` environment variables override values
+                loaded from ``pyproject.toml``. Defaults to ``True``.
+            **kwargs: Explicit configuration arguments passed to ``cls(...)``.
+
+        Returns:
+            A configured instance of ``cls``.
+        """
+        pyproject_section = _load_pyproject_tool_section(path)
+        resolved = cls._resolve_external_kwargs(kwargs, pyproject_section=pyproject_section, include_env=include_env)
+        return cls(**resolved)
+
     def _register_engine_encryption_key(self, engine: Any) -> None:
         if self.encryption_key is None or engine is None:
             return
@@ -375,121 +421,140 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
 
             register_dialect_encryption_key(dialect, self.encryption_key)
 
-    def _needs_pyproject_lookup(
-        self,
-        explicit_fields: frozenset[str],
-        has_routing_config: bool,
-        alembic_config: Optional["GenericAlembicConfig"],
-        alembic_explicit: frozenset[str],
-    ) -> bool:
-        if (
-            "connection_string" not in explicit_fields
-            and self.engine_instance is None
-            and not has_routing_config
-            and not os.environ.get("ADVANCED_ALCHEMY_CONNECTION_STRING")
-        ):
-            return True
-        for field_name, env_var, _ in _CONFIG_FIELD_SPECS:
-            if field_name not in explicit_fields and not os.environ.get(env_var):
-                return True
-        for field_name, env_var, _ in _ENGINE_FIELD_SPECS:
-            if getattr(self.engine_config, field_name) is Empty and not os.environ.get(env_var):
-                return True
-        if alembic_config is not None:
-            for field_name, env_var, _ in _ALEMBIC_FIELD_SPECS:
-                if field_name not in alembic_explicit and not os.environ.get(env_var):
-                    return True
-        return False
+    @classmethod
+    def _resolve_external_kwargs(
+        cls,
+        kwargs: dict[str, Any],
+        *,
+        pyproject_section: dict[str, Any],
+        include_env: bool,
+    ) -> dict[str, Any]:
+        resolved_kwargs = dict(kwargs)
+        cls_fields = {f.name: f for f in fields(cls)}
+        has_engine_instance = resolved_kwargs.get("engine_instance") is not None
+        has_routing_config = resolved_kwargs.get("routing_config") is not None
 
-    def _apply_external_config(self) -> None:
-        explicit_fields = _get_explicit_fields(self, pop=True)
-        has_routing_config = getattr(self, "routing_config", None) is not None
-        raw_alembic = getattr(self, "alembic_config", None)
-        alembic_config = raw_alembic if isinstance(raw_alembic, GenericAlembicConfig) else None
-        alembic_explicit: frozenset[str] = (
-            _get_explicit_fields(alembic_config) if alembic_config is not None else frozenset()
-        )
-        pyproject_section = (
-            _load_pyproject_tool_section()
-            if self._needs_pyproject_lookup(explicit_fields, has_routing_config, alembic_config, alembic_explicit)
-            else {}
-        )
-
-        if "connection_string" not in explicit_fields and self.engine_instance is None and not has_routing_config:
+        if "connection_string" not in resolved_kwargs and not has_engine_instance and not has_routing_config:
             connection_string = _resolve_external_value(
-                env_var="ADVANCED_ALCHEMY_CONNECTION_STRING",
+                env_var="ADVANCED_ALCHEMY_CONNECTION_STRING" if include_env else None,
                 pyproject_data=pyproject_section,
                 key="connection_string",
                 parser=_parse_str_value,
             )
             if connection_string is not None:
-                self.connection_string = connection_string
+                resolved_kwargs["connection_string"] = connection_string
 
         for field_name, env_var, parser in _CONFIG_FIELD_SPECS:
-            if field_name in explicit_fields:
+            if field_name in resolved_kwargs or field_name not in cls_fields:
                 continue
             resolved = _resolve_external_value(
-                env_var=env_var,
+                env_var=env_var if include_env else None,
                 pyproject_data=pyproject_section,
                 key=field_name,
                 parser=parser,
             )
             if resolved is not None:
-                setattr(self, field_name, resolved)
+                resolved_kwargs[field_name] = resolved
 
-        self._apply_engine_external_config(pyproject_section)
-        if alembic_config is not None:
-            self._apply_alembic_external_config(pyproject_section, alembic_config, alembic_explicit)
+        engine_config = cls._build_external_engine_config(
+            resolved_kwargs.get("engine_config"),
+            cls_fields.get("engine_config"),
+            pyproject_section=pyproject_section,
+            include_env=include_env,
+        )
+        if engine_config is not None:
+            resolved_kwargs["engine_config"] = engine_config
 
-    def _apply_engine_external_config(self, pyproject_section: dict[str, Any]) -> None:
+        alembic_field = cls_fields.get("alembic_config")
+        if alembic_field is not None:
+            alembic_config = cls._build_external_alembic_config(
+                resolved_kwargs.get("alembic_config"),
+                alembic_field,
+                pyproject_section=pyproject_section,
+                include_env=include_env,
+            )
+            if alembic_config is not None:
+                resolved_kwargs["alembic_config"] = alembic_config
+
+        return resolved_kwargs
+
+    @classmethod
+    def _build_external_engine_config(
+        cls,
+        provided: Optional[EngineConfig],
+        field_def: Any,
+        *,
+        pyproject_section: dict[str, Any],
+        include_env: bool,
+    ) -> Optional[EngineConfig]:
         engine_section = _get_pyproject_subsection(pyproject_section, ("engine_config", "engine"))
+        base_config: EngineConfig
+        if provided is not None:
+            base_config = provided
+        elif field_def is not None and callable(field_def.default_factory):
+            base_config = cast("EngineConfig", field_def.default_factory())
+        else:
+            base_config = EngineConfig()
+
         engine_updates: dict[str, Any] = {}
         for field_name, env_var, parser in _ENGINE_FIELD_SPECS:
-            if getattr(self.engine_config, field_name) is not Empty:
+            if getattr(base_config, field_name) is not Empty:
                 continue
             resolved = _resolve_external_value(
-                env_var=env_var,
+                env_var=env_var if include_env else None,
                 pyproject_data=engine_section,
                 key=field_name,
                 parser=parser,
             )
             if resolved is not None:
                 engine_updates[field_name] = resolved
-        if engine_updates:
-            self.engine_config = copy.copy(self.engine_config)
-            for field_name, value in engine_updates.items():
-                setattr(self.engine_config, field_name, value)
+        if not engine_updates:
+            return provided
+        updated = copy.copy(base_config)
+        for field_name, value in engine_updates.items():
+            setattr(updated, field_name, value)
+        return updated
 
-    def _apply_alembic_external_config(
-        self,
+    @classmethod
+    def _build_external_alembic_config(
+        cls,
+        provided: Any,
+        field_def: Any,
+        *,
         pyproject_section: dict[str, Any],
-        alembic_config: "GenericAlembicConfig",
-        alembic_explicit: frozenset[str],
-    ) -> None:
+        include_env: bool,
+    ) -> Optional["GenericAlembicConfig"]:
         alembic_section = _get_pyproject_subsection(pyproject_section, ("alembic_config", "alembic"))
+        base_config: Optional[GenericAlembicConfig]
+        alembic_explicit: frozenset[str]
+        if isinstance(provided, GenericAlembicConfig):
+            base_config = provided
+            alembic_explicit = _get_explicit_fields(base_config)
+        elif provided is None and callable(field_def.default_factory):
+            base_config = cast("GenericAlembicConfig", field_def.default_factory())
+            alembic_explicit = frozenset()
+        else:
+            return None
+
         alembic_updates: dict[str, Any] = {}
         for field_name, env_var, parser in _ALEMBIC_FIELD_SPECS:
             if field_name in alembic_explicit:
                 continue
             resolved = _resolve_external_value(
-                env_var=env_var,
+                env_var=env_var if include_env else None,
                 pyproject_data=alembic_section,
                 key=field_name,
                 parser=parser,
             )
             if resolved is not None:
                 alembic_updates[field_name] = resolved
-        if alembic_updates:
-            alembic_copy = copy.copy(alembic_config)
-            _clear_explicit_fields(alembic_copy)
-            for field_name, value in alembic_updates.items():
-                setattr(alembic_copy, field_name, value)
-            setattr(self, "alembic_config", alembic_copy)
-
-    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
-        instance = super().__new__(cls)
-        _capture_explicit_fields(cls, instance, args, kwargs)
-        return instance
+        if not alembic_updates:
+            return provided if isinstance(provided, GenericAlembicConfig) else None
+        alembic_copy = copy.copy(base_config)
+        _clear_explicit_fields(alembic_copy)
+        for field_name, value in alembic_updates.items():
+            setattr(alembic_copy, field_name, value)
+        return alembic_copy
 
 
 @dataclass
@@ -596,9 +661,9 @@ def _load_toml_file(pyproject_path: Path) -> dict[str, Any]:
         return cast("dict[str, Any]", toml_mod.load(file_obj))
 
 
-def _load_pyproject_tool_section() -> dict[str, Any]:
+def _load_pyproject_tool_section(path: "Optional[Union[str, Path]]" = None) -> dict[str, Any]:
     """Load the ``[tool.advanced-alchemy]`` (or ``advanced_alchemy`` / ``alchemy``) table if present."""
-    pyproject_path = _find_pyproject_toml()
+    pyproject_path = Path(path) if path is not None else _find_pyproject_toml()
     if pyproject_path is None:
         return {}
     try:
@@ -709,15 +774,16 @@ def _parse_echo_value(value: Any, source: str) -> Union[bool, Literal["debug"]]:
 
 def _resolve_external_value(
     *,
-    env_var: str,
+    env_var: Optional[str],
     pyproject_data: dict[str, Any],
     key: str,
     parser: Callable[[Any, str], Any],
 ) -> Any:
     """Resolve a configuration value with priority: environment variable > ``pyproject.toml``."""
-    env_raw = os.environ.get(env_var)
-    if env_raw:
-        return parser(env_raw, env_var)
+    if env_var is not None:
+        env_raw = os.environ.get(env_var)
+        if env_raw:
+            return parser(env_raw, env_var)
     if key in pyproject_data:
         return parser(pyproject_data[key], f"pyproject.toml ({key})")
     return None

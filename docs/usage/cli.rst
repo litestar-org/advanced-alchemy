@@ -78,12 +78,11 @@ Your config target can be a ``SQLAlchemyAsyncConfig``, ``SQLAlchemySyncConfig``,
 Environment Variable and pyproject.toml Settings
 ------------------------------------------------
 
-``SQLAlchemyAsyncConfig`` and ``SQLAlchemySyncConfig`` resolve unset scalar, engine, and Alembic settings automatically with strict precedence: explicit constructor arguments, then ``ADVANCED_ALCHEMY_*`` environment variables (for example ``ADVANCED_ALCHEMY_CONNECTION_STRING``, ``ADVANCED_ALCHEMY_ECHO``, ``ADVANCED_ALCHEMY_POOL_SIZE``, ``ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION``), then ``[tool.advanced-alchemy]`` (including nested ``.engine_config`` and ``.alembic_config`` tables) in ``pyproject.toml``, then defaults:
+Opt in to external configuration with :meth:`~advanced_alchemy.config.SQLAlchemyAsyncConfig.from_env` or :meth:`~advanced_alchemy.config.SQLAlchemyAsyncConfig.from_pyproject` (also available on :class:`~advanced_alchemy.config.SQLAlchemySyncConfig`). Explicit keyword arguments take precedence over ``ADVANCED_ALCHEMY_*`` environment variables (for example ``ADVANCED_ALCHEMY_CONNECTION_STRING``, ``ADVANCED_ALCHEMY_ECHO``, ``ADVANCED_ALCHEMY_POOL_SIZE``, ``ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION``), which take precedence over ``[tool.advanced-alchemy]`` in ``pyproject.toml``. Keep credentials in environment variables rather than ``pyproject.toml``:
 
 .. code-block:: toml
 
     [tool.advanced-alchemy]
-    connection_string = "postgresql+asyncpg://user:pass@localhost/app"
     create_all = false
 
     [tool.advanced-alchemy.engine_config]
@@ -92,6 +91,13 @@ Environment Variable and pyproject.toml Settings
 
     [tool.advanced-alchemy.alembic_config]
     script_location = "migrations"
+
+.. code-block:: python
+
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    # Reads ADVANCED_ALCHEMY_CONNECTION_STRING and other env vars over pyproject.toml defaults
+    alchemy_config = SQLAlchemyAsyncConfig.from_pyproject()
 
 Common Flags
 ------------
