@@ -103,12 +103,12 @@ def test_sync_array_predicates(item_session: Session) -> None:
 
     for field in FIELDS:
         values = [getattr(item, field) for item in items[:2]]
-        assert _names(repo.list(InCollectionFilter(field, values))) == ["a", "b"], field
-        assert _names(repo.list(NotInCollectionFilter(field, values))) == ["c"], field
+        assert _names(repo.get_many(InCollectionFilter(field, values))) == ["a", "b"], field
+        assert _names(repo.get_many(NotInCollectionFilter(field, values))) == ["c"], field
 
     text_ids = [str(items[0].id)]
-    assert _names(repo.list(InCollectionFilter("id", text_ids))) == ["a"]
-    assert _names(repo.list(NotInCollectionFilter("id", text_ids))) == ["b", "c"]
+    assert _names(repo.get_many(InCollectionFilter("id", text_ids))) == ["a"]
+    assert _names(repo.get_many(NotInCollectionFilter("id", text_ids))) == ["b", "c"]
 
     upserted = repo.upsert_many(
         [
@@ -122,7 +122,7 @@ def test_sync_array_predicates(item_session: Session) -> None:
     assert [(item.name, item.num) for item in upserted] == [("a", 10)]
 
     assert _names(repo.delete_many([items[0].id, items[1].id], auto_commit=True)) == ["a", "b"]
-    assert _names(repo.list()) == ["c"]
+    assert _names(repo.get_many()) == ["c"]
 
 
 async def test_async_array_predicates(item_async_session: AsyncSession) -> None:
@@ -132,12 +132,12 @@ async def test_async_array_predicates(item_async_session: AsyncSession) -> None:
 
     for field in FIELDS:
         values = [getattr(item, field) for item in items[:2]]
-        assert _names(await repo.list(InCollectionFilter(field, values))) == ["a", "b"], field
-        assert _names(await repo.list(NotInCollectionFilter(field, values))) == ["c"], field
+        assert _names(await repo.get_many(InCollectionFilter(field, values))) == ["a", "b"], field
+        assert _names(await repo.get_many(NotInCollectionFilter(field, values))) == ["c"], field
 
     text_ids = [str(items[0].id)]
-    assert _names(await repo.list(InCollectionFilter("id", text_ids))) == ["a"]
-    assert _names(await repo.list(NotInCollectionFilter("id", text_ids))) == ["b", "c"]
+    assert _names(await repo.get_many(InCollectionFilter("id", text_ids))) == ["a"]
+    assert _names(await repo.get_many(NotInCollectionFilter("id", text_ids))) == ["b", "c"]
 
     upserted = await repo.upsert_many(
         [
@@ -151,4 +151,4 @@ async def test_async_array_predicates(item_async_session: AsyncSession) -> None:
     assert [(item.name, item.num) for item in upserted] == [("a", 10)]
 
     assert _names(await repo.delete_many([items[0].id, items[1].id], auto_commit=True)) == ["a", "b"]
-    assert _names(await repo.list()) == ["c"]
+    assert _names(await repo.get_many()) == ["c"]
