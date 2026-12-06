@@ -122,10 +122,7 @@ Advanced Alchemy provides declarative bases with primary keys and audit timestam
     Mixins <reference/mixins/index>
     Configuration <reference/config/index>
     Repositories <reference/repository>
-    Memory Repositories <reference/repository_memory>
     Services <reference/service>
-    Schema Conversion & Pagination <reference/service_conversion>
-    Service Composition <reference/service_composition>
     Filters <reference/filters>
     FilterSet <reference/filterset>
     Cursor Pagination <reference/cursor_pagination>

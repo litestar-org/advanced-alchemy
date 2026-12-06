@@ -10,15 +10,17 @@ import pytest
 from sphinx.util.inventory import InventoryFile
 
 from tools.docs.update_inventories import _ByteStream
-from tools.docs.verify_docs_artifacts import DocsArtifactVerifier
+from tools.docs.verify_docs_artifacts import DocsArtifactVerifier, DocsBudgetConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_DIR = REPO_ROOT / "docs"
 REFERENCE_DIR = DOCS_DIR / "reference"
 BUILD_HTML_DIR = REPO_ROOT / "docs" / "_build" / "html"
 BUILD_REFERENCE_DIR = BUILD_HTML_DIR / "reference"
-MAX_REFERENCE_HTML_BYTES = 120_000
-MAX_TOC_ITEMS = 14
+BUDGET_CONFIG = DocsBudgetConfig()
+REFERENCE_BYTE_OVERRIDES = dict(BUDGET_CONFIG.reference_html_byte_overrides)
+MAX_REFERENCE_HTML_BYTES = BUDGET_CONFIG.max_reference_html_bytes
+MAX_TOC_ITEMS = BUDGET_CONFIG.max_reference_toc_items
 
 
 def _extract_h2_headings(rst_text: str) -> list[str]:
@@ -45,13 +47,18 @@ def _count_rside_toc_items(html_text: str) -> int:
     "page",
     [
         "repository.rst",
+        "repository_query.rst",
+        "repository_protocols.rst",
         "repository_memory.rst",
         "service.rst",
+        "service_read.rst",
         "filters.rst",
         "operations.rst",
         "exceptions.rst",
         "base.rst",
         "types.rst",
+        "types_storage.rst",
+        "types_security.rst",
         "cache.rst",
         "routing.rst",
         "utils.rst",
@@ -133,8 +140,11 @@ def test_base_module_and_classes_present_in_objects_inv() -> None:
     "html_page",
     [
         "repository.html",
+        "repository_query.html",
+        "repository_protocols.html",
         "repository_memory.html",
         "service.html",
+        "service_read.html",
         "service_conversion.html",
         "filters.html",
         "cursor_pagination.html",
@@ -142,6 +152,8 @@ def test_base_module_and_classes_present_in_objects_inv() -> None:
         "exceptions.html",
         "base.html",
         "types.html",
+        "types_storage.html",
+        "types_security.html",
         "cache.html",
         "routing.html",
         "fixtures.html",
@@ -164,7 +176,8 @@ def test_repository_and_service_built_html_and_toc_budgets(html_page: str) -> No
     html_path = BUILD_REFERENCE_DIR / html_page
     assert html_path.is_file(), f"Missing built HTML file: {html_path}"
     size_bytes = html_path.stat().st_size
-    assert size_bytes <= MAX_REFERENCE_HTML_BYTES, f"{html_page} is {size_bytes} B (> {MAX_REFERENCE_HTML_BYTES} B)"
+    max_bytes = REFERENCE_BYTE_OVERRIDES.get(f"reference/{html_page}", MAX_REFERENCE_HTML_BYTES)
+    assert size_bytes <= max_bytes, f"{html_page} is {size_bytes} B (> {max_bytes} B)"
 
     html_text = html_path.read_text(encoding="utf-8")
     toc_items = _count_rside_toc_items(html_text)

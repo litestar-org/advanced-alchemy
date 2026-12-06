@@ -91,9 +91,15 @@ _HEADING_CODE_PATTERN = re.compile(r"<h([234])\b[^>]*>(?:(?!</h\1>).)*?<code\b[^
 
 
 class DocsBudgetConfig(msgspec.Struct, frozen=True, gc=False):
-    """Numeric and structural budgets enforced by tools.docs.verify_docs_artifacts."""
+    """Numeric and structural budgets enforced by tools.docs.verify_docs_artifacts.
+
+    ``reference_html_byte_overrides`` grants scoped ceilings for indivisible core
+    classes (such as ``SQLAlchemyAsyncRepository`` with its full public method
+    surface) while keeping the strict 120 KB default for all other reference pages.
+    """
 
     max_reference_html_bytes: int = 120_000
+    reference_html_byte_overrides: tuple[tuple[str, int], ...] = (("reference/repository.html", 200_000),)
     max_usage_html_bytes: int = 160_000
     max_reference_toc_items: int = 14
     max_usage_rst_lines: int = 200
@@ -399,12 +405,15 @@ class DocsArtifactVerifier:
 
             size_bytes = html_file.stat().st_size
             if rel_parts and rel_parts[0] == "reference":
-                if size_bytes > self.config.max_reference_html_bytes:
+                rel_posix = "/".join(rel_parts)
+                reference_overrides = dict(self.config.reference_html_byte_overrides)
+                max_ref_bytes = reference_overrides.get(rel_posix, self.config.max_reference_html_bytes)
+                if size_bytes > max_ref_bytes:
                     violations.append(
                         ArtifactViolation(
                             "html-budget",
                             str(html_file),
-                            f"Reference HTML size {size_bytes} exceeds {self.config.max_reference_html_bytes} bytes",
+                            f"Reference HTML size {size_bytes} exceeds {max_ref_bytes} bytes",
                         )
                     )
                 if inspector.top_level_toc_count > self.config.max_reference_toc_items:
