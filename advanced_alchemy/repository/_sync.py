@@ -953,7 +953,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _build_composite_pk_filter(self, chunk: Sequence[tuple[Any, ...]]) -> ColumnElement[bool]:
         if self._dialect.name == "mssql":
-            return or_(*[and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]) for pk_tuple in chunk])
+            return or_(
+                *[
+                    and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)])
+                    for pk_tuple in chunk
+                ]
+            )
         return tuple_(*self._pk_columns).in_(chunk)
 
     def _delete_many_composite(
@@ -1186,7 +1191,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             for idx in range(0, len(normalized_ids), effective_chunk_size):
                 chunk = normalized_ids[idx : min(idx + effective_chunk_size, len(normalized_ids))]
                 pk_filter = (
-                    or_(*[and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]) for pk_tuple in chunk])
+                    or_(
+                        *[
+                            and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)])
+                            for pk_tuple in chunk
+                        ]
+                    )
                     if self._dialect.name == "mssql"
                     else tuple_(*self._pk_columns).in_(chunk)
                 )
@@ -2353,7 +2363,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 pk_filters: List[ColumnElement[bool]] = []
                 for item in data_to_update:
                     pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
-                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]))
+                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)]))
                 updated_instances = self.get_many(
                     or_(*pk_filters),
                     load=loader_options,
@@ -2948,7 +2958,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 bind_group=bind_group,
                 chunk_size=chunk_size,
             )
-            for datum, instance in zip(data, instances):
+            for datum, instance in zip(data, instances, strict=False):
                 if datum is not instance:
                     for pk_attr in self._pk_attr_names:
                         setattr(datum, pk_attr, getattr(instance, pk_attr))
@@ -3206,7 +3216,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     candidate_key = tuple(getattr(candidate_instance, field_name) for field_name in match_fields)
                     if len(candidate_key) == len(match_key) and all(
                         compare_values(candidate_value, match_value)
-                        for candidate_value, match_value in zip(candidate_key, match_key)
+                        for candidate_value, match_value in zip(candidate_key, match_key, strict=False)
                     ):
                         matched_instance = candidate_instance
                         break

@@ -19,14 +19,14 @@ import secrets
 import time
 from decimal import Decimal
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Final, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 from uuid import UUID
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, InvalidCursorError, MissingDependencyError
 from advanced_alchemy.typing import CRYPTOGRAPHY_INSTALLED
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 __all__ = (
     "CURSOR_TOKEN_MAX_LENGTH",
@@ -61,7 +61,7 @@ _TAG_PATTERN: Final = re.compile(r"[a-z][a-z0-9_]{0,15}")
 _RESERVED_TAGS: Final = frozenset({"n", "b", "i", "e"})
 _MALFORMED: Final = "Invalid pagination cursor: malformed token"
 
-TTLType = Union[float, dt.timedelta, None]
+TTLType = float | dt.timedelta | None
 
 
 class CursorEnumName(str):
@@ -80,7 +80,7 @@ class DecodedCursor:
         self.backward = backward
 
 
-def normalize_cursor_ttl(ttl: TTLType) -> Optional[float]:
+def normalize_cursor_ttl(ttl: TTLType) -> float | None:
     """Validate a cursor lifetime and return it in seconds.
 
     Args:
@@ -139,7 +139,7 @@ def register_cursor_type(
     _DECODERS[tag] = decoder
 
 
-def order_fingerprint(parts: "Sequence[tuple[str, str, Optional[str]]]") -> str:
+def order_fingerprint(parts: "Sequence[tuple[str, str, str | None]]") -> str:
     """Identify an ordering so tokens cannot be replayed against a different one.
 
     Args:
@@ -158,7 +158,7 @@ def encode_cursor(
     fingerprint: str,
     *,
     backward: bool = False,
-    secret: Optional[bytes] = None,
+    secret: bytes | None = None,
     ttl: TTLType = None,
     encrypted: bool = False,
 ) -> str:
@@ -226,7 +226,7 @@ def decode_cursor(
     token: object,
     fingerprint: str,
     *,
-    secret: Optional[bytes] = None,
+    secret: bytes | None = None,
     ttl: TTLType = None,
     encrypted: bool = False,
 ) -> DecodedCursor:
@@ -327,7 +327,7 @@ def _derive_encryption_key(secret: bytes) -> bytes:
     return hmac.new(secret, _ENCRYPTION_KEY_INFO, hashlib.sha256).digest()
 
 
-def _decode_encrypted_parts(parts: "list[str]", *, secret: Optional[bytes], encrypted: bool) -> bytes:
+def _decode_encrypted_parts(parts: "list[str]", *, secret: bytes | None, encrypted: bool) -> bytes:
     if (
         parts[0] != _ENCRYPTED_PREFIX
         or _B64_PART_PATTERN.fullmatch(parts[1]) is None
@@ -357,7 +357,7 @@ def _decode_encrypted_parts(parts: "list[str]", *, secret: Optional[bytes], encr
         raise InvalidCursorError(msg) from exc
 
 
-def _decode_signed_parts(parts: "list[str]", *, secret: Optional[bytes], encrypted: bool) -> bytes:
+def _decode_signed_parts(parts: "list[str]", *, secret: bytes | None, encrypted: bool) -> bytes:
     if any(_B64_PART_PATTERN.fullmatch(part) is None for part in parts):
         raise InvalidCursorError(_MALFORMED)
     if encrypted:
@@ -386,7 +386,7 @@ def _b64decode(value: str) -> bytes:
         raise InvalidCursorError(_MALFORMED) from exc
 
 
-def _validate_payload_timestamps(payload: "dict[str, Any]", ttl_seconds: Optional[float]) -> None:
+def _validate_payload_timestamps(payload: "dict[str, Any]", ttl_seconds: float | None) -> None:
     issued_at = _parse_timestamp_claim(payload[_PAYLOAD_ISSUED_AT_KEY]) if _PAYLOAD_ISSUED_AT_KEY in payload else None
     expires_at = (
         _parse_timestamp_claim(payload[_PAYLOAD_EXPIRES_AT_KEY]) if _PAYLOAD_EXPIRES_AT_KEY in payload else None

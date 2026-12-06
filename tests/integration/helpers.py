@@ -287,18 +287,14 @@ def update_raw_records(raw_authors: list[dict[str, Any]], raw_rules: list[dict[s
     for raw_author in raw_authors:
         raw_author["dob"] = dt.datetime.strptime(raw_author["dob"], "%Y-%m-%d").date()
         raw_author["created_at"] = dt.datetime.strptime(raw_author["created_at"], "%Y-%m-%dT%H:%M:%S").astimezone(
-            dt.timezone.utc,
+            dt.UTC,
         )
         raw_author["updated_at"] = dt.datetime.strptime(raw_author["updated_at"], "%Y-%m-%dT%H:%M:%S").astimezone(
-            dt.timezone.utc,
+            dt.UTC,
         )
     for raw_rule in raw_rules:
-        raw_rule["created_at"] = dt.datetime.strptime(raw_rule["created_at"], "%Y-%m-%dT%H:%M:%S").astimezone(
-            dt.timezone.utc
-        )
-        raw_rule["updated_at"] = dt.datetime.strptime(raw_rule["updated_at"], "%Y-%m-%dT%H:%M:%S").astimezone(
-            dt.timezone.utc
-        )
+        raw_rule["created_at"] = dt.datetime.strptime(raw_rule["created_at"], "%Y-%m-%dT%H:%M:%S").astimezone(dt.UTC)
+        raw_rule["updated_at"] = dt.datetime.strptime(raw_rule["updated_at"], "%Y-%m-%dT%H:%M:%S").astimezone(dt.UTC)
 
 
 __all__ = (

@@ -1,10 +1,6 @@
 """TOTP shared-secret column type with pyotp-backed helpers."""
 
-<<<<<<< HEAD
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union
-=======
-from typing import TYPE_CHECKING, Any, cast
->>>>>>> f10f4510 (feat!: require Python 3.11+, remove 2.0 deprecations, and add lazy EncryptedString key resolution)
+from typing import TYPE_CHECKING, Any
 
 from advanced_alchemy.exceptions import MissingDependencyError
 from advanced_alchemy.types.encrypted_string import (
@@ -183,10 +179,11 @@ class TOTPSecret(EncryptedString):
         Overrides :class:`EncryptedString` so Alembic autogenerate reconstructs the type with
         its configured ``digits``/``interval``/``digest``/``issuer`` rather than the defaults.
         """
+        key_env_part = f", key_env={self.key_env!r}" if self.key_env != DEFAULT_ENCRYPTION_KEY_ENV else ""
         return (
             f"{type(self).__name__}(backend={self.backend.__class__.__name__}, "
             f"digits={self.digits}, interval={self.interval}, digest={self.digest!r}, "
-            f"issuer={self.issuer!r}, length={self.length})"
+            f"issuer={self.issuer!r}, length={self.length}{key_env_part})"
         )
 
     def process_bind_param(self, value: Any, dialect: "Dialect") -> "str | None":

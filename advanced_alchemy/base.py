@@ -443,7 +443,7 @@ class MetadataRegistry:
     Provides methods to get and set metadata for different bind keys.
     """
 
-    _instance: Optional["MetadataRegistry"] = None
+    _instance: "MetadataRegistry | None" = None
     _registry: dict[str | None, MetaData] = {None: orm_registry.metadata}
 
     def __new__(cls) -> Self:

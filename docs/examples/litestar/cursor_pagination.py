@@ -2,7 +2,6 @@
 
 import os
 from http import HTTPStatus
-from typing import Optional, Union
 
 import msgspec
 from litestar import Controller, Litestar, get, post
@@ -141,10 +140,10 @@ def main() -> None:
                 raise RuntimeError(msg)
 
         titles: list[str] = []
-        cursor: Optional[str] = None
+        cursor: str | None = None
         pages = 0
         while True:
-            params: dict[str, Union[str, int]] = {"pageSize": _PAGE_SIZE}
+            params: dict[str, str | int] = {"pageSize": _PAGE_SIZE}
             if cursor:
                 params["cursor"] = cursor
             page = client.get("/articles/", params=params).json()

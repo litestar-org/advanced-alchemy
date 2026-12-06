@@ -1,5 +1,5 @@
 import logging
-from collections.abc import AsyncGenerator, Callable, Generator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
@@ -34,26 +34,6 @@ logger = logging.getLogger(__name__)
 pytestmark = [
     pytest.mark.integration,
 ]
-
-
-@pytest.fixture(autouse=True)
-def preserve_global_file_object_listeners() -> Generator[None, None, None]:
-    """Restore legacy listener registrations after each storage test."""
-    listeners: dict[str, Callable[..., Any]] = {
-        "before_flush": FileObjectListener.before_flush,
-        "after_commit": FileObjectListener.after_commit,
-        "after_rollback": FileObjectListener.after_rollback,
-    }
-    registrations = [(name, listener, event.contains(Session, name, listener)) for name, listener in listeners.items()]
-    try:
-        yield
-    finally:
-        for name, listener, was_registered in registrations:
-            is_registered = event.contains(Session, name, listener)
-            if was_registered and not is_registered:
-                event.listen(Session, name, listener)
-            elif not was_registered and is_registered:
-                event.remove(Session, name, listener)
 
 
 def remove_listeners() -> None:

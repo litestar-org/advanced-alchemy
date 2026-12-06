@@ -1,7 +1,7 @@
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any, Callable, Optional, TypedDict, Union, cast
+from typing import Any, TypedDict, cast
 
 from sqlalchemy.exc import IntegrityError as SQLAlchemyIntegrityError
 from sqlalchemy.exc import InvalidRequestError as SQLAlchemyInvalidRequestError
@@ -272,7 +272,7 @@ class MissingDependencyError(AdvancedAlchemyError, ImportError):
         install_package: Optional alternative package name to install.
     """
 
-    def __init__(self, package: str, install_package: Optional[str] = None) -> None:
+    def __init__(self, package: str, install_package: str | None = None) -> None:
         super().__init__(
             f"Package {package!r} is not installed but required. You can install it by running "
             f"'pip install advanced_alchemy[{install_package or package}]' to install advanced_alchemy with the required extra "
@@ -386,24 +386,24 @@ class InvalidRequestError(RepositoryError):
 class ErrorMessages(TypedDict, total=False):
     """Custom error message templates or callables keyed by error category."""
 
-    duplicate_key: Union[str, Callable[[Exception], str]]
+    duplicate_key: str | Callable[[Exception], str]
     """Error message or callable for duplicate key constraint violations."""
-    integrity: Union[str, Callable[[Exception], str]]
+    integrity: str | Callable[[Exception], str]
     """Error message or callable for general integrity constraint violations."""
-    foreign_key: Union[str, Callable[[Exception], str]]
+    foreign_key: str | Callable[[Exception], str]
     """Error message or callable for foreign key constraint violations."""
-    multiple_rows: Union[str, Callable[[Exception], str]]
+    multiple_rows: str | Callable[[Exception], str]
     """Error message or callable for queries returning multiple rows when one was expected."""
-    check_constraint: Union[str, Callable[[Exception], str]]
+    check_constraint: str | Callable[[Exception], str]
     """Error message or callable for check constraint violations."""
-    other: Union[str, Callable[[Exception], str]]
+    other: str | Callable[[Exception], str]
     """Error message or callable for unclassified repository exceptions."""
-    not_found: Union[str, Callable[[Exception], str]]
+    not_found: str | Callable[[Exception], str]
     """Error message or callable when no matching row is found."""
 
 
 def _get_error_message(error_messages: ErrorMessages, key: str, exc: Exception) -> str:
-    template: Union[str, Callable[[Exception], str]] = error_messages.get(key, f"{key} error: {exc}")  # type: ignore[assignment]
+    template: str | Callable[[Exception], str] = error_messages.get(key, f"{key} error: {exc}")  # type: ignore[assignment]
     if callable(template):  # pyright: ignore[reportUnknownArgumentType]
         template = template(exc)  # pyright: ignore[reportUnknownVariableType]
     return template  # pyright: ignore[reportUnknownVariableType]
@@ -416,7 +416,7 @@ _INTEGRITY_ERROR_CLASSES: dict[str, type[IntegrityError]] = {
 }
 
 
-def _get_spanner_error_key(orig: BaseException) -> Optional[str]:
+def _get_spanner_error_key(orig: BaseException) -> str | None:
     """Classify a Cloud Spanner DBAPI exception from native gRPC status or exception class."""
     for candidate in (orig, getattr(orig, "__cause__", None)):
         if candidate is None:
@@ -427,7 +427,7 @@ def _get_spanner_error_key(orig: BaseException) -> Optional[str]:
     return None
 
 
-def _build_integrity_error_detail(orig: Optional[BaseException]) -> str:
+def _build_integrity_error_detail(orig: BaseException | None) -> str:
     """Collect driver diagnostic text from ``orig`` and its chained ``__cause__``."""
     if orig is None:
         return ""
@@ -446,8 +446,8 @@ def _build_integrity_error_detail(orig: Optional[BaseException]) -> str:
 
 def _classify_integrity_error(
     exc: SQLAlchemyIntegrityError,
-    error_messages: Optional[ErrorMessages],
-    dialect_name: Optional[str],
+    error_messages: ErrorMessages | None,
+    dialect_name: str | None,
 ) -> IntegrityError:
     """Map a SQLAlchemy ``IntegrityError`` to a specific Advanced Alchemy subclass."""
     resolved_messages: ErrorMessages = error_messages if error_messages is not None else {}
@@ -480,7 +480,7 @@ def _classify_integrity_error(
     return IntegrityError(detail=fallback_detail)
 
 
-def _get_error_key_by_code(orig: Optional[BaseException], dialect_name: str) -> Optional[str]:
+def _get_error_key_by_code(orig: BaseException | None, dialect_name: str) -> str | None:
     """Classify a DBAPI integrity error by the native error code exposed by the driver.
 
     Checks ``error_type`` for DuckDB, ``sqlstate`` / ``pgcode`` for PostgreSQL and
@@ -512,7 +512,7 @@ def _get_error_key_by_code(orig: Optional[BaseException], dialect_name: str) -> 
     if isinstance(sqlite_errorcode, int) and not isinstance(sqlite_errorcode, bool):
         return SQLITE_ERRORCODE_TO_ERROR_KEY.get(sqlite_errorcode)
     driver_args: tuple[Any, ...] = getattr(orig, "args", ())
-    dialect_key: Optional[str] = None
+    dialect_key: str | None = None
     if dialect_name in {"mysql", "mariadb"}:
         mysql_errno = getattr(orig, "errno", None)
         if not (isinstance(mysql_errno, int) and not isinstance(mysql_errno, bool)) and driver_args:
@@ -533,11 +533,11 @@ def _get_error_key_by_code(orig: Optional[BaseException], dialect_name: str) -> 
 
 def _translate_repository_exception(
     exc: Exception,
-    error_messages: Optional[ErrorMessages],
-    dialect_name: Optional[str],
-) -> Optional[Exception]:
+    error_messages: ErrorMessages | None,
+    dialect_name: str | None,
+) -> Exception | None:
     """Translate a SQLAlchemy or repository exception into an Advanced Alchemy error."""
-    translated: Optional[Exception] = None
+    translated: Exception | None = None
     if isinstance(exc, NotFoundError):
         msg = (
             _get_error_message(error_messages=error_messages, key="not_found", exc=exc)
@@ -582,8 +582,8 @@ def _translate_repository_exception(
 
 @contextmanager
 def wrap_sqlalchemy_exception(
-    error_messages: Optional[ErrorMessages] = None,
-    dialect_name: Optional[str] = None,
+    error_messages: ErrorMessages | None = None,
+    dialect_name: str | None = None,
     wrap_exceptions: bool = True,
 ) -> Generator[None, None, None]:
     """Do something within context to raise a ``RepositoryError`` chained

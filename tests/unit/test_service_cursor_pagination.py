@@ -1,7 +1,7 @@
 """to_schema cursor pagination: typed overloads, schema conversion, and pagination mismatches."""
 
 from collections.abc import Iterator, Sequence
-from typing import Any, Optional
+from typing import Any, Optional, assert_type
 
 import msgspec
 import pytest
@@ -9,7 +9,6 @@ from attrs import define
 from pydantic import BaseModel, field_validator
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-from typing_extensions import assert_type
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.filters import CursorFilter, FilterSet, LimitOffsetFilter, StatementFilter

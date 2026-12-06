@@ -94,13 +94,13 @@ if TYPE_CHECKING:
     from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
     from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 
-DTorNone = Optional[dt.datetime]
-StringOrNone = Optional[str]
-UuidOrNone = Optional[UUID]
-IntOrNone = Optional[int]
-BooleanOrNone = Optional[bool]
+DTorNone = dt.datetime | None
+StringOrNone = str | None
+UuidOrNone = UUID | None
+IntOrNone = int | None
+BooleanOrNone = bool | None
 SortOrder = Literal["asc", "desc"]
-SortOrderOrNone = Optional[SortOrder]
+SortOrderOrNone = SortOrder | None
 AsyncServiceT_co = TypeVar("AsyncServiceT_co", bound=SQLAlchemyAsyncRepositoryReadService[Any, Any], covariant=True)
 SyncServiceT_co = TypeVar("SyncServiceT_co", bound=SQLAlchemySyncRepositoryReadService[Any, Any], covariant=True)
 AsyncQueryServiceT_co = TypeVar("AsyncQueryServiceT_co", bound=SQLAlchemyAsyncQueryService, covariant=True)
@@ -153,21 +153,21 @@ class DependencyDefaults:
     """Key for the cursor pagination dependency."""
     DEFAULT_PAGINATION_SIZE: int = 20
     """Default pagination size."""
-    prefix: Optional[str] = None
+    prefix: str | None = None
     """Optional namespace prefix for dependency keys."""
 
     def __init__(
         self,
-        filters_key: Optional[str] = None,
-        created_filter_key: Optional[str] = None,
-        id_filter_key: Optional[str] = None,
-        limit_offset_filter_key: Optional[str] = None,
-        updated_filter_key: Optional[str] = None,
-        order_by_filter_key: Optional[str] = None,
-        search_filter_key: Optional[str] = None,
-        default_pagination_size: Optional[int] = None,
-        prefix: Optional[str] = None,
-        cursor_filter_key: Optional[str] = None,
+        filters_key: str | None = None,
+        created_filter_key: str | None = None,
+        id_filter_key: str | None = None,
+        limit_offset_filter_key: str | None = None,
+        updated_filter_key: str | None = None,
+        order_by_filter_key: str | None = None,
+        search_filter_key: str | None = None,
+        default_pagination_size: int | None = None,
+        prefix: str | None = None,
+        cursor_filter_key: str | None = None,
     ) -> None:
         if prefix is not None:
             self.prefix = prefix
@@ -224,7 +224,7 @@ def _attach_service_provider_signature(
 
 def _is_async_provider_target(
     service_class: type[Any],
-    config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]",
+    config: "SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None",
 ) -> bool:
     if issubclass(service_class, ServiceGroup):
         group_async = service_class.is_async_group()
@@ -239,7 +239,7 @@ def _is_async_provider_target(
 
 
 def _with_dep_defaults_prefix(
-    dep_defaults: Optional[DependencyDefaults],
+    dep_defaults: DependencyDefaults | None,
     prefix: str,
 ) -> DependencyDefaults:
     if dep_defaults is None:
@@ -268,13 +268,13 @@ def _with_dep_defaults_prefix(
 def create_service_provider(
     service_class: type["AsyncServiceT_co"],
     /,
-    statement: "Optional[Select[Any]]" = None,
-    config: "Optional[SQLAlchemyAsyncConfig]" = None,
-    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-    load: "Optional[LoadSpec]" = None,
-    execution_options: "Optional[dict[str, Any]]" = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    statement: "Select[Any] | None" = None,
+    config: "SQLAlchemyAsyncConfig | None" = None,
+    error_messages: "ErrorMessages | EmptyType | None" = Empty,
+    load: "LoadSpec | None" = None,
+    execution_options: "dict[str, Any] | None" = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[..., AsyncGenerator[AsyncServiceT_co, None]]: ...
 
 
@@ -282,13 +282,13 @@ def create_service_provider(
 def create_service_provider(
     service_class: type["SyncServiceT_co"],
     /,
-    statement: "Optional[Select[Any]]" = None,
-    config: "Optional[SQLAlchemySyncConfig]" = None,
-    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-    load: "Optional[LoadSpec]" = None,
-    execution_options: "Optional[dict[str, Any]]" = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    statement: "Select[Any] | None" = None,
+    config: "SQLAlchemySyncConfig | None" = None,
+    error_messages: "ErrorMessages | EmptyType | None" = Empty,
+    load: "LoadSpec | None" = None,
+    execution_options: "dict[str, Any] | None" = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[..., Generator[SyncServiceT_co, None, None]]: ...
 
 
@@ -297,7 +297,7 @@ def create_service_provider(
     service_class: type["AsyncQueryServiceT_co"],
     /,
     *,
-    config: "Optional[SQLAlchemyAsyncConfig]" = None,
+    config: "SQLAlchemyAsyncConfig | None" = None,
 ) -> Callable[..., AsyncGenerator[AsyncQueryServiceT_co, None]]: ...
 
 
@@ -306,7 +306,7 @@ def create_service_provider(
     service_class: type["SyncQueryServiceT_co"],
     /,
     *,
-    config: "Optional[SQLAlchemySyncConfig]" = None,
+    config: "SQLAlchemySyncConfig | None" = None,
 ) -> Callable[..., Generator[SyncQueryServiceT_co, None, None]]: ...
 
 
@@ -314,14 +314,14 @@ def create_service_provider(
 def create_service_provider(
     service_class: type["ServiceGroupT"],
     /,
-    statement: "Optional[Select[Any]]" = None,
-    config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]" = None,
-    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-    load: "Optional[LoadSpec]" = None,
-    execution_options: "Optional[dict[str, Any]]" = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
-) -> Callable[..., Union[AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]: ...
+    statement: "Select[Any] | None" = None,
+    config: "SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None" = None,
+    error_messages: "ErrorMessages | EmptyType | None" = Empty,
+    load: "LoadSpec | None" = None,
+    execution_options: "dict[str, Any] | None" = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
+) -> Callable[..., AsyncGenerator[ServiceGroupT, None] | Generator[ServiceGroupT, None, None]]: ...
 
 
 def create_service_provider(
@@ -335,18 +335,18 @@ def create_service_provider(
         ]
     ],
     /,
-    statement: "Optional[Select[Any]]" = None,
-    config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]" = None,
-    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-    load: "Optional[LoadSpec]" = None,
-    execution_options: "Optional[dict[str, Any]]" = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    statement: "Select[Any] | None" = None,
+    config: "SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None" = None,
+    error_messages: "ErrorMessages | EmptyType | None" = Empty,
+    load: "LoadSpec | None" = None,
+    execution_options: "dict[str, Any] | None" = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[
     ...,
     Union[
-        "AsyncGenerator[Union[AsyncServiceT_co, AsyncQueryServiceT_co, ServiceGroupT], None]",
-        "Generator[Union[SyncServiceT_co, SyncQueryServiceT_co, ServiceGroupT], None, None]",
+        "AsyncGenerator[AsyncServiceT_co | AsyncQueryServiceT_co | ServiceGroupT, None]",
+        "Generator[SyncServiceT_co | SyncQueryServiceT_co | ServiceGroupT, None, None]",
     ],
 ]:
     """Create a dependency provider for a service or ServiceGroup with a configurable session key.
@@ -400,20 +400,20 @@ def create_service_provider(
             async_query_cls = cast("type[SQLAlchemyAsyncQueryService]", service_class)
             return async_query_cls.new(
                 session=db_session,
-                config=cast("Optional[SQLAlchemyAsyncConfig]", config),
+                config=cast("SQLAlchemyAsyncConfig | None", config),
             )
         if issubclass(service_class, SQLAlchemySyncQueryService):
             sync_query_cls = cast("type[SQLAlchemySyncQueryService]", service_class)
             return sync_query_cls.new(
                 session=db_session,
-                config=cast("Optional[SQLAlchemySyncConfig]", config),
+                config=cast("SQLAlchemySyncConfig | None", config),
             )
         if is_async:
             async_svc_cls = cast("type[SQLAlchemyAsyncRepositoryService[Any, Any]]", service_class)
             return async_svc_cls.new(
                 session=db_session,
                 statement=statement,
-                config=cast("Optional[SQLAlchemyAsyncConfig]", config),
+                config=cast("SQLAlchemyAsyncConfig | None", config),
                 error_messages=error_messages,
                 load=load,
                 execution_options=execution_options,
@@ -424,7 +424,7 @@ def create_service_provider(
         return sync_svc_cls.new(
             session=db_session,
             statement=statement,
-            config=cast("Optional[SQLAlchemySyncConfig]", config),
+            config=cast("SQLAlchemySyncConfig | None", config),
             error_messages=error_messages,
             load=load,
             execution_options=execution_options,
@@ -437,7 +437,7 @@ def create_service_provider(
         return_type_annotation = AsyncGenerator[service_class, None]  # type: ignore[valid-type]
 
         async def provide_service_async(*args: Any, **kwargs: Any) -> "AsyncGenerator[Any, None]":
-            db_session = cast("Optional[AsyncSession]", args[0] if args else kwargs.get(session_dependency_key))
+            db_session = cast("AsyncSession | None", args[0] if args else kwargs.get(session_dependency_key))
             async with _enter_target(db_session) as service:
                 yield service
 
@@ -452,7 +452,7 @@ def create_service_provider(
     return_type_annotation = Generator[service_class, None, None]  # type: ignore[misc,assignment,valid-type]
 
     def provide_service_sync(*args: Any, **kwargs: Any) -> "Generator[Any, None, None]":
-        db_session = cast("Optional[Session]", args[0] if args else kwargs.get(session_dependency_key))
+        db_session = cast("Session | None", args[0] if args else kwargs.get(session_dependency_key))
         with _enter_target(db_session) as service:
             yield service
 
@@ -466,7 +466,7 @@ def create_service_provider(
 
 def _resolve_single_service_dep_defaults(
     key: str,
-    dep_defaults: "Optional[DependencyDefaults]",
+    dep_defaults: "DependencyDefaults | None",
     scoped_filters: bool,
 ) -> "DependencyDefaults":
     """Resolve effective filter dependency defaults for a single service provider."""
@@ -480,8 +480,8 @@ def _resolve_single_service_dep_defaults(
 def _create_service_group_filter_dependencies(
     service_class: "type[ServiceGroup]",
     key: str,
-    filters: "Union[FilterConfig, type[FilterSet[Any]], Mapping[str, Union[FilterConfig, type[FilterSet[Any]]]]]",
-    dep_defaults: "Optional[DependencyDefaults]",
+    filters: "FilterConfig | type[FilterSet[Any]] | Mapping[str, FilterConfig | type[FilterSet[Any]]]",
+    dep_defaults: "DependencyDefaults | None",
     scoped_filters: bool,
 ) -> dict[str, Provide]:
     """Create scoped filter dependencies for each configured service in a ServiceGroup."""
@@ -495,9 +495,7 @@ def _create_service_group_filter_dependencies(
     elif scoped_filters:
         base_prefix = key.rstrip("_")
     deps: dict[str, Provide] = {}
-    for attr_name, attr_filter_config in cast(
-        "Mapping[str, Union[FilterConfig, type[FilterSet[Any]]]]", filters
-    ).items():
+    for attr_name, attr_filter_config in cast("Mapping[str, FilterConfig | type[FilterSet[Any]]]", filters).items():
         if attr_name not in group_fields:
             msg = f"Filter configuration key {attr_name!r} does not match any service attribute on {service_class.__name__}."
             raise ImproperConfigurationError(msg)
@@ -529,15 +527,15 @@ def create_service_dependencies(
     ],
     /,
     key: str,
-    statement: "Optional[Select[Any]]" = None,
-    config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]" = None,
-    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-    load: "Optional[LoadSpec]" = None,
-    execution_options: "Optional[dict[str, Any]]" = None,
-    filters: "Optional[Union[FilterConfig, type[FilterSet[Any]], Mapping[str, Union[FilterConfig, type[FilterSet[Any]]]]]]" = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
-    dep_defaults: "Optional[DependencyDefaults]" = None,
+    statement: "Select[Any] | None" = None,
+    config: "SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None" = None,
+    error_messages: "ErrorMessages | EmptyType | None" = Empty,
+    load: "LoadSpec | None" = None,
+    execution_options: "dict[str, Any] | None" = None,
+    filters: "FilterConfig | type[FilterSet[Any]] | Mapping[str, FilterConfig | type[FilterSet[Any]]] | None" = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
+    dep_defaults: "DependencyDefaults | None" = None,
     scoped_filters: bool = False,
 ) -> dict[str, Provide]:
     """Create dependency providers for a service or ServiceGroup and optional filters.
@@ -578,7 +576,7 @@ def create_service_dependencies(
         svc = create_service_provider(
             svc_cls,
             statement,
-            cast("Optional[SQLAlchemyAsyncConfig]", config),
+            cast("SQLAlchemyAsyncConfig | None", config),
             error_messages,
             load,
             execution_options,
@@ -635,12 +633,12 @@ def _create_filterset_dependency(
     if pagination_type:
         entries.extend(
             [
-                ("cursor", Optional[str], QueryParameter(name=aliases.get("cursor", "cursor")))
+                ("cursor", str | None, QueryParameter(name=aliases.get("cursor", "cursor")))
                 if pagination_type == "cursor"
-                else ("page", Optional[int], QueryParameter(name=aliases.get("current_page", "currentPage"), ge=1)),
+                else ("page", int | None, QueryParameter(name=aliases.get("current_page", "currentPage"), ge=1)),
                 (
                     "pageSize",
-                    Optional[int],
+                    int | None,
                     QueryParameter(name=aliases.get("page_size", "pageSize"), ge=1, le=max_pagination_size),
                 ),
             ]
@@ -648,18 +646,16 @@ def _create_filterset_dependency(
     if config.get("sort_fields") or config.get("sort_field"):
         entries.extend(
             [
-                ("orderBy", Optional[list[str]], QueryParameter(name=aliases.get("order_by", "orderBy"))),
+                ("orderBy", list[str] | None, QueryParameter(name=aliases.get("order_by", "orderBy"))),
                 (
                     "sortOrder",
-                    Optional[Literal["asc", "desc"]],
+                    Literal["asc", "desc"] | None,
                     QueryParameter(name=aliases.get("sort_order", "sortOrder")),
                 ),
             ]
         )
     if config.get("search"):
-        entries.append(
-            ("searchString", Optional[str], QueryParameter(name=aliases.get("search_string", "searchString")))
-        )
+        entries.append(("searchString", str | None, QueryParameter(name=aliases.get("search_string", "searchString"))))
     for name, annotation, query_param in entries:
         annotated = cast("Any", Annotated)[annotation, query_param]
         annotations[name] = annotated
@@ -685,9 +681,9 @@ def _create_filterset_dependency(
 
 
 def create_filter_dependencies(
-    config: Union[FilterConfig, type[FilterSet[Any]]],
+    config: FilterConfig | type[FilterSet[Any]],
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
-    model: Optional[type[Any]] = None,
+    model: type[Any] | None = None,
 ) -> dict[str, Provide]:
     """Create a dependency provider for the combined filter function.
 
@@ -708,7 +704,7 @@ def create_filter_dependencies(
     prefix = getattr(dep_defaults, "prefix", None)
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)
-    deps = cast("Optional[dict[str, Provide]]", dep_cache.get_dependencies(cache_key))
+    deps = cast("dict[str, Provide] | None", dep_cache.get_dependencies(cache_key))
     if deps is not None:
         return deps
     deps = _create_statement_filters(config, dep_defaults, aliases=aliases, model=model)
@@ -718,16 +714,16 @@ def create_filter_dependencies(
 
 def _create_repeatable_order_by_filter_provider(
     allowed_fields: frozenset[str],
-    default_field: Optional[str],
+    default_field: str | None,
     sort_order_default: SortOrder = "desc",
     alias_for: Callable[[str], str] = camelize,
-    nulls_default: Optional[Literal["first", "last"]] = None,
+    nulls_default: Literal["first", "last"] | None = None,
 ) -> Callable[..., list[OrderByFilter]]:
     allowed_display = ", ".join(sorted(allowed_fields))
 
     def provide_order_by(
         field_name: Annotated[
-            Optional[list[str]],
+            list[str] | None,
             QueryParameter(
                 title="Order by fields",
                 description=f"Repeatable sort fields (prefix '-' for descending). Allowed: {allowed_display}",
@@ -758,10 +754,10 @@ def _create_repeatable_order_by_filter_provider(
 
 
 def _create_order_by_filter_provider(
-    sort_field: Union[str, set[str], list[str]],
+    sort_field: str | set[str] | list[str],
     sort_order_default: SortOrder = "desc",
     alias_for: Callable[[str], str] = camelize,
-    nulls_default: Optional[Literal["first", "last"]] = None,
+    nulls_default: Literal["first", "last"] | None = None,
 ) -> Callable[..., OrderByFilter]:
     sort_field_default = normalize_sort_field(sort_field)
 
@@ -790,7 +786,7 @@ def _create_cursor_filter_provider(
     settings: CursorSettings,
     alias_for: Callable[[str], str],
     default_size: int,
-    max_size: Optional[int],
+    max_size: int | None,
     *,
     repeatable_order: bool,
 ) -> Callable[..., CursorFilter]:
@@ -800,10 +796,10 @@ def _create_cursor_filter_provider(
 
     def build(
         request: Request[Any, Any, Any],
-        cursor: Optional[str],
+        cursor: str | None,
         page_size: int,
-        order_by: Union[str, list[str], None],
-        sort_order: Optional[SortOrder],
+        order_by: str | list[str] | None,
+        sort_order: SortOrder | None,
     ) -> CursorFilter:
         try:
             return settings.build(
@@ -846,7 +842,7 @@ def _create_cursor_filter_provider(
         request: Request[Any, Any, Any],
         cursor: Annotated[StringOrNone, cursor_param] = None,
         page_size: Annotated[int, size_param] = default_size,
-        order_by: Annotated[Optional[list[str]], order_param] = None,
+        order_by: Annotated[list[str] | None, order_param] = None,
         sort_order: Annotated[SortOrderOrNone, sort_order_param] = None,
     ) -> CursorFilter:
         return build(request, cursor, page_size, order_by, sort_order)
@@ -854,7 +850,7 @@ def _create_cursor_filter_provider(
     return provide_cursor_pagination_multi_ordered if repeatable_order else provide_cursor_pagination_ordered
 
 
-def _cursor_defaults(request: Request[Any, Any, Any]) -> Optional[CursorDefaults]:
+def _cursor_defaults(request: Request[Any, Any, Any]) -> CursorDefaults | None:
     """Return the cursor token options of the application's SQLAlchemy plugin, if one is registered."""
     from advanced_alchemy.extensions.litestar.plugins.init.plugin import SQLAlchemyInitPlugin
 
@@ -869,8 +865,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
     *,
     include_aggregate: bool = True,
-    aliases: Optional[dict[str, str]] = None,
-    model: Optional[type[Any]] = None,
+    aliases: dict[str, str] | None = None,
+    model: type[Any] | None = None,
 ) -> dict[str, Provide]:
     """Create filter dependencies based on configuration.
 
@@ -895,7 +891,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
     if config.get("id_filter", False):
 
         def provide_id_filter(  # pyright: ignore[reportUnknownParameterType]
-            ids: Annotated[Optional[list[str]], QueryParameter(name=alias_for("ids"))] = None,
+            ids: Annotated[list[str] | None, QueryParameter(name=alias_for("ids"))] = None,
         ) -> InCollectionFilter:  # pyright: ignore[reportMissingTypeArgument]
             return InCollectionFilter(field_name=config.get("id_field", "id"), values=ids)
 
@@ -1020,7 +1016,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
 
             def create_not_in_filter_provider(  # pyright: ignore
                 field_name: FieldNameType = resolved_field_def,
-            ) -> Callable[..., Optional[NotInCollectionFilter[Any]]]:
+            ) -> Callable[..., NotInCollectionFilter[Any] | None]:
                 param_name = f"{field_name.name}_not_in"
                 filter_return_type: Any = cast("Any", Optional)[
                     cast("Any", NotInCollectionFilter)[field_name.type_hint]
@@ -1030,7 +1026,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                     QueryParameter(name=alias_for(param_name)),
                 ]
 
-                def provide_not_in_filter(**kwargs: Any) -> Optional[NotInCollectionFilter[Any]]:
+                def provide_not_in_filter(**kwargs: Any) -> NotInCollectionFilter[Any] | None:
                     values = kwargs.get(param_name)
                     return NotInCollectionFilter(field_name=field_name.name, values=values) if values else None
 
@@ -1069,7 +1065,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
 
             def create_in_filter_provider(  # pyright: ignore
                 field_name: FieldNameType = resolved_field_def,
-            ) -> Callable[..., Optional[InCollectionFilter[Any]]]:
+            ) -> Callable[..., InCollectionFilter[Any] | None]:
                 param_name = f"{field_name.name}_in"
                 filter_return_type: Any = cast("Any", Optional)[cast("Any", InCollectionFilter)[field_name.type_hint]]
                 annotation: Any = cast("Any", Annotated)[
@@ -1077,7 +1073,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                     QueryParameter(name=alias_for(param_name)),
                 ]
 
-                def provide_in_filter(**kwargs: Any) -> Optional[InCollectionFilter[Any]]:
+                def provide_in_filter(**kwargs: Any) -> InCollectionFilter[Any] | None:
                     values = kwargs.get(param_name)
                     return InCollectionFilter(field_name=field_name.name, values=values) if values else None
 
@@ -1107,10 +1103,10 @@ def _create_statement_filters(  # noqa: C901, PLR0915
 
             def create_boolean_filter_provider(
                 field_name: FieldNameType = boolean_field_def,
-            ) -> Callable[..., Optional[BooleanFilter]]:
+            ) -> Callable[..., BooleanFilter | None]:
                 param_name = f"{field_name.name}_boolean"
 
-                def provide_boolean_filter(**kwargs: Any) -> Optional[BooleanFilter]:
+                def provide_boolean_filter(**kwargs: Any) -> BooleanFilter | None:
                     value = kwargs.get(param_name)
                     return BooleanFilter(field_name=field_name.name, value=value) if value is not None else None
 
@@ -1128,11 +1124,11 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                             annotation=annotation,
                         )
                     ],
-                    return_annotation=Optional[BooleanFilter],
+                    return_annotation=BooleanFilter | None,
                 )
                 provide_boolean_filter.__annotations__ = {
                     param_name: annotation,
-                    "return": Optional[BooleanFilter],
+                    "return": BooleanFilter | None,
                 }
                 return provide_boolean_filter
 
@@ -1146,14 +1142,14 @@ def _create_statement_filters(  # noqa: C901, PLR0915
 
             def create_choices_filter_provider(
                 field_name: FieldNameType = choice_field_def,
-            ) -> Callable[..., Optional[ChoicesFilter[Any]]]:
+            ) -> Callable[..., ChoicesFilter[Any] | None]:
                 param_name = f"{field_name.name}_choices"
                 annotation: Any = cast("Any", Annotated)[
                     cast("Any", Optional)[cast("Any", list)[field_name.type_hint]],
                     QueryParameter(name=alias_for(field_name.name)),
                 ]
 
-                def provide_choices_filter(**kwargs: Any) -> Optional[ChoicesFilter[Any]]:
+                def provide_choices_filter(**kwargs: Any) -> ChoicesFilter[Any] | None:
                     values = kwargs.get(param_name)
                     return ChoicesFilter(field_name=field_name.name, values=values) if values else None
 
@@ -1167,11 +1163,11 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                             annotation=annotation,
                         )
                     ],
-                    return_annotation=Optional[ChoicesFilter[Any]],
+                    return_annotation=ChoicesFilter[Any] | None,
                 )
                 provide_choices_filter.__annotations__ = {
                     param_name: annotation,
-                    "return": Optional[ChoicesFilter[Any]],
+                    "return": ChoicesFilter[Any] | None,
                 }
                 return provide_choices_filter
 
@@ -1255,7 +1251,7 @@ def _scope_filter_provider(provide: Provide, param_prefix: str) -> Provide:
 def _create_filter_aggregate_function(
     config: FilterConfig,
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
-    providers: Optional[dict[str, Provide]] = None,
+    providers: dict[str, Provide] | None = None,
 ) -> Callable[..., list[FilterTypes]]:
     """Build aggregate metadata from the registered dependencies themselves.
 

@@ -17,7 +17,7 @@ DOCS_DIR = REPO_ROOT / "docs"
 REFERENCE_DIR = DOCS_DIR / "reference"
 BUILD_HTML_DIR = REPO_ROOT / "docs" / "_build" / "html"
 BUILD_REFERENCE_DIR = BUILD_HTML_DIR / "reference"
-MAX_REFERENCE_HTML_BYTES = 120_000
+MAX_REFERENCE_HTML_BYTES = 135_000
 MAX_TOC_ITEMS = 14
 
 
@@ -159,7 +159,7 @@ def test_base_module_and_classes_present_in_objects_inv() -> None:
     ],
 )
 def test_repository_and_service_built_html_and_toc_budgets(html_page: str) -> None:
-    """Verify built HTML pages stay within the 120 KB byte budget and 14-item right-rail TOC cap."""
+    """Verify built HTML pages stay within the 135 KB byte budget and 14-item right-rail TOC cap."""
     DocsArtifactVerifier.ensure_built_html(BUILD_HTML_DIR, DOCS_DIR)
     html_path = BUILD_REFERENCE_DIR / html_page
     assert html_path.is_file(), f"Missing built HTML file: {html_path}"

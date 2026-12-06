@@ -96,6 +96,15 @@ Object Storage Types & Registry
 Encryption & Password Hashing
 -----------------------------
 
+.. py:data:: DEFAULT_ENCRYPTION_KEY_ENV
+    :type: str
+
+    Default environment variable name (``ADVANCED_ALCHEMY_ENCRYPTION_KEY``) checked when an encrypted column omits an explicit ``key``.
+
+.. autofunction:: advanced_alchemy.types.get_default_encryption_key
+
+.. autofunction:: advanced_alchemy.types.set_default_encryption_key
+
 .. autoclass:: advanced_alchemy.types.EncryptedString
     :no-members:
     :no-inherited-members:

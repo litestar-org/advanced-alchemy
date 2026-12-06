@@ -4,7 +4,7 @@ import datetime as dt
 import decimal
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Final, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, cast
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, Delete, Integer, Select, Update, case, inspect, literal_column
@@ -13,13 +13,13 @@ from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import operators as op
 from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
 from sqlalchemy.sql.elements import UnaryExpression
-from typing_extensions import TypeAlias, TypeVar
+from typing_extensions import TypeVar
 
 from advanced_alchemy.base import ModelProtocol
 
 if TYPE_CHECKING:
-    FilterFieldName: TypeAlias = Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]
-    InstrumentedField: TypeAlias = Union[ColumnElement[Any], InstrumentedAttribute[Any]]
+    FilterFieldName: TypeAlias = str | ColumnElement[Any] | InstrumentedAttribute[Any]
+    InstrumentedField: TypeAlias = ColumnElement[Any] | InstrumentedAttribute[Any]
 else:
     FilterFieldName: TypeAlias = Any
     InstrumentedField: TypeAlias = Any
@@ -41,9 +41,12 @@ ModelT = TypeVar("ModelT", bound=ModelProtocol)
 StatementFilterT = TypeVar("StatementFilterT", bound="StatementFilter")
 StatementTypeT = TypeVar(
     "StatementTypeT",
-    bound=Union[
-        ReturningDelete[tuple[Any]], ReturningUpdate[tuple[Any]], Select[tuple[Any]], Select[Any], Update, Delete
-    ],
+    bound=ReturningDelete[tuple[Any]]
+    | ReturningUpdate[tuple[Any]]
+    | Select[tuple[Any]]
+    | Select[Any]
+    | Update
+    | Delete,
 )
 
 ARRAY_BIND_SAFE_TYPES: Final[frozenset[type[Any]]] = frozenset(
@@ -157,7 +160,7 @@ class StatementFilter(ABC):
         return key
 
 
-def ordering_term(column: Any, *, descending: bool, nulls: Optional[Literal["first", "last"]]) -> "ColumnElement[Any]":
+def ordering_term(column: Any, *, descending: bool, nulls: Literal["first", "last"] | None) -> "ColumnElement[Any]":
     """Build an ORDER BY term with an optional cross-dialect NULL placement."""
     ordering: ColumnElement[Any] = column.desc() if descending else column.asc()
     if nulls is not None:

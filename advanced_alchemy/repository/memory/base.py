@@ -6,7 +6,7 @@ import re
 from collections import abc, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from inspect import isclass, signature
-from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, cast, overload
+from typing import TYPE_CHECKING, Any, Generic, List, Literal, cast, overload
 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
 from sqlalchemy.exc import NoInspectionAvailable
@@ -97,11 +97,9 @@ class InMemoryStore(Generic[T]):
     def get(self, key: Any, default: type[_NotSet] = _NotSet) -> T: ...
 
     @overload
-    def get(self, key: Any, default: AnyObject) -> "Union[T, AnyObject]": ...
+    def get(self, key: Any, default: AnyObject) -> "T | AnyObject": ...
 
-    def get(
-        self, key: Any, default: "Union[AnyObject, type[_NotSet]]" = _NotSet
-    ) -> "Union[T, AnyObject]":  # pragma: no cover
+    def get(self, key: Any, default: "AnyObject | type[_NotSet]" = _NotSet) -> "T | AnyObject":  # pragma: no cover
         """Get the object identified by `key`, or return `default` if set or raise a `KeyError` otherwise
 
         Args:
@@ -122,10 +120,10 @@ class InMemoryStore(Generic[T]):
             raise KeyError from error
         return self._store[key]
 
-    def get_or_none(self, key: Any, default: Any = None) -> "Union[T, None]":
+    def get_or_none(self, key: Any, default: Any = None) -> "T | None":
         with contextlib.suppress(KeyError):
             return self.get(key)
-        return cast("Union[T, None]", default)
+        return cast("T | None", default)
 
     def remove(self, key: Any) -> T:
         return self._store.pop(self._resolve_key(key))
@@ -394,9 +392,9 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
             if attr_name not in new_attrs:
                 continue
             foreign_key = next(iter(column.foreign_keys))
-            table_key = cast("Optional[str]", getattr(foreign_key, "target_table_key", None))
+            table_key = cast("str | None", getattr(foreign_key, "target_table_key", None))
             if table_key is None:
-                get_table_key = cast("Optional[Callable[[], str]]", getattr(foreign_key, "_table_key", None))
+                get_table_key = cast("Callable[[], str] | None", getattr(foreign_key, "_table_key", None))
                 if get_table_key is None:
                     msg = f"Cannot resolve target table key for foreign key {foreign_key!r}"
                     raise RepositoryError(msg)
@@ -431,7 +429,7 @@ class InMemoryFilterEvaluator:
         values: Collection[Any],
         *,
         negate: bool,
-    ) -> Optional[RelationshipFilter]:
+    ) -> RelationshipFilter | None:
         """Convert relationship ``InCollectionFilter``/``NotInCollectionFilter`` to a ``RelationshipFilter``."""
         if not result:
             return None
@@ -487,7 +485,7 @@ class InMemoryFilterEvaluator:
             current_cls: Any = class_mapper(model_cls).class_
         except UnmappedClassError:
             return
-        for raw_hop, hop_name in zip(raw_hops, hop_names):
+        for raw_hop, hop_name in zip(raw_hops, hop_names, strict=False):
             mapper: Any = class_mapper(current_cls)
             if isinstance(raw_hop, InstrumentedAttribute):
                 owner_cls = raw_hop.parent.class_
@@ -527,7 +525,7 @@ class InMemoryFilterEvaluator:
         return bool(cls.apply_filters([instance], *filters, apply_pagination=False))
 
     @staticmethod
-    def extract_field_name(field: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]") -> str:
+    def extract_field_name(field: "str | ColumnElement[Any] | InstrumentedAttribute[Any]") -> str:
         """Extract string field name from string, InstrumentedAttribute, or Column."""
         if isinstance(field, str):
             return field
@@ -547,7 +545,7 @@ class InMemoryFilterEvaluator:
     def filter_in_collection(
         cls,
         result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
+        field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]",
         values: abc.Collection[Any],
     ) -> List[ModelT]:
         """Filter items whose field value is in `values` (returning `[]` when `values` is empty)."""
@@ -563,7 +561,7 @@ class InMemoryFilterEvaluator:
     def filter_not_in_collection(
         cls,
         result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
+        field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]",
         values: abc.Collection[Any],
     ) -> List[ModelT]:
         """Filter items whose field value is non-null and not in `values`."""
@@ -583,11 +581,11 @@ class InMemoryFilterEvaluator:
     def filter_on_datetime_field(
         cls,
         result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
-        before: Optional[dt.datetime] = None,
-        after: Optional[dt.datetime] = None,
-        on_or_before: Optional[dt.datetime] = None,
-        on_or_after: Optional[dt.datetime] = None,
+        field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]",
+        before: dt.datetime | None = None,
+        after: dt.datetime | None = None,
+        on_or_before: dt.datetime | None = None,
+        on_or_after: dt.datetime | None = None,
     ) -> List[ModelT]:
         """Filter items by conjunctive (`AND`) datetime range bounds."""
         if before is None and after is None and on_or_before is None and on_or_after is None:
@@ -595,7 +593,7 @@ class InMemoryFilterEvaluator:
         field_str = cls.extract_field_name(field_name)
         result_: List[ModelT] = []
         for item in result:
-            attr: Optional[dt.datetime] = cls.resolve_attr_value(item, field_str)
+            attr: dt.datetime | None = cls.resolve_attr_value(item, field_str)
             if attr is None:
                 continue
             if before is not None and attr >= before:
@@ -613,7 +611,7 @@ class InMemoryFilterEvaluator:
     def filter_by_like(
         cls,
         result: List[ModelT],
-        field_name: Union[str, set[str]],
+        field_name: str | set[str],
         value: str,
         ignore_case: bool,
         escape_wildcards: bool = False,
@@ -634,7 +632,7 @@ class InMemoryFilterEvaluator:
     def filter_by_not_like(
         cls,
         result: List[ModelT],
-        field_name: Union[str, set[str]],
+        field_name: str | set[str],
         value: str,
         ignore_case: bool,
         escape_wildcards: bool = False,
@@ -719,7 +717,7 @@ class InMemoryFilterEvaluator:
         return current
 
     @classmethod
-    def filter_exists(cls, result: List[ModelT], filter_: Union[ExistsFilter, NotExistsFilter]) -> List[ModelT]:
+    def filter_exists(cls, result: List[ModelT], filter_: ExistsFilter | NotExistsFilter) -> List[ModelT]:
         """Evaluate an `ExistsFilter` or `NotExistsFilter` against `result`."""
         negate = isinstance(filter_, NotExistsFilter)
         if not filter_.values:
@@ -784,9 +782,9 @@ class InMemoryFilterEvaluator:
     def order_by(
         cls,
         result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
+        field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]",
         sort_desc: bool = False,
-        nulls: Optional[Literal["first", "last"]] = None,
+        nulls: Literal["first", "last"] | None = None,
     ) -> List[ModelT]:
         """Sort `result` by `field_name` with optional `nulls` placement (`first` or `last`)."""
         attribute = cls.extract_field_name(field_name)
@@ -806,14 +804,14 @@ class InMemoryFilterEvaluator:
     def apply_filters(
         cls,
         result: List[ModelT],
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
-        model: Optional[type[Any]] = None,
+        model: type[Any] | None = None,
     ) -> List[ModelT]:
         """Apply `StatementFilter` instances and SQLAlchemy boolean expressions to `result`."""
         order_filters: List[OrderByFilter] = []
         pagination_filters: List[LimitOffsetFilter] = []
-        cursor_filter: Optional[CursorFilter] = None
+        cursor_filter: CursorFilter | None = None
         from advanced_alchemy.repository._util import (
             _expand_filtersets,  # pyright: ignore[reportPrivateUsage]
             order_cursor_filter_last,
@@ -842,8 +840,8 @@ class InMemoryFilterEvaluator:
     def paginate_items(
         cls,
         result: List[ModelT],
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        model: Optional[type[Any]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        model: type[Any] | None = None,
     ) -> List[ModelT]:
         """Apply only pagination filters from `filters` to `result`."""
         from advanced_alchemy.repository._util import _expand_filtersets  # pyright: ignore[reportPrivateUsage]
@@ -868,7 +866,7 @@ class InMemoryFilterEvaluator:
 
     @staticmethod
     def _apply_cursor_pagination(
-        result: List[ModelT], cursor_filter: CursorFilter, model: Optional[type[Any]]
+        result: List[ModelT], cursor_filter: CursorFilter, model: type[Any] | None
     ) -> List[ModelT]:
         resolved_model = model if model is not None else (type(result[0]) if result else None)
         if resolved_model is None:
@@ -879,7 +877,7 @@ class InMemoryFilterEvaluator:
     def _apply_statement_filter(
         cls,
         result: List[ModelT],
-        filter_: Union[StatementFilter, ColumnElement[bool]],
+        filter_: StatementFilter | ColumnElement[bool],
     ) -> List[ModelT]:
         if isinstance(filter_, BeforeAfterFilter):
             return cls.filter_on_datetime_field(
@@ -896,12 +894,12 @@ class InMemoryFilterEvaluator:
                 on_or_after=filter_.on_or_after,
             )
         if isinstance(filter_, NotInCollectionFilter):
-            values: Optional[abc.Collection[Any]] = filter_.values  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            values: abc.Collection[Any] | None = filter_.values  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if values is None:
                 return result
             return cls.filter_not_in_collection(result, filter_.field_name, values)  # pyright: ignore[reportUnknownArgumentType]
         if isinstance(filter_, InCollectionFilter):
-            in_values: Optional[abc.Collection[Any]] = filter_.values  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            in_values: abc.Collection[Any] | None = filter_.values  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
             if in_values is None:
                 return result
             return cls.filter_in_collection(result, filter_.field_name, in_values)  # pyright: ignore[reportUnknownArgumentType]
@@ -963,7 +961,7 @@ class InMemoryFilterEvaluator:
         return cls._like_to_regex(f"%{value}%", ignore_case=ignore_case)
 
     @staticmethod
-    def _like_to_regex(pattern_str: str, ignore_case: bool = False, escape: Optional[str] = None) -> re.Pattern[str]:
+    def _like_to_regex(pattern_str: str, ignore_case: bool = False, escape: str | None = None) -> re.Pattern[str]:
         parts: List[str] = ["^"]
         characters = iter(pattern_str)
         for ch in characters:
@@ -1039,7 +1037,7 @@ class InMemoryFilterEvaluator:
         return bool(compare_values(left, right) if not isinstance(left, (int, str, float, bool)) else left == right)
 
     @classmethod
-    def _eval_null_aware_binary_op(cls, left: Any, right: Any, operator: Any) -> tuple[bool, Optional[bool]]:
+    def _eval_null_aware_binary_op(cls, left: Any, right: Any, operator: Any) -> tuple[bool, bool | None]:
         if operator is sql_op.is_:
             if right is None:
                 return True, left is None
@@ -1067,9 +1065,7 @@ class InMemoryFilterEvaluator:
         return False, None
 
     @classmethod
-    def _eval_string_binary_op(
-        cls, left: Any, right_str: str, operator: Any, escape: Optional[str] = None
-    ) -> Optional[bool]:
+    def _eval_string_binary_op(cls, left: Any, right_str: str, operator: Any, escape: str | None = None) -> bool | None:
         if operator is sql_op.like_op:
             return isinstance(left, str) and bool(
                 cls._like_to_regex(right_str, ignore_case=False, escape=escape).match(left)
@@ -1095,7 +1091,7 @@ class InMemoryFilterEvaluator:
         return None
 
     @classmethod
-    def _eval_binary_operator(cls, left: Any, right: Any, operator: Any, escape: Optional[str] = None) -> Any:
+    def _eval_binary_operator(cls, left: Any, right: Any, operator: Any, escape: str | None = None) -> Any:
         handled, null_aware_result = cls._eval_null_aware_binary_op(left, right, operator)
         if handled:
             return null_aware_result

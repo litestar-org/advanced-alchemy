@@ -414,7 +414,7 @@ async def test_async_session_backend_delete_expired(
     if getattr(async_session.bind.dialect, "name", "") == "mock":
         pytest.skip("Mock engine cannot test real database operations")
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     test_session_model = async_session_backend.model
 
     # Create mix of expired and active sessions

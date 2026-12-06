@@ -12,7 +12,6 @@ optional-dependency placeholder types.  Public re-exports live in
 
 import enum
 from dataclasses import dataclass
-from collections.abc import Callable
 from importlib.util import find_spec
 from typing import (
     TYPE_CHECKING,
@@ -29,6 +28,8 @@ from typing import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.orm import Mapper
     from sqlalchemy.sql import FromClause
 
@@ -148,10 +149,10 @@ class TypeAdapterProtocol(Protocol[T_co]):
         object: Any,
         /,
         *,
-        strict: "Optional[bool]" = ...,
-        from_attributes: "Optional[bool]" = ...,
-        context: "Optional[dict[str, Any]]" = ...,
-        experimental_allow_partial: "Union[bool, Literal['off', 'on', 'trailing-strings']]" = ...,
+        strict: "bool | None" = ...,
+        from_attributes: "bool | None" = ...,
+        context: "dict[str, Any] | None" = ...,
+        experimental_allow_partial: "bool | Literal['off', 'on', 'trailing-strings']" = ...,
     ) -> T_co:
         """Validate a Python object against the adapted type."""
         ...

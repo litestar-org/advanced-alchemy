@@ -16,8 +16,6 @@ from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.utils.dataclass import Empty
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from sqlalchemy.orm import Session
 
     from advanced_alchemy.config.routing import RoutingConfig
@@ -120,17 +118,8 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
         When using ``routing_config``, do not set ``connection_string``.
         The primary connection is specified in the routing config.
     """
-    encryption_key: "str | bytes | Callable[[], str | bytes] | None" = None
-    """Optional default encryption key registered for :class:`~advanced_alchemy.types.EncryptedString`,
-    :class:`~advanced_alchemy.types.EncryptedText`, and :class:`~advanced_alchemy.types.TOTPSecret` columns
-    that omit an explicit ``key`` argument.
-    """
 
     def __post_init__(self) -> None:
-        if self.encryption_key is not None:
-            from advanced_alchemy.types.encrypted_string import set_default_encryption_key
-
-            set_default_encryption_key(self.encryption_key)
         if self.routing_config is not None and self.connection_string is not None:
             msg = "Provide either 'connection_string' or 'routing_config', not both"
             raise ImproperConfigurationError(msg)

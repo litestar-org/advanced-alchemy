@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Generic, Optional, TypeVar, Union
+from typing import Generic, TypeVar
 
 from typing_extensions import TypeAlias
 
@@ -38,9 +38,9 @@ class CursorPagination(Generic[T]):
     """List of data being sent as part of the response."""
     limit: int
     """Maximal number of items to send."""
-    next_cursor: Optional[str]
+    next_cursor: str | None
     """Token for the following page, or ``None`` on the last page."""
-    previous_cursor: Optional[str]
+    previous_cursor: str | None
     """Token for the preceding page, or ``None`` on the first page."""
     has_next: bool
     """Whether a page exists after this one."""
@@ -48,5 +48,5 @@ class CursorPagination(Generic[T]):
     """Whether a page exists before this one."""
 
 
-Pagination: TypeAlias = Union[CursorPagination[T], OffsetPagination[T]]
+Pagination: TypeAlias = CursorPagination[T] | OffsetPagination[T]
 """Either pagination container."""

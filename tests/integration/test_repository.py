@@ -36,7 +36,7 @@ from tests.helpers import maybe_async
 try:  # Python >= 3.10
     from typing import TypeAlias  # type: ignore[attr-defined]
 except Exception:  # Python 3.9 fallback
-    from typing_extensions import TypeAlias  # type: ignore[assignment]
+    from typing import TypeAlias  # type: ignore[assignment]
 
 if TYPE_CHECKING:
     from time_machine import Coordinates
@@ -193,7 +193,7 @@ def _clear_in_memory_db() -> "Generator[None, None, None]":  # pyright: ignore[r
 
 @pytest.fixture()
 def frozen_datetime() -> "Generator[Coordinates, None, None]":
-    with travel(lambda: dt.datetime.now(dt.timezone.utc), tick=False) as frozen:
+    with travel(lambda: dt.datetime.now(dt.UTC), tick=False) as frozen:
         yield frozen
 
 
@@ -327,7 +327,7 @@ async def test_repo_create_method(seeded_test_session_async: "tuple[AsyncSession
     session, models = seeded_test_session_async
     author_repo = create_repository(session, models["author"])
 
-    new_author_data = {"name": "Test Author", "dob": dt.datetime.now(dt.timezone.utc).date()}
+    new_author_data = {"name": "Test Author", "dob": dt.datetime.now(dt.UTC).date()}
 
     new_author = await maybe_async(author_repo.create(new_author_data))
     assert new_author.name == "Test Author"
@@ -575,7 +575,7 @@ async def test_service_create_method(seeded_test_session_async: "tuple[AsyncSess
     _session, _models = seeded_test_session_async
     author_service = get_service_from_session(seeded_test_session_async, "author")
 
-    new_author_data = {"name": "Service Test Author", "dob": dt.datetime.now(dt.timezone.utc).date()}
+    new_author_data = {"name": "Service Test Author", "dob": dt.datetime.now(dt.UTC).date()}
 
     new_author = await maybe_async(author_service.create(new_author_data))
     assert new_author.name == "Service Test Author"
@@ -666,7 +666,7 @@ async def test_repo_filter_before_after(seeded_test_session_async: "tuple[AsyncS
     author_repo = create_repository(session, models["author"])
 
     # Test date filtering
-    cutoff_date = dt.datetime(2023, 4, 1, tzinfo=dt.timezone.utc)
+    cutoff_date = dt.datetime(2023, 4, 1, tzinfo=dt.UTC)
     filter_obj = BeforeAfterFilter(field_name="created_at", before=cutoff_date, after=None)
 
     authors = await maybe_async(author_repo.get_many(filter_obj))

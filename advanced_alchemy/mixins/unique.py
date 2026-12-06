@@ -1,8 +1,7 @@
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 from sqlalchemy import ColumnElement, select
-from typing_extensions import Self
 
 from advanced_alchemy.exceptions import wrap_sqlalchemy_exception
 
@@ -28,7 +27,7 @@ class UniqueMixin:
     @contextmanager
     def _prevent_autoflush(
         cls,
-        session: "Union[AsyncSession, async_scoped_session[AsyncSession], Session, scoped_session[Session]]",
+        session: "AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session]",
     ) -> "Generator[None, None, None]":
         bind = getattr(session, "bind", None)
         dialect = getattr(bind, "dialect", None)
@@ -40,12 +39,12 @@ class UniqueMixin:
     @classmethod
     def _check_uniqueness(
         cls,
-        cache: "Optional[dict[tuple[type[Self], Hashable], Self]]",
-        session: "Union[AsyncSession, async_scoped_session[AsyncSession], Session, scoped_session[Session]]",
+        cache: "dict[tuple[type[Self], Hashable], Self] | None",
+        session: "AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session]",
         key: "tuple[type[Self], Hashable]",
         *args: Any,
         **kwargs: Any,
-    ) -> "tuple[dict[tuple[type[Self], Hashable], Self], Select[Any], Optional[Self]]":
+    ) -> "tuple[dict[tuple[type[Self], Hashable], Self], Select[Any], Self | None]":
         if cache is None:
             cache = {}
             setattr(session, "_unique_cache", cache)
@@ -55,7 +54,7 @@ class UniqueMixin:
     @classmethod
     async def as_unique_async(
         cls,
-        session: "Union[AsyncSession, async_scoped_session[AsyncSession]]",
+        session: "AsyncSession | async_scoped_session[AsyncSession]",
         *args: Any,
         **kwargs: Any,
     ) -> Self:
@@ -82,7 +81,7 @@ class UniqueMixin:
         if obj:
             return obj
         with cls._prevent_autoflush(session):
-            if (obj := cast("Optional[Self]", (await session.execute(statement)).scalar_one_or_none())) is None:
+            if (obj := cast("Self | None", (await session.execute(statement)).scalar_one_or_none())) is None:
                 session.add(obj := cls(*args, **kwargs))
         cache[key] = obj
         return obj
@@ -90,7 +89,7 @@ class UniqueMixin:
     @classmethod
     def as_unique_sync(
         cls,
-        session: "Union[Session, scoped_session[Session]]",
+        session: "Session | scoped_session[Session]",
         *args: Any,
         **kwargs: Any,
     ) -> Self:
@@ -117,7 +116,7 @@ class UniqueMixin:
         if obj:
             return obj
         with cls._prevent_autoflush(session):
-            if (obj := cast("Optional[Self]", session.execute(statement).scalar_one_or_none())) is None:
+            if (obj := cast("Self | None", session.execute(statement).scalar_one_or_none())) is None:
                 session.add(obj := cls(*args, **kwargs))
         cache[key] = obj
         return obj

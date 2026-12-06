@@ -61,7 +61,7 @@ class Priority(enum.IntEnum):
         Decimal("-0.000001"),
         UUID("12345678-1234-5678-1234-567812345678"),
         dt.datetime(2026, 11, 17, 1, 2, 3, 456789),
-        dt.datetime(2026, 11, 17, 1, 2, 3, tzinfo=dt.timezone.utc),
+        dt.datetime(2026, 11, 17, 1, 2, 3, tzinfo=dt.UTC),
         dt.date(2026, 11, 17),
         dt.time(23, 59, 1, 5),
         dt.timedelta(days=-3, seconds=7, microseconds=9),

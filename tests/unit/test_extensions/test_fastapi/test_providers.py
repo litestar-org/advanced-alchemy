@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum, StrEnum
-from typing import Annotated, Any, Optional, Union, cast
+from typing import Annotated, Any, Optional, Union, assert_type, cast
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import ForeignKey, Integer, String, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from typing_extensions import assert_type
 
 from advanced_alchemy.base import UUIDBase
 from advanced_alchemy.exceptions import ImproperConfigurationError

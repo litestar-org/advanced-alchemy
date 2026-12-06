@@ -19,7 +19,7 @@ from advanced_alchemy.types import DateTimeUTC
 pytestmark = [pytest.mark.integration]
 
 FIELDS = ("id", "num", "name", "day", "happened_at", "color")
-BASE_TIME = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
+BASE_TIME = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
 
 
 class ArrayPredicateColor(enum.Enum):

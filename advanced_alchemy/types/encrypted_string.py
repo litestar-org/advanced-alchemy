@@ -2,6 +2,7 @@ import abc
 import base64
 import hashlib
 import os
+import threading
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import String, Text, TypeDecorator
@@ -334,14 +335,7 @@ class EncryptedString(TypeDecorator[str]):
         self.length = length
         self._vault_mounted = False
         self._last_resolved_key: str | bytes | None = None
-
-    def __repr__(self) -> str:
-        """Return a reconstructable representation of the type without leaking secret keys.
-
-        Uses ``type(self).__name__`` so subclasses (e.g. :class:`EncryptedText`) render their
-        own name; this keeps Alembic autogenerate from reconstructing the wrong column type.
-        """
-        return f"{type(self).__name__}(backend={self.backend.__class__.__name__}, length={self.length})"
+        self._vault_lock = threading.Lock()
 
     @property
     def python_type(self) -> type[str]:
@@ -415,42 +409,21 @@ class EncryptedString(TypeDecorator[str]):
         self.mount_vault()
         return self.backend.decrypt(value)
 
-    def _resolve_key(self) -> "str | bytes":
-        """Resolve the active encryption key from column, default config, or environment.
-
-        Raises:
-            ImproperConfigurationError: If no encryption key is configured.
-
-        Returns:
-            str | bytes: The resolved encryption key.
-        """
-        candidate = self.key if self.key is not None else get_default_encryption_key()
-        if candidate is not None:
-            resolved = candidate() if callable(candidate) else candidate
-            if resolved:
-                return resolved
-        env_key = os.environ.get(self.key_env)
-        if env_key:
-            return env_key
-        msg = (
-            f"{type(self).__name__} requires an encryption key. Pass `key=...`, configure "
-            f"`encryption_key=...` on `SQLAlchemyAsyncConfig`/`SQLAlchemySyncConfig`, or set the "
-            f"`{self.key_env}` environment variable."
-        )
-        raise ImproperConfigurationError(msg)
-
     def mount_vault(self) -> None:
         """Mounts the vault with the encryption key.
 
         The backend cipher is initialized on first use and only re-mounted when
-        the resolved key value changes.
+        the resolved key value changes. Thread-safe for shared column type instances.
         """
         key = self._resolve_key()
         if self._vault_mounted and key == self._last_resolved_key:
             return
-        self.backend.mount_vault(key)
-        self._last_resolved_key = key
-        self._vault_mounted = True
+        with self._vault_lock:
+            if self._vault_mounted and key == self._last_resolved_key:
+                return
+            self.backend.mount_vault(key)
+            self._last_resolved_key = key
+            self._vault_mounted = True
 
     def bind_expression(self, bindparam: Any) -> "Any | None":
         """Wraps the bound parameter with the backend's server-side encryption, if any.
@@ -484,6 +457,42 @@ class EncryptedString(TypeDecorator[str]):
         wrapped = self.backend.column_expression(column)
         return wrapped if wrapped is not None else column
 
+    def _resolve_key(self) -> "str | bytes":
+        """Resolve the active encryption key from column, default config, or environment.
+
+        Raises:
+            ImproperConfigurationError: If no encryption key is configured or an explicit
+                key resolves to an empty value.
+
+        Returns:
+            str | bytes: The resolved encryption key.
+        """
+        candidate = self.key if self.key is not None else get_default_encryption_key()
+        if candidate is not None:
+            resolved = candidate() if callable(candidate) else candidate
+            if not resolved:
+                msg = f"{type(self).__name__} encryption key resolved to an empty value."
+                raise ImproperConfigurationError(msg)
+            return resolved
+        env_key = os.environ.get(self.key_env)
+        if env_key:
+            return env_key
+        msg = (
+            f"{type(self).__name__} requires an encryption key. Pass `key=...`, configure "
+            f"`encryption_key=...` on `SQLAlchemyAsyncConfig`/`SQLAlchemySyncConfig`, or set the "
+            f"`{self.key_env}` environment variable."
+        )
+        raise ImproperConfigurationError(msg)
+
+    def __repr__(self) -> str:
+        """Return a reconstructable representation of the type without leaking secret keys.
+
+        Uses ``type(self).__name__`` so subclasses (e.g. :class:`EncryptedText`) render their
+        own name; this keeps Alembic autogenerate from reconstructing the wrong column type.
+        """
+        key_env_part = f", key_env={self.key_env!r}" if self.key_env != DEFAULT_ENCRYPTION_KEY_ENV else ""
+        return f"{type(self).__name__}(backend={self.backend.__class__.__name__}, length={self.length}{key_env_part})"
+
 
 class EncryptedText(EncryptedString):
     """SQLAlchemy TypeDecorator for storing encrypted text/CLOB values in a database.
@@ -493,7 +502,8 @@ class EncryptedText(EncryptedString):
     This is suitable for storing larger encrypted text content compared to EncryptedString.
 
     Args:
-        key: The encryption key. Can be a string, bytes, or callable returning either. Defaults to ``os.urandom(32)``.
+        key: The encryption key. Can be a string, bytes, or callable returning either. When omitted,
+            resolves lazily from :func:`get_default_encryption_key` or the environment variable named by ``key_env``.
         backend: The encryption backend class to use. Defaults to :class:`FernetBackend`.
         **kwargs: Additional arguments passed to the underlying String type.
     """

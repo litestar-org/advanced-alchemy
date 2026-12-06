@@ -10,14 +10,14 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Literal, NamedTuple, Optional, Union, cast
+from typing import Any, Final, Literal, NamedTuple, NotRequired, TypeAlias, TypeGuard, cast
 from uuid import UUID
 
 from sqlalchemy import inspect
 from sqlalchemy.types import Boolean, Date, DateTime, Integer, Numeric, String, Time, TypeDecorator, Uuid
 from sqlalchemy.types import Enum as SAEnum
 from sqlalchemy.types import Float as SAFloat
-from typing_extensions import NotRequired, TypeAlias, TypedDict, TypeGuard
+from typing_extensions import TypedDict
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.filters import (
@@ -67,10 +67,10 @@ __all__ = (
     "resolve_pagination_bounds",
 )
 
-HashableValue = Union[str, int, float, bool, None]
-HashableType = Union[HashableValue, tuple[Any, ...], tuple[tuple[str, Any], ...], tuple[HashableValue, ...]]
+HashableValue = str | int | float | bool | None
+HashableType = HashableValue | tuple[Any, ...] | tuple[tuple[str, Any], ...] | tuple[HashableValue, ...]
 SortOrder = Literal["asc", "desc"]
-SortField = Union[str, set[str], list[str]]
+SortField = str | set[str] | list[str]
 FilterOperator: TypeAlias = Literal[
     "eq",
     "ne",
@@ -84,7 +84,7 @@ FilterOperator: TypeAlias = Literal[
     "in",
     "is_null",
 ]
-FilterFieldsSpec: TypeAlias = Union[AbstractSet[str], Sequence[str], Mapping[str, AbstractSet[FilterOperator]]]
+FilterFieldsSpec: TypeAlias = AbstractSet[str] | Sequence[str] | Mapping[str, AbstractSet[FilterOperator]]
 FIELD_TUPLE_LENGTH = 2
 CURSOR_SECRET_ENV_VARS: Final = ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET", "SECRET_KEY")
 """Environment variables read, in order, for a cursor secret no configuration provides."""
@@ -141,20 +141,20 @@ class ChoiceField:
         object.__setattr__(self, "choices", tuple(choices))
 
 
-FieldDefinition: TypeAlias = Union[str, FieldNameType]
-FieldNameConfig: TypeAlias = Union[FieldDefinition, set[FieldDefinition], list[FieldDefinition]]
+FieldDefinition: TypeAlias = str | FieldNameType
+FieldNameConfig: TypeAlias = FieldDefinition | set[FieldDefinition] | list[FieldDefinition]
 ChoiceFieldTuple: TypeAlias = tuple[str, Iterable[Any]]
 FieldNameTypeTuple: TypeAlias = tuple[str, Any]
-ChoiceFieldDefinition: TypeAlias = Union[str, FieldNameType, ChoiceField, FieldNameTypeTuple]
-ChoiceFieldConfig: TypeAlias = Union[
-    ChoiceFieldDefinition, set[ChoiceFieldDefinition], list[ChoiceFieldDefinition], tuple[ChoiceFieldDefinition, ...]
-]
+ChoiceFieldDefinition: TypeAlias = str | FieldNameType | ChoiceField | FieldNameTypeTuple
+ChoiceFieldConfig: TypeAlias = (
+    ChoiceFieldDefinition | set[ChoiceFieldDefinition] | list[ChoiceFieldDefinition] | tuple[ChoiceFieldDefinition, ...]
+)
 
 
 class FilterConfig(TypedDict):
     """Configuration for generating dynamic filters."""
 
-    id_filter: NotRequired[type[Union[UUID, int, str]]]
+    id_filter: NotRequired[type[UUID | int | str]]
     """Enable an id filter using the supplied type."""
     id_field: NotRequired[str]
     """Model field storing the primary key or identifier."""
@@ -162,21 +162,21 @@ class FilterConfig(TypedDict):
     """Default field or fields to use for sorting."""
     sort_order: NotRequired[SortOrder]
     """Default sort order."""
-    sort_nulls: NotRequired[Optional[Literal["first", "last"]]]
+    sort_nulls: NotRequired[Literal["first", "last"] | None]
     """Where NULLs sort in the order-by filter. ``None`` leaves the placement to the database."""
     pagination_type: NotRequired[Literal["limit_offset", "cursor"]]
     """Pagination mode to enable."""
     pagination_size: NotRequired[int]
     """Default pagination size."""
-    pagination_max_size: NotRequired[Optional[int]]
+    pagination_max_size: NotRequired[int | None]
     """Maximum allowed pagination size. ``None`` leaves page size unbounded."""
-    pagination_cursor_secret: NotRequired[Union[str, bytes, None]]
+    pagination_cursor_secret: NotRequired[str | bytes | None]
     """Key that signs cursor tokens, or encrypts them with ``pagination_cursor_encrypted``."""
-    pagination_cursor_ttl: NotRequired[Union[float, dt.timedelta, None]]
+    pagination_cursor_ttl: NotRequired[float | dt.timedelta | None]
     """Cursor token lifetime in seconds or as a ``timedelta``."""
     pagination_cursor_encrypted: NotRequired[bool]
     """Encrypt cursor tokens so clients cannot read the key values. Requires a secret."""
-    search: NotRequired[Union[str, set[str], list[str]]]
+    search: NotRequired[str | set[str] | list[str]]
     """Fields to enable search on."""
     search_ignore_case: NotRequired[bool]
     """Whether search should be case-insensitive."""
@@ -196,9 +196,9 @@ class FilterConfig(TypedDict):
     """Fields that support choices filters."""
     filter_fields: NotRequired[FilterFieldsSpec]
     """Model columns or dotted relationship paths exposed as operator-suffixed field filters."""
-    sort_fields: NotRequired[Union[AbstractSet[str], Sequence[str]]]
+    sort_fields: NotRequired[AbstractSet[str] | Sequence[str]]
     """Allowlisted column or single-valued relationship paths accepted by ``orderBy``."""
-    alias_generator: NotRequired[Union[Literal["snake_case", "camel_case"], Callable[[str], str]]]
+    alias_generator: NotRequired[Literal["snake_case", "camel_case"] | Callable[[str], str]]
     """Maps a parameter's snake_case name to its public query parameter.
 
     Supported by both Litestar and FastAPI.
@@ -229,7 +229,7 @@ class DependencyCache(metaclass=SingletonMeta):
         """
         self.dependencies[key] = dependencies
 
-    def get_dependencies(self, key: HashableType) -> Optional[Any]:
+    def get_dependencies(self, key: HashableType) -> Any | None:
         """Retrieve dependency providers by a precomputed key.
 
         Args:
@@ -249,7 +249,7 @@ class DependencyCache(metaclass=SingletonMeta):
         """
         self.dependencies[make_hashable(config)] = dependencies
 
-    def get(self, config: FilterConfig) -> Optional[Any]:
+    def get(self, config: FilterConfig) -> Any | None:
         """Retrieve dependency providers by filter config.
 
         Args:
@@ -385,11 +385,11 @@ def normalize_sort_field(sort_field: SortField) -> str:
 class CursorDefaults:
     """Application-wide cursor token options, used where a filter configuration sets none."""
 
-    secret: Optional[bytes] = None
+    secret: bytes | None = None
     """Signing or encryption key."""
-    ttl: Union[float, dt.timedelta, None] = None
+    ttl: float | dt.timedelta | None = None
     """Token lifetime."""
-    encrypted: Optional[bool] = None
+    encrypted: bool | None = None
     """Whether tokens are encrypted."""
 
 
@@ -408,7 +408,7 @@ def resolve_cursor_defaults(configs: Iterable[Any]) -> CursorDefaults:
             or two configurations set different values for one option.
     """
     secrets: set[bytes] = set()
-    ttls: dict[float, Union[float, dt.timedelta]] = {}
+    ttls: dict[float, float | dt.timedelta] = {}
     encrypted: set[bool] = set()
     for config in configs:
         secret = _cursor_secret_bytes(getattr(config, "pagination_cursor_secret", None))
@@ -437,22 +437,22 @@ class CursorSettings:
 
     allowed_fields: frozenset[str]
     """Column names clients may order by."""
-    default_field: Optional[str]
+    default_field: str | None
     """Ordering column when the request names none. ``None`` orders by primary key."""
     default_order: SortOrder
     """Direction of the default ordering column."""
-    nulls: Optional[Literal["first", "last"]]
+    nulls: Literal["first", "last"] | None
     """NULL placement applied to every ordering key."""
-    secret: Optional[bytes]
+    secret: bytes | None
     """Signing or encryption key set by the filter configuration."""
-    ttl: Union[float, dt.timedelta, None]
+    ttl: float | dt.timedelta | None
     """Token lifetime set by the filter configuration."""
-    encrypted: Optional[bool]
+    encrypted: bool | None
     """Whether tokens are encrypted, when the filter configuration says."""
 
     def token_options(
-        self, defaults: Optional[CursorDefaults] = None, *, require_secret: bool = False
-    ) -> tuple[Optional[bytes], Union[float, dt.timedelta, None], bool]:
+        self, defaults: CursorDefaults | None = None, *, require_secret: bool = False
+    ) -> tuple[bytes | None, float | dt.timedelta | None, bool]:
         """Resolve the secret, lifetime, and encryption flag for issued and accepted tokens.
 
         Each option comes from the filter configuration, then ``defaults``. The secret then
@@ -491,11 +491,11 @@ class CursorSettings:
     def build(
         self,
         *,
-        cursor: Optional[str],
+        cursor: str | None,
         page_size: int,
-        order_by: Union[str, Sequence[str], None] = None,
-        sort_order: Optional[SortOrder] = None,
-        defaults: Optional[CursorDefaults] = None,
+        order_by: str | Sequence[str] | None = None,
+        sort_order: SortOrder | None = None,
+        defaults: CursorDefaults | None = None,
         require_secret: bool = False,
     ) -> CursorFilter:
         """Build the cursor filter for one request.
@@ -530,7 +530,7 @@ class CursorSettings:
         return CursorFilter(keys, page_size, cursor, secret, ttl=ttl, encrypted=encrypted)
 
 
-def resolve_cursor_settings(config: FilterConfig, model: Optional[type[Any]] = None) -> CursorSettings:
+def resolve_cursor_settings(config: FilterConfig, model: type[Any] | None = None) -> CursorSettings:
     """Validate cursor options in ``config`` and resolve them for per-request use.
 
     Args:
@@ -563,7 +563,7 @@ def resolve_cursor_settings(config: FilterConfig, model: Optional[type[Any]] = N
     )
 
 
-def _cursor_secret_bytes(secret: Union[str, bytes, None]) -> Optional[bytes]:
+def _cursor_secret_bytes(secret: str | bytes | None) -> bytes | None:
     encoded = secret.encode("utf-8") if isinstance(secret, str) else secret
     if encoded == b"":
         msg = "pagination_cursor_secret must not be empty"
@@ -571,14 +571,14 @@ def _cursor_secret_bytes(secret: Union[str, bytes, None]) -> Optional[bytes]:
     return encoded
 
 
-def _env_cursor_secret() -> Optional[bytes]:
+def _env_cursor_secret() -> bytes | None:
     for name in CURSOR_SECRET_ENV_VARS:
         if value := os.environ.get(name):
             return value.encode("utf-8")
     return None
 
 
-def _validated_cursor_ttl(ttl: Union[float, dt.timedelta, None]) -> Union[float, dt.timedelta, None]:
+def _validated_cursor_ttl(ttl: float | dt.timedelta | None) -> float | dt.timedelta | None:
     from advanced_alchemy.filters._cursor import normalize_cursor_ttl
 
     try:
@@ -593,10 +593,10 @@ def resolve_pagination_bounds(
     config: FilterConfig,
     *,
     default_size: int = 20,
-) -> tuple[int, Optional[int]]:
+) -> tuple[int, int | None]:
     """Validate and resolve default and maximum pagination sizes from ``config``."""
     raw_max_size: Any = config.get("pagination_max_size")
-    max_size: Optional[int]
+    max_size: int | None
     if raw_max_size is None:
         max_size = None
     else:
@@ -644,7 +644,7 @@ class FilterFieldSpec:
         self.value_type = value_type
 
 
-def _safe_python_type(column_type: Any) -> Optional[Any]:
+def _safe_python_type(column_type: Any) -> Any | None:
     """Return ``column_type.python_type`` when implemented, otherwise ``None``."""
     try:
         return column_type.python_type
@@ -717,7 +717,7 @@ _PYTHON_TYPE_OPS: dict[Any, tuple[FilterOperator, ...]] = {
     Decimal: ("eq", "ne", "gt", "ge", "lt", "le", "in"),
 }
 
-_SA_TYPE_TABLE: tuple[tuple[Any, Optional[type[Any]], tuple[FilterOperator, ...]], ...] = (
+_SA_TYPE_TABLE: tuple[tuple[Any, type[Any] | None, tuple[FilterOperator, ...]], ...] = (
     (Uuid, UUID, ("eq", "ne", "in")),
     (DateTime, dt.datetime, ("eq", "ne", "gt", "ge", "lt", "le", "in")),
     (Date, dt.date, ("eq", "ne", "gt", "ge", "lt", "le", "in")),
@@ -727,7 +727,7 @@ _SA_TYPE_TABLE: tuple[tuple[Any, Optional[type[Any]], tuple[FilterOperator, ...]
 )
 
 
-def _classify_sa_column_type(column_type: Any) -> Optional[tuple[Any, tuple[FilterOperator, ...]]]:
+def _classify_sa_column_type(column_type: Any) -> tuple[Any, tuple[FilterOperator, ...]] | None:
     """Match SQLAlchemy type classes and ``TypeDecorator`` wrappers into filter metadata."""
     for sa_types, default_py, ops in _SA_TYPE_TABLE:
         if isinstance(column_type, sa_types):
@@ -766,7 +766,7 @@ def _validate_and_order_filter_ops(
     field_path: str,
     py_type: Any,
     inferred_ops: tuple[FilterOperator, ...],
-    requested_ops: Optional[Iterable[FilterOperator]],
+    requested_ops: Iterable[FilterOperator] | None,
 ) -> tuple[FilterOperator, ...]:
     """Validate optional explicit operator narrowing against inferred column capabilities."""
     if requested_ops is None:
@@ -788,14 +788,14 @@ def _validate_and_order_filter_ops(
 
 def resolve_filter_fields(
     filter_fields: FilterFieldsSpec,
-    model: Optional[type[Any]],
+    model: type[Any] | None,
 ) -> tuple[FilterFieldSpec, ...]:
     """Expand ``FilterConfig['filter_fields']`` into normalized field filter specs."""
     if model is None:
         msg = "FilterConfig 'filter_fields' requires a SQLAlchemy model; pass model=... or use create_service_dependencies(...)"
         raise ImproperConfigurationError(msg)
 
-    field_entries: list[tuple[str, Optional[Iterable[FilterOperator]]]]
+    field_entries: list[tuple[str, Iterable[FilterOperator] | None]]
     if isinstance(filter_fields, Mapping):
         typed_mapping = cast("Mapping[str, Iterable[FilterOperator]]", filter_fields)
         field_entries = list(typed_mapping.items())
@@ -824,7 +824,7 @@ def resolve_filter_fields(
     return tuple(specs)
 
 
-def _validate_sort_field_path(field_path: str, model: Optional[type[Any]]) -> None:
+def _validate_sort_field_path(field_path: str, model: type[Any] | None) -> None:
     """Validate identifier segments and model traversal for one ``sort_fields`` entry."""
     parts = field_path.split(".")
     if not field_path or any(not part for part in parts):
@@ -853,8 +853,8 @@ def _validate_sort_field_path(field_path: str, model: Optional[type[Any]]) -> No
 
 
 def normalize_sort_fields(
-    sort_fields: Union[AbstractSet[str], Sequence[str]],
-    model: Optional[type[Any]] = None,
+    sort_fields: AbstractSet[str] | Sequence[str],
+    model: type[Any] | None = None,
 ) -> tuple[str, ...]:
     """Normalize and validate ``FilterConfig['sort_fields']``."""
     raw_fields = sorted(sort_fields) if isinstance(sort_fields, AbstractSet) else list(sort_fields)
@@ -882,12 +882,12 @@ def group_filter_fields(
 def filter_parameter_type(spec: FilterFieldSpec) -> Any:
     """Return the framework query parameter type annotation for a ``FilterFieldSpec``."""
     if spec.operator == "is_null":
-        return Optional[bool]
+        return bool | None
     if spec.operator in _STRING_FILTER_OPERATORS:
-        return Optional[str]
+        return str | None
     if spec.operator == "in":
-        return Optional[cast("Any", list).__class_getitem__(spec.value_type)]
-    return Optional[spec.value_type]
+        return cast("Any", list).__class_getitem__(spec.value_type) | None
+    return spec.value_type | None
 
 
 def build_field_filter(
@@ -896,9 +896,9 @@ def build_field_filter(
     *,
     ignore_case: bool = True,
     escape_wildcards: bool = False,
-) -> Optional[StatementFilter]:
+) -> StatementFilter | None:
     """Build a :class:`~advanced_alchemy.filters.StatementFilter` for one field query value."""
-    built: Optional[StatementFilter] = None
+    built: StatementFilter | None = None
     if value is not None:
         if spec.operator == "is_null":
             built = NullFilter(field_name=spec.leaf_field) if value else NotNullFilter(field_name=spec.leaf_field)
@@ -926,7 +926,7 @@ def build_field_filters(
     rel_path: tuple[str, ...],
     ignore_case: bool = True,
     escape_wildcards: bool = False,
-) -> Optional[Union[list[StatementFilter], RelationshipFilter]]:
+) -> list[StatementFilter] | RelationshipFilter | None:
     """Build direct filters or one grouped :class:`~advanced_alchemy.filters.RelationshipFilter`."""
     resolved = [
         filter_obj
@@ -962,7 +962,7 @@ def create_field_filter_provider(
     """Construct a signatured dependency callable for a local or relationship field filter group."""
     import inspect
 
-    return_annotation: Any = Optional[RelationshipFilter] if rel_path else Optional[list[StatementFilter]]
+    return_annotation: Any = RelationshipFilter | None if rel_path else list[StatementFilter] | None
 
     def provide_field_filters(**kwargs: Any) -> Any:
         return build_field_filters(
@@ -998,13 +998,13 @@ def create_field_filter_provider(
 
 
 def build_order_by_filters(
-    order_by_values: Optional[Sequence[str]],
-    sort_order: Optional[SortOrder],
+    order_by_values: Sequence[str] | None,
+    sort_order: SortOrder | None,
     *,
     allowed_fields: AbstractSet[str],
-    default_field: Optional[str] = None,
+    default_field: str | None = None,
     default_order: SortOrder = "desc",
-    nulls: Optional[Literal["first", "last"]] = None,
+    nulls: Literal["first", "last"] | None = None,
 ) -> list[OrderByFilter]:
     """Parse repeatable ``orderBy`` tokens (`-col` descending) against ``allowed_fields``."""
     if not order_by_values:
@@ -1035,7 +1035,7 @@ def build_order_by_filters(
     return filters
 
 
-def _collect_filter_parameter_names(config: FilterConfig, model: Optional[type[Any]]) -> list[str]:
+def _collect_filter_parameter_names(config: FilterConfig, model: type[Any] | None) -> list[str]:
     """Collect canonical unaliased parameter names implied by ``config``."""
     names: list[str] = []
     for key, parameters in (
@@ -1071,7 +1071,7 @@ def _resolve_single_filter_alias(scoped_name: str, generator: Any) -> Any:
 
 
 def resolve_filter_aliases(
-    config: FilterConfig, *, prefix: Optional[str] = None, model: Optional[type[Any]] = None
+    config: FilterConfig, *, prefix: str | None = None, model: type[Any] | None = None
 ) -> dict[str, str]:
     """Resolve public query names once, validating only opt-in custom naming."""
     clean_prefix = prefix.rstrip("_") if prefix else ""
@@ -1098,7 +1098,7 @@ def filter_cache_key(
     config: FilterConfig,
     defaults: Any,
     aliases: dict[str, str],
-    model: Optional[type[Any]] = None,
+    model: type[Any] | None = None,
 ) -> tuple[Any, ...]:
     """Cache effective configuration and names, retaining complete values for equality."""
     values = {key: value for key, value in config.items() if key != "alias_generator"}

@@ -1,6 +1,6 @@
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Column, Engine, MetaData, String, Table, select
 from sqlalchemy.orm import lazyload
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 __all__ = ("drop_all", "dump_tables")
 
 
-async def drop_all(engine: "Union[AsyncEngine, Engine]", version_table_name: str, metadata: MetaData) -> None:
+async def drop_all(engine: "AsyncEngine | Engine", version_table_name: str, metadata: MetaData) -> None:
     """Drop all tables in the database.
 
     Args:
@@ -42,7 +42,7 @@ async def drop_all(engine: "Union[AsyncEngine, Engine]", version_table_name: str
 
     console = get_console()
 
-    def _is_sync(engine: "Union[Engine, AsyncEngine]") -> "TypeIs[Engine]":
+    def _is_sync(engine: "Engine | AsyncEngine") -> "TypeIs[Engine]":
         return isinstance(engine, Engine)
 
     def _drop_tables_sync(engine: Engine) -> None:
@@ -86,13 +86,13 @@ async def drop_all(engine: "Union[AsyncEngine, Engine]", version_table_name: str
 
 async def dump_tables(
     dump_dir: Path,
-    session: "Union[AbstractContextManager[Session], AbstractAsyncContextManager[AsyncSession]]",
+    session: "AbstractContextManager[Session] | AbstractAsyncContextManager[AsyncSession]",
     models: "list[type[DeclarativeBase]]",
     *,
     file_format: "FixtureFormat" = "json",
-    compression: "Optional[FixtureCompression]" = None,
-    max_bytes: "Optional[int]" = None,
-    max_records: "Optional[int]" = None,
+    compression: "FixtureCompression | None" = None,
+    max_bytes: "int | None" = None,
+    max_records: "int | None" = None,
     batch_size: int = 1000,
 ) -> None:
     """Stream every row of each model into fixture files under ``dump_dir``.
@@ -156,7 +156,7 @@ async def dump_tables(
             )
 
     def _is_sync(
-        session: "Union[AbstractAsyncContextManager[AsyncSession], AbstractContextManager[Session]]",
+        session: "AbstractAsyncContextManager[AsyncSession] | AbstractContextManager[Session]",
     ) -> "TypeIs[AbstractContextManager[Session]]":
         return isinstance(session, AbstractContextManager)
 
@@ -182,7 +182,7 @@ async def dump_tables(
             for model in models:
                 _announce(model)
                 statement = _statement(model)
-                records: Union[Iterable[dict[str, Any]], AsyncIterator[dict[str, Any]]]
+                records: Iterable[dict[str, Any]] | AsyncIterator[dict[str, Any]]
                 if _session.get_bind(mapper=model).dialect.supports_server_side_cursors:
                     streamed: AsyncIterator[DeclarativeBase] = await _session.stream_scalars(statement)
                     records = (model_to_dict(row) async for row in streamed)

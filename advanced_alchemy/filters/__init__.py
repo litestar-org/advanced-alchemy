@@ -13,19 +13,17 @@ nullability (:class:`NullFilter`, :class:`NotNullFilter`), boolean and compariso
 import datetime as dt
 import logging
 from abc import ABC
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from operator import attrgetter
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
     ClassVar,
     Generic,
     Literal,
-    Optional,
-    Union,
+    TypeAlias,
     cast,
 )
 
@@ -48,7 +46,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 from sqlalchemy.sql import operators as op
-from typing_extensions import TypeAlias, TypedDict, TypeVar
+from typing_extensions import TypedDict, TypeVar
 
 from advanced_alchemy.filters._base import (
     FilterFieldName,
@@ -74,8 +72,8 @@ from advanced_alchemy.operations import validate_identifier
 if TYPE_CHECKING:
     from sqlalchemy.orm import RelationshipProperty
 
-    RelationshipHop: TypeAlias = Union[str, InstrumentedAttribute[Any]]
-    RelationshipPath: TypeAlias = Union[RelationshipHop, Sequence[RelationshipHop]]
+    RelationshipHop: TypeAlias = str | InstrumentedAttribute[Any]
+    RelationshipPath: TypeAlias = RelationshipHop | Sequence[RelationshipHop]
 else:
     RelationshipHop: TypeAlias = Any
     RelationshipPath: TypeAlias = Any
@@ -190,9 +188,9 @@ class BeforeAfterFilter(StatementFilter):
 
     field_name: FilterFieldName
     """Field name, model attribute, or func expression."""
-    before: Optional[dt.datetime]
+    before: dt.datetime | None
     """Filter results where field is earlier than this value."""
-    after: Optional[dt.datetime]
+    after: dt.datetime | None
     """Filter results where field is later than this value."""
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
@@ -229,9 +227,9 @@ class OnBeforeAfterFilter(StatementFilter):
 
     field_name: FilterFieldName
     """Field name, model attribute, or func expression."""
-    on_or_before: Optional[dt.datetime]
+    on_or_before: dt.datetime | None
     """Filter results where field is on or earlier than this value."""
-    on_or_after: Optional[dt.datetime]
+    on_or_after: dt.datetime | None
     """Filter results where field is on or later than this value."""
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
@@ -267,7 +265,7 @@ class InAnyFilter(StatementFilter, ABC):
         values: Collection[Any],
         *,
         negate: bool,
-    ) -> Optional[StatementTypeT]:
+    ) -> StatementTypeT | None:
         """Delegate collection membership on relationship attributes to :class:`RelationshipFilter`.
 
         Raises:
@@ -309,7 +307,7 @@ class InCollectionFilter(InAnyFilter, Generic[T]):
 
     field_name: FilterFieldName
     """Field name, model attribute, or func expression."""
-    values: Union[Collection[T], None]
+    values: Collection[T] | None
     """Values for the ``IN`` clause. If this is None, no filter is applied.
         An empty list will force an empty result set (WHERE 1=-1)"""
 
@@ -356,9 +354,9 @@ class BooleanFilter(StatementFilter):
     If ``value`` is ``None``, the statement is returned unchanged.
     """
 
-    field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]"
+    field_name: "str | ColumnElement[Any] | InstrumentedAttribute[Any]"
     """Field name, model attribute, or func expression."""
-    value: Optional[bool]
+    value: bool | None
     """Boolean value to match. If None, no filter is applied."""
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
@@ -386,7 +384,7 @@ class NotInCollectionFilter(InAnyFilter, Generic[T]):
 
     field_name: FilterFieldName
     """Field name, model attribute, or func expression."""
-    values: Union[Collection[T], None]
+    values: Collection[T] | None
     """Values for the ``NOT IN`` clause. If None or empty, no filter is applied."""
 
     def append_to_statement(
@@ -557,7 +555,7 @@ class OrderByFilter(StatementFilter):
     """Field name, model attribute, or func expression (e.g., ``func.random()``)."""
     sort_order: Literal["asc", "desc"] = "asc"
     """Sort direction ("asc" or "desc")."""
-    nulls: Optional[Literal["first", "last"]] = None
+    nulls: Literal["first", "last"] | None = None
     """Where NULLs sort. ``None`` leaves the placement to the database."""
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
@@ -698,11 +696,11 @@ class SearchFilter(StatementFilter):
         - :meth:`sqlalchemy.sql.expression.ColumnOperators.ilike`: Case-insensitive LIKE
     """
 
-    field_name: "Union[FilterFieldName, AbstractSet[FilterFieldName], Sequence[FilterFieldName]]"
+    field_name: "FilterFieldName | AbstractSet[FilterFieldName] | Sequence[FilterFieldName]"
     """Field name, attribute, expression, or collection of field references to search on."""
     value: str
     """Text to match within the field(s)."""
-    ignore_case: Optional[bool] = False
+    ignore_case: bool | None = False
     """Whether to use case-insensitive matching."""
     escape_wildcards: bool = False
     """Whether to treat ``%`` and ``_`` in :attr:`value` as literal characters."""
@@ -1201,7 +1199,7 @@ class RelationshipFilter(StatementFilter):
 
     relationship: RelationshipPath
     """Relationship name, instrumented attribute, or sequence of hops."""
-    filters: Sequence[Union[StatementFilter, ColumnElement[bool]]]
+    filters: Sequence[StatementFilter | ColumnElement[bool]]
     """Filters or column predicates applied against the related model, including SQL expressions in filter fields."""
     negate: bool
     """If True, wraps the correlated subquery in ``NOT EXISTS`` instead of ``EXISTS``."""
@@ -1209,7 +1207,7 @@ class RelationshipFilter(StatementFilter):
     def __init__(
         self,
         relationship: RelationshipPath,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]] = (),
+        filters: Sequence[StatementFilter | ColumnElement[bool]] = (),
         negate: bool = False,
     ) -> None:
         self.relationship = (
@@ -1254,7 +1252,7 @@ class RelationshipFilter(StatementFilter):
         self,
         model: Any,
         hops: "tuple[RelationshipHop, ...]",
-        leaf_filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
+        leaf_filters: Sequence[StatementFilter | ColumnElement[bool]],
         *,
         negate: bool,
     ) -> ColumnElement[bool]:
@@ -1262,7 +1260,7 @@ class RelationshipFilter(StatementFilter):
         rel_prop = self._get_relationship_property(model, head)
         target_cls = rel_prop.mapper.class_
         target_alias = aliased(target_cls, flat=True)
-        inner_filters: Sequence[Union[StatementFilter, ColumnElement[bool]]] = (
+        inner_filters: Sequence[StatementFilter | ColumnElement[bool]] = (
             (self._compile_hops(target_alias, tuple(tail), leaf_filters, negate=False),) if tail else leaf_filters
         )
         return self._build_exists_subquery(model, rel_prop, target_alias, inner_filters, negate=negate)
@@ -1290,7 +1288,7 @@ class RelationshipFilter(StatementFilter):
         model: Any,
         rel_prop: "RelationshipProperty[Any]",
         target_alias: Any,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
+        filters: Sequence[StatementFilter | ColumnElement[bool]],
         *,
         negate: bool,
     ) -> ColumnElement[bool]:
@@ -1338,13 +1336,13 @@ class MultiFilter(StatementFilter):
 
     filters: dict[str, Any]
     """JSON/dict structure representing the filters."""
-    allowed_relationships: "Optional[AbstractSet[str]]" = None
+    allowed_relationships: "AbstractSet[str] | None" = None
     """Optional allowlist of relationship names or dotted paths permitted in ``relationship`` nodes."""
-    max_relationship_depth: Optional[int] = 3
+    max_relationship_depth: int | None = 3
     """Maximum total relationship nesting depth permitted in ``relationship`` nodes. ``None`` disables the limit."""
-    allowed_fields: "Optional[AbstractSet[str]]" = None
+    allowed_fields: "AbstractSet[str] | None" = None
     """Optional allowlist of field names or dotted relationship paths permitted in filter nodes."""
-    max_depth: Optional[int] = 10
+    max_depth: int | None = 10
     """Maximum nesting depth permitted across logical groups and relationship filters. ``None`` disables the limit."""
     strict: bool = False
     """Raise ``ValueError`` or ``TypeError`` on malformed logical operators, conditions, or unknown filter types."""
@@ -1484,7 +1482,7 @@ class MultiFilter(StatementFilter):
         filter_type: str,
         condition: dict[str, Any],
         rel_prefix: tuple[str, ...],
-    ) -> Optional[StatementFilter]:
+    ) -> StatementFilter | None:
         filter_class = self._filter_map.get(filter_type)
         if filter_class is None:
             if self.strict:
@@ -1510,7 +1508,7 @@ class MultiFilter(StatementFilter):
         _tree_depth: int = 1,
         _rel_depth: int = 0,
         _rel_prefix: tuple[str, ...] = (),
-    ) -> Optional[StatementFilter]:
+    ) -> StatementFilter | None:
         """Create a filter instance from a condition dictionary.
 
         Args:
@@ -1556,7 +1554,7 @@ class MultiFilter(StatementFilter):
         _tree_depth: int = 1,
         _rel_depth: int = 0,
         _rel_prefix: tuple[str, ...] = (),
-    ) -> Optional[FilterGroup]:
+    ) -> FilterGroup | None:
         logical_keys = set(self._logical_map.keys())
         intersect = logical_keys.intersection(condition.keys())
         if not intersect:
@@ -1613,7 +1611,7 @@ class MultiFilter(StatementFilter):
         _tree_depth: int = 1,
         _rel_depth: int = 0,
         _rel_prefix: tuple[str, ...] = (),
-    ) -> Optional[RelationshipFilter]:
+    ) -> RelationshipFilter | None:
         relationship = condition.get("relationship")
         nested_conditions = condition.get("filters", [])
         if not isinstance(nested_conditions, (list, tuple)):
@@ -1681,27 +1679,27 @@ class MultiFilter(StatementFilter):
         )
 
 
-FilterTypes: TypeAlias = Union[
-    BeforeAfterFilter,
-    OnBeforeAfterFilter,
-    BooleanFilter,
-    ChoicesFilter[Any],
-    InCollectionFilter[Any],
-    LimitOffsetFilter,
-    NullFilter,
-    NotNullFilter,
-    OrderByFilter,
-    SearchFilter,
-    NotInCollectionFilter[Any],
-    NotInSearchFilter,
-    ExistsFilter,
-    NotExistsFilter,
-    ComparisonFilter,
-    RelationshipFilter,
-    MultiFilter,
-    FilterGroup,
-    CursorFilter,
-]
+FilterTypes: TypeAlias = (
+    BeforeAfterFilter
+    | OnBeforeAfterFilter
+    | BooleanFilter
+    | ChoicesFilter[Any]
+    | InCollectionFilter[Any]
+    | LimitOffsetFilter
+    | NullFilter
+    | NotNullFilter
+    | OrderByFilter
+    | SearchFilter
+    | NotInCollectionFilter[Any]
+    | NotInSearchFilter
+    | ExistsFilter
+    | NotExistsFilter
+    | ComparisonFilter
+    | RelationshipFilter
+    | MultiFilter
+    | FilterGroup
+    | CursorFilter
+)
 """Aggregate type alias of the types supported for collection filtering."""
 
 

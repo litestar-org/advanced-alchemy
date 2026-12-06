@@ -2,7 +2,7 @@
 
 import contextlib
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Final, Generic, Optional, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, cast
 
 from sqlalchemy import Dialect, Table, and_, any_, inspect, or_, tuple_
 from sqlalchemy.sql import ColumnElement
@@ -135,7 +135,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         """
         return not can_bind_as_array(matched_values, field_type)
 
-    def _get_insertmanyvalues_max_parameters(self, chunk_size: Optional[int] = None) -> int:
+    def _get_insertmanyvalues_max_parameters(self, chunk_size: int | None = None) -> int:
         if chunk_size is not None:
             if chunk_size < 1:
                 msg = "chunk_size must be greater than zero"
@@ -146,7 +146,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             return dialect_limit
         return DEFAULT_INSERTMANYVALUES_MAX_PARAMETERS
 
-    def _get_upsert_chunk_size(self, column_count: int, chunk_size: Optional[int]) -> int:
+    def _get_upsert_chunk_size(self, column_count: int, chunk_size: int | None) -> int:
         """Calculate native-upsert rows per chunk using dialect parameter and page limits."""
         parameter_limited_rows = max(1, self._get_insertmanyvalues_max_parameters(chunk_size) // max(1, column_count))
         dialect_page_size = getattr(self._dialect, "insertmanyvalues_page_size", None)
@@ -170,7 +170,12 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             return tuple_(*match_columns).in_(match_values)
         return or_(
             *[
-                and_(*[column == row[field_name] for column, field_name in zip(match_columns, match_fields)])
+                and_(
+                    *[
+                        column == row[field_name]
+                        for column, field_name in zip(match_columns, match_fields, strict=False)
+                    ]
+                )
                 for row in row_chunk
             ]
         )
@@ -191,7 +196,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
                     len(existing_key) == len(match_key)
                     and all(
                         compare_values(existing_value, key_value)
-                        for existing_value, key_value in zip(existing_key, match_key)
+                        for existing_value, key_value in zip(existing_key, match_key, strict=False)
                     )
                     for existing_key in unhashable_match_keys
                 )
@@ -228,7 +233,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         self,
         data: Sequence[ModelT],
         strategy: UpsertStrategy,
-    ) -> Optional[list[str]]:
+    ) -> list[str] | None:
         """Resolve columns that have uniform update intent across the batch."""
         if not data:
             return []
@@ -354,12 +359,12 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             except TypeError:
                 unhashable_instances.append((match_key, instance))
 
-        ordered_instances: list[Optional[ModelT]] = []
+        ordered_instances: list[ModelT | None] = []
         matched_instance_ids: set[int] = set()
         for row in input_rows:
             match_key = tuple(row[field_name] for field_name in match_fields)
             try:
-                matched_instance: Optional[ModelT] = instances_by_match_key.get(match_key)
+                matched_instance: ModelT | None = instances_by_match_key.get(match_key)
             except TypeError:
                 matched_instance = next(
                     (
@@ -368,7 +373,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
                         if len(candidate_key) == len(match_key)
                         and all(
                             compare_values(candidate_value, key_value)
-                            for candidate_value, key_value in zip(candidate_key, match_key)
+                            for candidate_value, key_value in zip(candidate_key, match_key, strict=False)
                         )
                     ),
                     None,

@@ -5,7 +5,8 @@ with properly configured primary and replica engines.
 """
 
 import warnings
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 import sqlalchemy
 import sqlalchemy.ext.asyncio
@@ -61,9 +62,9 @@ class RoutingSyncSessionMaker:
     def __init__(
         self,
         routing_config: RoutingConfig,
-        engine_config: Optional[dict[str, Any]] = None,
-        session_config: Optional[dict[str, Any]] = None,
-        create_engine_callable: Optional[Callable[[str], Engine]] = None,
+        engine_config: dict[str, Any] | None = None,
+        session_config: dict[str, Any] | None = None,
+        create_engine_callable: Callable[[str], Engine] | None = None,
     ) -> None:
         """Initialize the session maker.
 
@@ -275,9 +276,9 @@ class RoutingAsyncSessionMaker:
     def __init__(
         self,
         routing_config: RoutingConfig,
-        engine_config: Optional[dict[str, Any]] = None,
-        session_config: Optional[dict[str, Any]] = None,
-        create_engine_callable: Optional[Callable[[str], AsyncEngine]] = None,
+        engine_config: dict[str, Any] | None = None,
+        session_config: dict[str, Any] | None = None,
+        create_engine_callable: Callable[[str], AsyncEngine] | None = None,
     ) -> None:
         """Initialize the async session maker.
 

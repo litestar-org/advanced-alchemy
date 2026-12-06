@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from litestar.types import Scope
@@ -14,7 +14,7 @@ __all__ = (
 _SCOPE_NAMESPACE = "_aa_connection_state"
 
 
-def get_async_session_bind(session: "AsyncSession") -> "Optional[Union[AsyncEngine, AsyncConnection]]":
+def get_async_session_bind(session: "AsyncSession") -> "AsyncEngine | AsyncConnection | None":
     """Return the engine or connection an async session is bound to, if any.
 
     SQLAlchemy 2.0 annotates ``AsyncSession.bind`` as always present while 2.1 annotates it as

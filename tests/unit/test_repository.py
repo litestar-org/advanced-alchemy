@@ -3196,7 +3196,7 @@ async def test_mock_repository_limit_offset_and_get_many_and_count_parity() -> N
 
     ItemRepo.__database_clear__()
     repo = ItemRepo(session=AsyncMock(spec=AsyncSession, bind=MagicMock()))
-    base_time = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    base_time = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
     items = [
         InMemoryFilterTestModel(
             id=i,
@@ -3232,7 +3232,7 @@ async def test_mock_repository_datetime_and_extended_filters_parity() -> None:
 
     ItemRepo.__database_clear__()
     repo = ItemRepo(session=AsyncMock(spec=AsyncSession, bind=MagicMock()))
-    base_time = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    base_time = dt.datetime(2026, 1, 1, 12, 0, tzinfo=dt.UTC)
     await repo.add_many(
         [
             InMemoryFilterTestModel(
@@ -3618,7 +3618,7 @@ def test_mock_repository_comparison_filter_operators(
     class ItemMockRepo(SQLAlchemySyncMockRepository[InMemoryFilterTestModel]):
         pass
 
-    base_time = dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.timezone.utc)
+    base_time = dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.UTC)
     ItemMockRepo.__database_clear__()
     try:
         repo = ItemMockRepo(session=MagicMock(spec=Session, bind=MagicMock()))
@@ -3645,7 +3645,7 @@ def test_mock_repository_sql_ast_and_edge_expressions() -> None:
     class ItemMockRepo(SQLAlchemySyncMockRepository[InMemoryFilterTestModel]):
         pass
 
-    base_time = dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.timezone.utc)
+    base_time = dt.datetime(2026, 1, 10, 12, 0, tzinfo=dt.UTC)
     ItemMockRepo.__database_clear__()
     try:
         repo = ItemMockRepo(session=MagicMock(spec=Session, bind=MagicMock()))

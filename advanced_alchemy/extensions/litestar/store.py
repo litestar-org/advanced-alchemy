@@ -1,7 +1,7 @@
 import base64
 import datetime as dt
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any, Final, Generic, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.stores.base import NamespacedStore
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm.decl_base import _TableArgsType as TableArgsType  # pyright: ignore[reportPrivateUsage]
     from sqlalchemy.sql.elements import BooleanClauseList
 
-SQLAlchemyConfigT = TypeVar("SQLAlchemyConfigT", bound=Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig])
+SQLAlchemyConfigT = TypeVar("SQLAlchemyConfigT", bound=SQLAlchemyAsyncConfig | SQLAlchemySyncConfig)
 
 __all__ = ("SQLAlchemyStore", "StoreModelMixin")
 
@@ -106,7 +106,7 @@ class StoreModelMixin(UUIDv7Base):
         Returns:
             `True` if the session has expired, otherwise `False`
         """
-        return dt.datetime.now(dt.timezone.utc) > self.expires_at
+        return dt.datetime.now(dt.UTC) > self.expires_at
 
     @is_expired.expression  # type: ignore[no-redef]
     def is_expired(cls) -> "BooleanClauseList":  # noqa: N805
@@ -130,7 +130,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         self,
         config: "SQLAlchemyConfigT",
         model: "type[StoreModelMixin]" = StoreModelMixin,
-        namespace: "Optional[Union[str, EmptyType]]" = Empty,
+        namespace: "str | EmptyType | None" = Empty,
     ) -> None:
         """Initialize :class:`SQLAlchemyStore`.
 
@@ -144,7 +144,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         self._config = config
         self._model = model
         self._is_async = isinstance(config, SQLAlchemyAsyncConfig)
-        self.namespace: Optional[str] = value_or_default(namespace, "LITESTAR")
+        self.namespace: str | None = value_or_default(namespace, "LITESTAR")
 
     @asynccontextmanager
     async def _get_async_session(self) -> "AsyncGenerator[AsyncSession, None]":
@@ -165,7 +165,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             yield session
 
     @staticmethod
-    def supports_merge(dialect: Optional[Dialect] = None, force_disable_merge: bool = False) -> bool:
+    def supports_merge(dialect: Dialect | None = None, force_disable_merge: bool = False) -> bool:
         return bool(
             dialect
             and (
@@ -182,18 +182,18 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         )
 
     @staticmethod
-    def supports_upsert(dialect: Optional[Dialect] = None, force_disable_upsert: bool = False) -> bool:
+    def supports_upsert(dialect: Dialect | None = None, force_disable_upsert: bool = False) -> bool:
         return bool(
             dialect
             and (dialect.name in {"postgresql", "cockroachdb", "sqlite", "mysql", "mariadb", "duckdb"})
             and not force_disable_upsert
         )
 
-    def _make_key(self, key: str) -> tuple[str, Optional[str]]:
+    def _make_key(self, key: str) -> tuple[str, str | None]:
         """Return the key and namespace tuple, handling potential None namespace."""
         return key, self.namespace
 
-    def _decode_base64_value(self, value: Optional[bytes], dialect_name: str) -> Optional[bytes]:
+    def _decode_base64_value(self, value: bytes | None, dialect_name: str) -> bytes | None:
         """Decode base64 encoded value from Spanner if needed.
 
         Spanner automatically base64-encodes binary data when storing it,
@@ -207,16 +207,14 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         except Exception:  # noqa: BLE001
             return value
 
-    def _set_sync(
-        self, key: str, value: Union[bytes, str], expires_in: Optional[Union[int, dt.timedelta]] = None
-    ) -> None:
+    def _set_sync(self, key: str, value: bytes | str, expires_in: int | dt.timedelta | None = None) -> None:
         """Synchronous implementation for setting a value."""
         db_key, db_namespace = self._make_key(key)
-        expires_at: Optional[dt.datetime] = None
+        expires_at: dt.datetime | None = None
         serialized_value = value if isinstance(value, bytes) else value.encode("utf-8")
         if expires_in is not None:
             delta = expires_in if isinstance(expires_in, dt.timedelta) else dt.timedelta(seconds=expires_in)
-            expires_at = dt.datetime.now(dt.timezone.utc) + delta
+            expires_at = dt.datetime.now(dt.UTC) + delta
 
         with self._get_sync_session() as session, session.begin():
             if session.bind is None:
@@ -277,16 +275,14 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                     )
             session.commit()
 
-    async def _set_async(
-        self, key: str, value: Union[bytes, str], expires_in: Optional[Union[int, dt.timedelta]] = None
-    ) -> None:
+    async def _set_async(self, key: str, value: bytes | str, expires_in: int | dt.timedelta | None = None) -> None:
         """Asynchronous implementation for setting a value."""
         db_key, db_namespace = self._make_key(key)
         serialized_value = value if isinstance(value, bytes) else value.encode("utf-8")
-        expires_at: Optional[dt.datetime] = None
+        expires_at: dt.datetime | None = None
         if expires_in is not None:
             delta = expires_in if isinstance(expires_in, dt.timedelta) else dt.timedelta(seconds=expires_in)
-            expires_at = dt.datetime.now(dt.timezone.utc) + delta
+            expires_at = dt.datetime.now(dt.UTC) + delta
 
         async with self._get_async_session() as session, session.begin():
             bind = get_async_session_bind(session)
@@ -353,18 +349,16 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                     )
             await session.commit()
 
-    async def set(
-        self, key: str, value: Union[bytes, str], expires_in: Optional[Union[int, dt.timedelta]] = None
-    ) -> None:
+    async def set(self, key: str, value: bytes | str, expires_in: int | dt.timedelta | None = None) -> None:
         """Set a value. Handles both sync and async backends."""
         if self._is_async:
             await self._set_async(key, value, expires_in)
         else:
             await async_(self._set_sync)(key, value, expires_in)
 
-    def _get_sync(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
+    def _get_sync(self, key: str, renew_for: int | dt.timedelta | None = None) -> bytes | None:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
 
         with self._get_sync_session() as session, session.begin():
             if session.bind is None:
@@ -391,12 +385,11 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 session.commit()
                 return self._decode_base64_value(value, dialect_name)
 
-            session.commit()  # Commit even if not found
             return None
 
-    async def _get_async(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
+    async def _get_async(self, key: str, renew_for: int | dt.timedelta | None = None) -> bytes | None:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
 
         async with self._get_async_session() as session, session.begin():
             bind = get_async_session_bind(session)
@@ -426,10 +419,9 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 await session.commit()
                 return self._decode_base64_value(value, dialect_name)
 
-            await session.commit()  # Commit even if not found
             return None
 
-    async def get(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
+    async def get(self, key: str, renew_for: int | dt.timedelta | None = None) -> bytes | None:
         """Get a value. Handles both sync and async backends.
 
         Args:
@@ -501,7 +493,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         if self.namespace is None:
             msg = "Cannot perform delete operation: No namespace configured"
             raise ImproperlyConfiguredException(msg)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         with self._get_sync_session() as session, session.begin():
             session.execute(
                 delete(self._model).where(self._model.namespace == self.namespace, self._model.expires_at <= now)
@@ -512,7 +504,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         if self.namespace is None:
             msg = "Cannot perform delete operation: No namespace configured"
             raise ImproperlyConfiguredException(msg)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         async with self._get_async_session() as session, session.begin():
             await session.execute(
                 delete(self._model).where(self._model.namespace == self.namespace, self._model.expires_at <= now)
@@ -536,7 +528,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
     def _exists_sync(self, key: str) -> bool:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         with self._get_sync_session() as session:
             # Use count for potentially better performance if only existence is needed
             stmt = (
@@ -552,7 +544,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
     async def _exists_async(self, key: str) -> bool:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         async with self._get_async_session() as session:
             # Use count for potentially better performance if only existence is needed
             stmt = (
@@ -580,9 +572,9 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             return await self._exists_async(key)
         return await async_(self._exists_sync)(key)
 
-    def _expires_in_sync(self, key: str) -> Optional[int]:
+    def _expires_in_sync(self, key: str) -> int | None:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         with self._get_sync_session() as session:
             stmt = select(self._model.expires_at).where(
                 self._model.key == db_key,
@@ -595,9 +587,9 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 return int((expires_at - now).total_seconds())
             return None
 
-    async def _expires_in_async(self, key: str) -> Optional[int]:
+    async def _expires_in_async(self, key: str) -> int | None:
         db_key, db_namespace = self._make_key(key)
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         async with self._get_async_session() as session:
             stmt = select(self._model.expires_at).where(
                 self._model.key == db_key,
@@ -611,7 +603,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 return int((expires_at - now).total_seconds())
             return None
 
-    async def expires_in(self, key: str) -> Optional[int]:
+    async def expires_in(self, key: str) -> int | None:
         """Get expiration time. Handles both sync and async backends.
 
         Args:

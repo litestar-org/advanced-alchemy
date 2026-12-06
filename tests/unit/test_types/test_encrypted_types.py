@@ -1,6 +1,7 @@
 """Unit tests for the encrypted column types and their optional-dependency facade."""
 
-from typing import Union
+import threading
+from collections.abc import Iterator
 
 import pytest
 from cryptography.fernet import InvalidToken
@@ -22,10 +23,14 @@ from advanced_alchemy.types.encrypted_string import (
 
 
 @pytest.fixture(autouse=True)
-def _reset_default_encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure the process-wide encryption key and env var start clean in every test."""
+def _reset_default_encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Ensure the process-wide encryption key and env var start and end clean in every test."""
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
     set_default_encryption_key(None)
+    try:
+        yield
+    finally:
+        set_default_encryption_key(None)
 
 
 def test_cryptography_installed_flag_is_bool() -> None:
@@ -183,7 +188,7 @@ def test_static_key_caches_vault(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
     original = enc.backend.mount_vault
 
-    def counting(key: Union[str, bytes]) -> None:
+    def counting(key: str | bytes) -> None:
         calls["n"] += 1
         original(key)
 
@@ -200,7 +205,7 @@ def test_callable_key_caches_until_key_rotates(monkeypatch: pytest.MonkeyPatch) 
     calls = {"n": 0}
     original = enc.backend.mount_vault
 
-    def counting(key: Union[str, bytes]) -> None:
+    def counting(key: str | bytes) -> None:
         calls["n"] += 1
         original(key)
 
@@ -214,3 +219,82 @@ def test_callable_key_caches_until_key_rotates(monkeypatch: pytest.MonkeyPatch) 
     token_v2 = enc.process_bind_param("payload-2", dialect)
     assert enc.process_result_value(token_v2, dialect) == "payload-2"
     assert calls["n"] == 2
+
+
+def test_config_repr_hides_encryption_key() -> None:
+    """SQLAlchemy config repr must never leak encryption_key."""
+    secret = "super-secret-config-key"
+    async_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:", encryption_key=secret)
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key=secret)
+    assert secret not in repr(async_cfg)
+    assert secret not in repr(sync_cfg)
+    assert "encryption_key" not in repr(async_cfg)
+    assert "encryption_key" not in repr(sync_cfg)
+
+
+@pytest.mark.parametrize("empty_key", ["", b"", lambda: "", lambda: b""])
+def test_empty_explicit_key_fails_fast_without_env_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    empty_key: object,
+) -> None:
+    """An explicit key resolving to empty raises ImproperConfigurationError instead of falling back to env."""
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "fallback-env-key")
+    enc = EncryptedString(key=empty_key)  # type: ignore[arg-type]
+    with pytest.raises(ImproperConfigurationError, match="resolved to an empty value"):
+        enc.mount_vault()
+
+
+def test_empty_default_encryption_key_fails_fast_without_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configured default encryption key resolving to empty raises instead of falling back to env."""
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "fallback-env-key")
+    set_default_encryption_key(lambda: "")
+    enc = EncryptedString()
+    with pytest.raises(ImproperConfigurationError, match="resolved to an empty value"):
+        enc.mount_vault()
+
+
+def test_mount_vault_thread_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent mount_vault calls on a shared EncryptedString mount only once."""
+    enc = EncryptedString(key="thread-safe-key")
+    calls = {"n": 0}
+    original = enc.backend.mount_vault
+    barrier = threading.Barrier(8)
+
+    def counting(key: str | bytes) -> None:
+        calls["n"] += 1
+        original(key)
+
+    monkeypatch.setattr(enc.backend, "mount_vault", counting)
+
+    def worker() -> None:
+        barrier.wait()
+        enc.mount_vault()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert calls["n"] == 1
+
+
+def test_repr_includes_custom_key_env_and_omits_secret() -> None:
+    """Repr preserves non-default key_env for Alembic autogenerate without leaking secrets."""
+    from advanced_alchemy.types.totp import TOTPSecret
+
+    default_enc = EncryptedString(key="secret-1", length=64)
+    assert "secret-1" not in repr(default_enc)
+    assert "key_env" not in repr(default_enc)
+
+    custom_enc = EncryptedString(key="secret-2", length=64, key_env="CUSTOM_ENC_KEY")
+    assert "secret-2" not in repr(custom_enc)
+    assert "key_env='CUSTOM_ENC_KEY'" in repr(custom_enc)
+
+    default_totp = TOTPSecret(key="secret-3", issuer="ACME")
+    assert "secret-3" not in repr(default_totp)
+    assert "key_env" not in repr(default_totp)
+
+    custom_totp = TOTPSecret(key="secret-4", issuer="ACME", key_env="CUSTOM_TOTP_KEY")
+    assert "secret-4" not in repr(custom_totp)
+    assert "key_env='CUSTOM_TOTP_KEY'" in repr(custom_totp)
