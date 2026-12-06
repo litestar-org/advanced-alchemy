@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,6 +13,8 @@ from sybil.parsers.rest import PythonCodeBlockParser, SkipParser
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+
+ADK_INSTALLED = importlib.util.find_spec("google.adk") is not None
 
 EXECUTABLE_DOCS = (
     "usage/database_seeding.rst",
@@ -48,6 +51,8 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if isinstance(item, SybilItem):
             item.add_marker(pytest.mark.xdist_group(name=str(item.path)))
+            if not ADK_INSTALLED and "adk" in item.path.parts:
+                item.add_marker(pytest.mark.skip(reason="google-adk optional dependency is not installed"))
 
 
 pytest_collect_file = Sybil(

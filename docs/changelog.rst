@@ -5,6 +5,16 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: add Google ADK persistence extension
+        :type: feature
+        :pr: 738
+
+        Adds ``advanced_alchemy.extensions.adk`` for Google ADK 2.x sessions,
+        artifacts, and memory. The extension uses user-owned model mixins,
+        integrates artifact blobs with Advanced Alchemy storage backends, and
+        includes framework helpers for Litestar, FastAPI, Flask, Sanic, and
+        Starlette.
+
     .. change:: read the StoredObject and FileObject backend key without a registry lookup
         :type: bugfix
         :pr: 882

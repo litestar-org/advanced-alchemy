@@ -41,7 +41,7 @@ Advanced Alchemy separates database access into three layers so route handlers r
       :link: frameworks/index
       :link-type: doc
 
-      Connect your services to Litestar, FastAPI, Starlette, Flask, or Sanic with automatic session management.
+      Connect your services to Litestar, FastAPI, Starlette, Flask, Sanic, or :doc:`Google ADK <adk/index>` with automatic session management.
 
 Operational Features
 --------------------
@@ -53,3 +53,4 @@ Enable routing, caching, migrations, and fixture seeding without rewriting repos
 * :doc:`OpenTelemetry <opentelemetry>`: Trace queries, including routed replicas, with OpenTelemetry's SQLAlchemy instrumentation.
 * :doc:`CLI & Migrations <cli>`: Generate and apply Alembic schema migrations from the terminal.
 * :doc:`Database Seeding <database_seeding>`: Stream and load seed data from JSON, JSONL, or CSV fixtures.
+* :doc:`Google ADK <adk/index>`: Persist agent sessions, artifacts, and searchable memory with Advanced Alchemy models.
