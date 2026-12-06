@@ -70,14 +70,10 @@ Persist server-side session payloads, rate-limit counters, or general key-value 
 
         .. code-block:: python
 
-            from advanced_alchemy.base import UUIDBase
-            from advanced_alchemy.extensions.litestar.session import (
-                SQLAlchemyAsyncSessionBackend,
-                SessionModelMixin,
-            )
+            from advanced_alchemy.extensions.litestar.session import SessionModelMixin
 
 
-            class UserSessionModel(UUIDBase, SessionModelMixin):
+            class UserSessionModel(SessionModelMixin):
                 __tablename__ = "litestar_user_sessions"
 
 Both backends use native database upserts. Call ``await store.delete_expired()`` from a scheduled job or lifecycle hook (on a store with a ``namespace`` configured) to remove expired rows:

@@ -291,3 +291,19 @@ def test_get_replica_configs_mixed() -> None:
     assert replica_configs[1].connection_string == "postgresql://replica2:5432/db"
     assert replica_configs[1].weight == 3
     assert replica_configs[1].name == "replica-2"
+
+
+def test_routing_config_legacy_fields_warn_at_caller() -> None:
+    """Verify legacy RoutingConfig field deprecations point to the user caller, not routing.py."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        RoutingConfig(
+            primary_connection_string="postgresql://primary:5432/db",
+            read_replicas=["postgresql://replica:5432/db"],
+        )
+
+    deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    assert len(deprecations) == 2
+    assert all(w.filename == __file__ for w in deprecations)
