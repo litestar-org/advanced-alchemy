@@ -1,9 +1,12 @@
 import copy
-from dataclasses import dataclass, field
+import os
+import sys
+from dataclasses import dataclass, field, fields
+from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
 
-from typing_extensions import TypeVar
+from typing_extensions import Self, TypeVar
 
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.engine import EngineConfig
@@ -242,7 +245,16 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     _SESSIONMAKER_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
     """Internal counter for ensuring unique identification of sessionmaker state keys in the class."""
 
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
+        instance = super().__new__(cls)
+        init_fields = [f.name for f in fields(cls) if f.init]
+        explicit: set[str] = set(kwargs.keys())
+        explicit.update(init_fields[: len(args)])
+        object.__setattr__(instance, "_explicit_fields", explicit)
+        return instance
+
     def __post_init__(self) -> None:
+        self._apply_external_config()
         if self.connection_string is not None and self.engine_instance is not None:
             msg = "Only one of 'connection_string' or 'engine_instance' can be provided."
             raise ImproperConfigurationError(msg)
@@ -345,6 +357,79 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         self.session_maker = cast("Callable[[], SessionT]", self.session_maker_class(**session_kws))
         return self.session_maker
 
+    def _apply_external_config(self) -> None:
+        explicit_fields: set[str] = self.__dict__.pop("_explicit_fields", set())
+        pyproject_section = _load_pyproject_tool_section()
+
+        has_routing_config = getattr(self, "routing_config", None) is not None
+        if "connection_string" not in explicit_fields and self.engine_instance is None and not has_routing_config:
+            connection_string = _resolve_external_value(
+                env_var="ADVANCED_ALCHEMY_CONNECTION_STRING",
+                pyproject_data=pyproject_section,
+                key="connection_string",
+                parser=_parse_str_value,
+            )
+            if connection_string is not None:
+                self.connection_string = connection_string
+
+        for field_name, env_var, parser in _CONFIG_FIELD_SPECS:
+            if field_name in explicit_fields:
+                continue
+            resolved = _resolve_external_value(
+                env_var=env_var,
+                pyproject_data=pyproject_section,
+                key=field_name,
+                parser=parser,
+            )
+            if resolved is not None:
+                setattr(self, field_name, resolved)
+
+        self._apply_engine_external_config(pyproject_section)
+        self._apply_alembic_external_config(pyproject_section)
+
+    def _apply_engine_external_config(self, pyproject_section: dict[str, Any]) -> None:
+        engine_section = _get_pyproject_subsection(pyproject_section, ("engine_config", "engine"))
+        engine_updates: dict[str, Any] = {}
+        for field_name, env_var, parser in _ENGINE_FIELD_SPECS:
+            if getattr(self.engine_config, field_name) is not Empty:
+                continue
+            resolved = _resolve_external_value(
+                env_var=env_var,
+                pyproject_data=engine_section,
+                key=field_name,
+                parser=parser,
+            )
+            if resolved is not None:
+                engine_updates[field_name] = resolved
+        if engine_updates:
+            self.engine_config = copy.copy(self.engine_config)
+            for field_name, value in engine_updates.items():
+                setattr(self.engine_config, field_name, value)
+
+    def _apply_alembic_external_config(self, pyproject_section: dict[str, Any]) -> None:
+        alembic_config = getattr(self, "alembic_config", None)
+        if not isinstance(alembic_config, GenericAlembicConfig):
+            return
+        alembic_explicit: set[str] = alembic_config.__dict__.pop("_explicit_fields", set())
+        alembic_section = _get_pyproject_subsection(pyproject_section, ("alembic_config", "alembic"))
+        alembic_updates: dict[str, Any] = {}
+        for field_name, env_var, parser in _ALEMBIC_FIELD_SPECS:
+            if field_name in alembic_explicit:
+                continue
+            resolved = _resolve_external_value(
+                env_var=env_var,
+                pyproject_data=alembic_section,
+                key=field_name,
+                parser=parser,
+            )
+            if resolved is not None:
+                alembic_updates[field_name] = resolved
+        if alembic_updates:
+            alembic_copy = copy.copy(alembic_config)
+            for field_name, value in alembic_updates.items():
+                setattr(alembic_copy, field_name, value)
+            setattr(self, "alembic_config", alembic_copy)
+
 
 @dataclass
 class GenericAlembicConfig:
@@ -378,3 +463,224 @@ class GenericAlembicConfig:
     """Compare type."""
     template_path: str = ALEMBIC_TEMPLATE_PATH
     """Template path."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
+        instance = super().__new__(cls)
+        init_fields = [f.name for f in fields(cls) if f.init]
+        explicit: set[str] = set(kwargs.keys())
+        explicit.update(init_fields[: len(args)])
+        object.__setattr__(instance, "_explicit_fields", explicit)
+        return instance
+
+
+_PYPROJECT_TOOL_SECTIONS: tuple[str, ...] = ("advanced-alchemy", "advanced_alchemy")
+_TRUTHY_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_FALSY_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
+
+
+def _find_pyproject_toml() -> Optional[Path]:
+    """Walk upward from the current working directory to locate ``pyproject.toml``."""
+    current = Path.cwd()
+    while True:
+        pyproject = current / "pyproject.toml"
+        if pyproject.exists():
+            return pyproject
+        if (current / ".git").exists():
+            return None
+        if current == current.parent:
+            return None
+        current = current.parent
+
+
+def _load_pyproject_tool_section() -> dict[str, Any]:
+    """Load the ``[tool.advanced-alchemy]`` section from ``pyproject.toml`` if present."""
+    pyproject_path = _find_pyproject_toml()
+    if pyproject_path is None:
+        return {}
+    try:
+        toml_mod = import_module("tomllib" if sys.version_info >= (3, 11) else "tomli")
+    except ImportError:
+        return {}
+    try:
+        with pyproject_path.open("rb") as file_obj:
+            data = cast("dict[str, Any]", toml_mod.load(file_obj))
+    except Exception as exc:
+        msg = f"Failed to parse {pyproject_path}: {exc}"
+        raise ImproperConfigurationError(msg) from exc
+
+    raw_tool = data.get("tool")
+    if not isinstance(raw_tool, dict):
+        return {}
+    tool_table = cast("dict[str, Any]", raw_tool)
+    for section_name in _PYPROJECT_TOOL_SECTIONS:
+        section = tool_table.get(section_name)
+        if section is not None:
+            if not isinstance(section, dict):
+                msg = f"[tool.{section_name}] in {pyproject_path} must be a TOML table."
+                raise ImproperConfigurationError(msg)
+            return cast("dict[str, Any]", section)
+    return {}
+
+
+def _get_pyproject_subsection(section: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+    """Return a validated nested TOML table from ``section`` if present."""
+    for name in names:
+        subsection = section.get(name)
+        if subsection is not None:
+            if not isinstance(subsection, dict):
+                msg = f"'{name}' in [tool.advanced-alchemy] must be a TOML table."
+                raise ImproperConfigurationError(msg)
+            return cast("dict[str, Any]", subsection)
+    return {}
+
+
+def _parse_str_value(value: Any, source: str) -> str:
+    """Validate and return a string configuration value."""
+    if not isinstance(value, str):
+        msg = f"Invalid string value for {source}: expected str, got {type(value).__name__}."
+        raise ImproperConfigurationError(msg)
+    return value
+
+
+def _parse_bool_value(value: Any, source: str) -> bool:
+    """Parse a boolean configuration value from an environment variable or TOML value."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUTHY_STRINGS:
+            return True
+        if normalized in _FALSY_STRINGS:
+            return False
+    msg = f"Invalid boolean value for {source}: {value!r}."
+    raise ImproperConfigurationError(msg)
+
+
+def _parse_int_value(value: Any, source: str) -> int:
+    """Parse an integer configuration value from an environment variable or TOML value."""
+    if isinstance(value, bool):
+        msg = f"Invalid integer value for {source}: {value!r}."
+        raise ImproperConfigurationError(msg)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError as exc:
+            msg = f"Invalid integer value for {source}: {value!r}."
+            raise ImproperConfigurationError(msg) from exc
+    msg = f"Invalid integer value for {source}: {value!r}."
+    raise ImproperConfigurationError(msg)
+
+
+def _parse_float_value(value: Any, source: str) -> float:
+    """Parse a float configuration value from an environment variable or TOML value."""
+    if isinstance(value, bool):
+        msg = f"Invalid float value for {source}: {value!r}."
+        raise ImproperConfigurationError(msg)
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError as exc:
+            msg = f"Invalid float value for {source}: {value!r}."
+            raise ImproperConfigurationError(msg) from exc
+    msg = f"Invalid float value for {source}: {value!r}."
+    raise ImproperConfigurationError(msg)
+
+
+def _parse_echo_value(value: Any, source: str) -> Union[bool, Literal["debug"]]:
+    """Parse a SQLAlchemy ``echo`` or ``echo_pool`` flag (bool or ``'debug'``)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized == "debug":
+            return "debug"
+        if normalized in _TRUTHY_STRINGS:
+            return True
+        if normalized in _FALSY_STRINGS:
+            return False
+    msg = f"Invalid echo value for {source}: {value!r}. Expected a boolean or 'debug'."
+    raise ImproperConfigurationError(msg)
+
+
+def _resolve_external_value(
+    *,
+    env_var: str,
+    pyproject_data: dict[str, Any],
+    key: str,
+    parser: Callable[[Any, str], Any],
+) -> Any:
+    """Resolve a configuration value with priority: environment variable > ``pyproject.toml``."""
+    env_raw = os.environ.get(env_var)
+    if env_raw is not None:
+        return parser(env_raw, env_var)
+    if key in pyproject_data:
+        return parser(pyproject_data[key], f"pyproject.toml ({key})")
+    return None
+
+
+_CONFIG_FIELD_SPECS: tuple[tuple[str, str, Callable[[Any, str], Any]], ...] = (
+    ("bind_key", "ADVANCED_ALCHEMY_BIND_KEY", _parse_str_value),
+    ("create_all", "ADVANCED_ALCHEMY_CREATE_ALL", _parse_bool_value),
+    (
+        "enable_touch_updated_timestamp_listener",
+        "ADVANCED_ALCHEMY_ENABLE_TOUCH_UPDATED_TIMESTAMP_LISTENER",
+        _parse_bool_value,
+    ),
+    (
+        "enable_file_object_listener",
+        "ADVANCED_ALCHEMY_ENABLE_FILE_OBJECT_LISTENER",
+        _parse_bool_value,
+    ),
+    (
+        "file_object_raise_on_error",
+        "ADVANCED_ALCHEMY_FILE_OBJECT_RAISE_ON_ERROR",
+        _parse_bool_value,
+    ),
+    (
+        "pagination_cursor_secret",
+        "ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET",
+        _parse_str_value,
+    ),
+    (
+        "pagination_cursor_ttl",
+        "ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL",
+        _parse_float_value,
+    ),
+    (
+        "pagination_cursor_encrypted",
+        "ADVANCED_ALCHEMY_PAGINATION_CURSOR_ENCRYPTED",
+        _parse_bool_value,
+    ),
+)
+
+_ENGINE_FIELD_SPECS: tuple[tuple[str, str, Callable[[Any, str], Any]], ...] = (
+    ("echo", "ADVANCED_ALCHEMY_ECHO", _parse_echo_value),
+    ("echo_pool", "ADVANCED_ALCHEMY_ECHO_POOL", _parse_echo_value),
+    ("pool_size", "ADVANCED_ALCHEMY_POOL_SIZE", _parse_int_value),
+    ("max_overflow", "ADVANCED_ALCHEMY_MAX_OVERFLOW", _parse_int_value),
+    ("pool_timeout", "ADVANCED_ALCHEMY_POOL_TIMEOUT", _parse_int_value),
+    ("pool_recycle", "ADVANCED_ALCHEMY_POOL_RECYCLE", _parse_int_value),
+    ("pool_pre_ping", "ADVANCED_ALCHEMY_POOL_PRE_PING", _parse_bool_value),
+    ("pool_use_lifo", "ADVANCED_ALCHEMY_POOL_USE_LIFO", _parse_bool_value),
+    ("hide_parameters", "ADVANCED_ALCHEMY_HIDE_PARAMETERS", _parse_bool_value),
+    ("isolation_level", "ADVANCED_ALCHEMY_ISOLATION_LEVEL", _parse_str_value),
+    ("query_cache_size", "ADVANCED_ALCHEMY_QUERY_CACHE_SIZE", _parse_int_value),
+    ("logging_name", "ADVANCED_ALCHEMY_LOGGING_NAME", _parse_str_value),
+    ("pool_logging_name", "ADVANCED_ALCHEMY_POOL_LOGGING_NAME", _parse_str_value),
+)
+
+_ALEMBIC_FIELD_SPECS: tuple[tuple[str, str, Callable[[Any, str], Any]], ...] = (
+    ("script_config", "ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_CONFIG", _parse_str_value),
+    ("version_table_name", "ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", _parse_str_value),
+    ("version_table_schema", "ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_SCHEMA", _parse_str_value),
+    ("script_location", "ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", _parse_str_value),
+    ("toml_file", "ADVANCED_ALCHEMY_ALEMBIC_TOML_FILE", _parse_str_value),
+    ("user_module_prefix", "ADVANCED_ALCHEMY_ALEMBIC_USER_MODULE_PREFIX", _parse_str_value),
+    ("render_as_batch", "ADVANCED_ALCHEMY_ALEMBIC_RENDER_AS_BATCH", _parse_bool_value),
+    ("compare_type", "ADVANCED_ALCHEMY_ALEMBIC_COMPARE_TYPE", _parse_bool_value),
+    ("template_path", "ADVANCED_ALCHEMY_ALEMBIC_TEMPLATE_PATH", _parse_str_value),
+)
