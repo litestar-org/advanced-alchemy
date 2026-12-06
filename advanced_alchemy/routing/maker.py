@@ -16,7 +16,6 @@ from advanced_alchemy.config.routing import RoutingConfig, RoutingStrategy
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.routing.selectors import EngineSelector, RandomSelector, RoundRobinSelector
 from advanced_alchemy.routing.session import RoutingAsyncSession, RoutingSyncSession
-from advanced_alchemy.utils.deprecation import warn_deprecation
 
 __all__ = (
     "RoutingAsyncSessionMaker",
@@ -117,6 +116,62 @@ class RoutingSyncSessionMaker:
 
         self._default_engine = self._engines[default_group][0]
 
+    def configure(self, **kwargs: Any) -> None:
+        """Update session configuration options in place.
+
+        Args:
+            **kwargs: Session configuration options to merge into the maker.
+        """
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("bind", None)
+        maker_kwargs.pop("binds", None)
+        maker_kwargs.pop("class_", None)
+        self._session_maker.configure(**maker_kwargs)
+
+    @property
+    def session_maker(self) -> sessionmaker[RoutingSyncSession]:
+        """Get the underlying SQLAlchemy sync sessionmaker used for event registration.
+
+        Returns:
+            The underlying :class:`sqlalchemy.orm.sessionmaker` instance.
+        """
+        return self._session_maker
+
+    @property
+    def primary_engine(self) -> Engine:
+        """Get the primary (default) engine.
+
+        Returns:
+            The primary database engine.
+        """
+        return self._default_engine
+
+    @property
+    def replica_engines(self) -> list[Engine]:
+        """Get the replica engines (from read_group).
+
+        Returns:
+            List of replica database engines.
+        """
+        return self._engines.get(self._routing_config.read_group, [])
+
+    @property
+    def engines(self) -> dict[str, list[Engine]]:
+        """Get all configured engines grouped by routing group name."""
+        return self._engines
+
+    def close_all(self) -> None:
+        """Close all engines and release connections.
+
+        Call this when shutting down to properly release database connections.
+        """
+        for engine_list in self._engines.values():
+            for engine in engine_list:
+                engine.dispose()
+
     def _create_engine(
         self,
         connection_string: str,
@@ -175,82 +230,6 @@ class RoutingSyncSessionMaker:
             default_engine=self._default_engine,
             **session_config,
         )
-
-    def configure(self, **kwargs: Any) -> None:
-        """Update session configuration options in place.
-
-        Args:
-            **kwargs: Session configuration options to merge into the maker.
-        """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("bind", None)
-        maker_kwargs.pop("binds", None)
-        maker_kwargs.pop("class_", None)
-        self._session_maker.configure(**maker_kwargs)
-
-    @property
-    def session_maker(self) -> sessionmaker[RoutingSyncSession]:
-        """Get the underlying SQLAlchemy sync sessionmaker used for event registration.
-
-        Returns:
-            The underlying :class:`sqlalchemy.orm.sessionmaker` instance.
-        """
-        return self._session_maker
-
-    @property
-    def sync_session_maker(self) -> sessionmaker[RoutingSyncSession]:
-        """Get the underlying SQLAlchemy sync sessionmaker used for event registration.
-
-        .. deprecated:: 1.13.0
-            Use :attr:`session_maker` instead.
-
-        Returns:
-            The underlying :class:`sqlalchemy.orm.sessionmaker` instance.
-        """
-        warn_deprecation(
-            version="1.13.0",
-            deprecated_name="RoutingSyncSessionMaker.sync_session_maker",
-            kind="property",
-            removal_in="2.0.0",
-            alternative="session_maker",
-            stacklevel=3,
-        )
-        return self._session_maker
-
-    @property
-    def primary_engine(self) -> Engine:
-        """Get the primary (default) engine.
-
-        Returns:
-            The primary database engine.
-        """
-        return self._default_engine
-
-    @property
-    def replica_engines(self) -> list[Engine]:
-        """Get the replica engines (from read_group).
-
-        Returns:
-            List of replica database engines.
-        """
-        return self._engines.get(self._routing_config.read_group, [])
-
-    @property
-    def engines(self) -> dict[str, list[Engine]]:
-        """Get all configured engines grouped by routing group name."""
-        return self._engines
-
-    def close_all(self) -> None:
-        """Close all engines and release connections.
-
-        Call this when shutting down to properly release database connections.
-        """
-        for engine_list in self._engines.values():
-            for engine in engine_list:
-                engine.dispose()
 
 
 class RoutingAsyncSessionMaker:
@@ -335,6 +314,48 @@ class RoutingAsyncSessionMaker:
 
         self._default_engine = self._engines[default_group][0]
 
+    def configure(self, **kwargs: Any) -> None:
+        """Update session configuration options in place.
+
+        Args:
+            **kwargs: Session configuration options to merge into the maker.
+        """
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
+
+    @property
+    def primary_engine(self) -> AsyncEngine:
+        """Get the primary (default) async engine.
+
+        Returns:
+            The primary database async engine.
+        """
+        return self._default_engine
+
+    @property
+    def replica_engines(self) -> list[AsyncEngine]:
+        """Get the replica async engines (from read_group).
+
+        Returns:
+            List of replica database async engines.
+        """
+        return self._engines.get(self._routing_config.read_group, [])
+
+    @property
+    def engines(self) -> dict[str, list[AsyncEngine]]:
+        """Get all configured async engines grouped by routing group name."""
+        return self._engines
+
+    async def close_all(self) -> None:
+        """Close all engines and release connections.
+
+        Call this when shutting down to properly release database connections.
+        """
+        for engine_list in self._engines.values():
+            for engine in engine_list:
+                await engine.dispose()
+
     def _create_engine(
         self,
         connection_string: str,
@@ -393,48 +414,6 @@ class RoutingAsyncSessionMaker:
             default_engine=self._default_engine,
             **session_config,
         )
-
-    def configure(self, **kwargs: Any) -> None:
-        """Update session configuration options in place.
-
-        Args:
-            **kwargs: Session configuration options to merge into the maker.
-        """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
-
-    @property
-    def primary_engine(self) -> AsyncEngine:
-        """Get the primary (default) async engine.
-
-        Returns:
-            The primary database async engine.
-        """
-        return self._default_engine
-
-    @property
-    def replica_engines(self) -> list[AsyncEngine]:
-        """Get the replica async engines (from read_group).
-
-        Returns:
-            List of replica database async engines.
-        """
-        return self._engines.get(self._routing_config.read_group, [])
-
-    @property
-    def engines(self) -> dict[str, list[AsyncEngine]]:
-        """Get all configured async engines grouped by routing group name."""
-        return self._engines
-
-    async def close_all(self) -> None:
-        """Close all engines and release connections.
-
-        Call this when shutting down to properly release database connections.
-        """
-        for engine_list in self._engines.values():
-            for engine in engine_list:
-                await engine.dispose()
 
 
 def dispose_session_maker_sync(session_maker: Any) -> None:
