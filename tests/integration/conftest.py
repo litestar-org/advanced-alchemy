@@ -419,6 +419,10 @@ def psycopg_engine(postgres_psycopg_url: str) -> Generator[Engine, None, None]:
     """Provide a session-scoped SQLAlchemy Engine for PostgreSQL using psycopg."""
     engine = create_engine(postgres_psycopg_url, poolclass=NullPool)
     try:
+        with engine.connect() as conn:
+            with contextlib.suppress(Exception):
+                conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+                conn.commit()
         yield engine
     finally:
         engine.dispose()
@@ -807,6 +811,10 @@ async def psycopg_async_engine(
     """Provide a session-scoped async SQLAlchemy Engine for PostgreSQL using psycopg."""
     engine = create_async_engine(postgres_psycopg_url, poolclass=NullPool)
     try:
+        async with engine.connect() as conn:
+            with contextlib.suppress(Exception):
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+                await conn.commit()
         yield engine
     finally:
         await engine.dispose()
