@@ -17,16 +17,9 @@ Example Setup
     from sqlalchemy.orm import Mapped, mapped_column, relationship
     from advanced_alchemy.base import BigIntAuditBase
     from advanced_alchemy.filters import (
-        BooleanFilter,
-        ChoicesFilter,
-        ComparisonFilter,
-        InCollectionFilter,
-        LimitOffsetFilter,
-        NotInCollectionFilter,
-        NotNullFilter,
-        NullFilter,
-        RelationshipFilter,
-        SearchFilter,
+        BooleanFilter, ChoicesFilter, ComparisonFilter, InCollectionFilter,
+        LimitOffsetFilter, NotInCollectionFilter, NotNullFilter, NullFilter,
+        RelationshipFilter, SearchFilter,
     )
     from advanced_alchemy.repository import SQLAlchemyAsyncRepository
 
@@ -112,17 +105,11 @@ Built-In Filter Helpers
 
         .. code-block:: python
 
-            async def filter_by_status_and_flag(
-                db_session: AsyncSession,
-                published: Optional[bool] = None,
-            ) -> list[FilteringPost]:
+            async def filter_by_status_and_flag(db_session: AsyncSession, published: Optional[bool] = None) -> list[FilteringPost]:
                 repo = FilteringPostRepository(session=db_session)
                 return await repo.get_many(
                     BooleanFilter(field_name="published", value=published),
-                    ChoicesFilter(
-                        field_name="status",
-                        values=[FilteringPostStatus.PUBLISHED.value, FilteringPostStatus.ARCHIVED.value],
-                    ),
+                    ChoicesFilter(field_name="status", values=[FilteringPostStatus.PUBLISHED.value, FilteringPostStatus.ARCHIVED.value]),
                 )
 
 .. tip::
@@ -163,14 +150,11 @@ Litestar and FastAPI filter dependencies use camelCase parameters by default (``
         "search": "title",
         "sort_field": "created_at",
         "boolean_fields": {"published"},
-        "choice_fields": {
-            FieldNameType("status", FilteringPostStatus),
-            ChoiceField("category", ("news", "guides")),
-        },
+        "choice_fields": {FieldNameType("status", FilteringPostStatus), ChoiceField("category", ("news", "guides"))},
         "alias_generator": "snake_case",
     }
 
-In Litestar and FastAPI, ``boolean_fields`` binds query parameters such as ``?published=true`` to :class:`~advanced_alchemy.filters.BooleanFilter` (leaving the query unfiltered when omitted), and ``choice_fields`` binds allowlisted values such as ``?status=published&status=archived`` to :class:`~advanced_alchemy.filters.ChoicesFilter`.
+In Litestar and FastAPI, ``boolean_fields`` binds ``?published=true`` to :class:`~advanced_alchemy.filters.BooleanFilter` (no-op when omitted), and ``choice_fields`` binds allowlisted values such as ``?status=published&status=archived`` to :class:`~advanced_alchemy.filters.ChoicesFilter`.
 
 Filtering Across Relationships
 ------------------------------
