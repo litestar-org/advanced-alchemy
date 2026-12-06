@@ -1174,6 +1174,20 @@ def _maybe_validate_configs(
         _emit_validation_summary(console, configs)
 
 
+def _resolve_effective_config_path(ctx: "Any", config_path: Optional[str]) -> Optional[str]:
+    """Determine the effective config path, keeping framework configs unless overridden via CLI."""
+    from click.core import ParameterSource
+
+    if config_path is not None:
+        return config_path
+    ctx_path = cast("Optional[str]", ctx.obj.get("config_path"))
+    if ctx_path is not None and (
+        not ctx.obj.get("configs") or ctx.obj.get("config_source") == ParameterSource.COMMANDLINE
+    ):
+        return ctx_path
+    return None
+
+
 def _resolve_alchemy_configs(
     ctx: "Any",
     config_path: Optional[str] = None,
@@ -1186,9 +1200,7 @@ def _resolve_alchemy_configs(
 
     ctx.ensure_object(dict)
     console = get_console()
-    effective_path: Optional[str] = (
-        config_path if config_path is not None else cast("Optional[str]", ctx.obj.get("config_path"))
-    )
+    effective_path = _resolve_effective_config_path(ctx, config_path)
 
     if effective_path is None and ctx.obj.get("configs"):
         existing_configs = cast(
@@ -1199,7 +1211,12 @@ def _resolve_alchemy_configs(
         return existing_configs
 
     if effective_path is None:
-        effective_path = discover_config_from_pyproject()
+        try:
+            effective_path = discover_config_from_pyproject()
+        except ValueError as e:
+            console.print(f"[red]Error loading config: {escape(str(e))}[/]", emoji=False)
+            ctx.exit(1)
+            raise SystemExit(1) from e
         if effective_path is not None:
             console.print("[dim]Using config from pyproject.toml[/]")
 

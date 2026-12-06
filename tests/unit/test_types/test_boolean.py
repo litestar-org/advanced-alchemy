@@ -94,3 +94,23 @@ def test_load_dialect_impl_returns_type_engine(fake_oracle_boolean: type[Boolean
     result: Any = instance.load_dialect_impl(dialect)
     assert result is not None
     assert dialect.type_descriptor.called
+
+
+def test_bool_repr_and_alembic_rendering() -> None:
+    from alembic.autogenerate import render_python_code
+    from alembic.operations.ops import AddColumnOp, UpgradeOps
+    from sqlalchemy import Column
+
+    assert Bool.__name__ == "Bool"
+    assert repr(Bool()) == "Bool()"
+
+    upgrade_ops = UpgradeOps(ops=[AddColumnOp("flags", Column("active", Bool(), nullable=False))])
+    code = render_python_code(upgrade_ops, user_module_prefix="sa.")
+    assert "sa.Bool()" in code
+    assert "_OracleAwareBoolean" not in code
+
+
+def test_bool_filter_config_classification() -> None:
+    from advanced_alchemy.utils.dependencies import _classify_column_type
+
+    assert _classify_column_type(Bool()) == (bool, ("eq",))

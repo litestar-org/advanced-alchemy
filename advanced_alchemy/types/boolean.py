@@ -9,7 +9,7 @@ __all__ = ("Bool",)
 _ORACLE_NATIVE_BOOLEAN_MIN_VERSION = 23
 
 
-class _OracleAwareBoolean(TypeDecorator[bool]):
+class Bool(TypeDecorator[bool]):
     """Render native BOOLEAN on Oracle 23c+ when SA 2.1+ exposes it.
 
     Falls back to SA stock Boolean (SMALLINT on Oracle) on SA 2.0.x or
@@ -19,6 +19,9 @@ class _OracleAwareBoolean(TypeDecorator[bool]):
 
     impl = Boolean
     cache_ok = True
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}()"
 
     @property
     def python_type(self) -> type[bool]:
@@ -38,4 +41,4 @@ class _OracleAwareBoolean(TypeDecorator[bool]):
         return dialect.type_descriptor(Boolean())
 
 
-Bool = _OracleAwareBoolean
+_OracleAwareBoolean = Bool

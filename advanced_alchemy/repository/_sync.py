@@ -249,6 +249,8 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
         with_for_update: ForUpdateParameter = None,
+        uniquify: Optional[bool] = None,
+        use_cache: bool = True,
         bind_group: Optional[str] = None,
     ) -> Optional[ModelT]: ...
 
@@ -885,9 +887,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 bind_group=bind_group,
             )
             self.session.delete(instance)
+            self._queue_cache_invalidation(item_id, self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
             self._expunge(instance, auto_expunge=auto_expunge)
-            self._queue_cache_invalidation(item_id, bind_group)
             return instance
 
     def delete_many(
@@ -986,10 +988,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     execution_options=execution_options,
                     uniquify=requires_unique,
                 )
+            for instance in instances:
+                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             for instance in instances:
                 self._expunge(instance, auto_expunge=auto_expunge)
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             return instances
 
     def _build_composite_pk_filter(self, chunk: Sequence[tuple[Any, ...]]) -> ColumnElement[bool]:
@@ -1198,10 +1201,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         self.session.rollback()
                         raise RepositoryError(detail="Deleted count does not match fetched count. Rollback issued.")
 
+            for instance in instances:
+                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             for instance in instances:
                 self._expunge(instance, auto_expunge=auto_expunge)
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             return instances
 
     def _fetch_many_by_ids(
@@ -2238,6 +2242,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
             instance = self._attach_to_session(existing_instance, strategy="merge")
 
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 instance,
@@ -2246,7 +2251,6 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 auto_refresh=auto_refresh,
             )
             self._expunge(instance, auto_expunge=auto_expunge)
-            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             return instance
 
     def _apply_update_fields(
@@ -2383,11 +2387,20 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         execution_options=execution_options,
                     ),
                 )
+                for instance in instances:
+                    self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
                 self._flush_or_commit(auto_commit=auto_commit)
                 for instance in instances:
                     self._expunge(instance, auto_expunge=auto_expunge)
                 return instances
             self.session.execute(statement, data_to_update, execution_options=execution_options)
+            if self.has_composite_pk:
+                for item in data_to_update:
+                    pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
+                    self._queue_cache_invalidation(pk_tuple, resolved_bind_group)
+            else:
+                for item in data_to_update:
+                    self._queue_cache_invalidation(item[self.id_attribute], resolved_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
 
             if self.has_composite_pk:
@@ -2400,6 +2413,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     load=loader_options,
                     execution_options=execution_options,
                     uniquify=uniquify,
+                    use_cache=False,
                     bind_group=bind_group,
                 )
             else:
@@ -2409,11 +2423,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     load=loader_options,
                     execution_options=execution_options,
                     uniquify=uniquify,
+                    use_cache=False,
                     bind_group=bind_group,
                 )
             for instance in updated_instances:
                 self._expunge(instance, auto_expunge=auto_expunge)
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             return updated_instances
 
     def _get_update_many_statement(
@@ -2847,6 +2861,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                     setattr(existing, field_name, new_field_value)
             instance = self._attach_to_session(existing, strategy="merge")
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 instance,
@@ -2855,7 +2870,6 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 auto_refresh=auto_refresh,
             )
             self._expunge(instance, auto_expunge=auto_expunge)
-            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             return instance
 
     def upsert_many(

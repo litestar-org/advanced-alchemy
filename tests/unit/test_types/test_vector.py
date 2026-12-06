@@ -292,3 +292,10 @@ def test_vector_sqlite_round_trip_via_json_fallback() -> None:
         row: Optional[Any] = conn.execute(select(table.c.embedding).where(table.c.id == 1)).first()
     assert row is not None
     assert row[0] == [0.1, 0.2, 0.3]
+
+
+def test_vector_subclass_repr_uses_subclass_name() -> None:
+    class CustomVector(Vector):
+        pass
+
+    assert repr(CustomVector(4)) == "CustomVector(dim=4, storage_format='FLOAT32')"

@@ -226,8 +226,8 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 self.create_all_metadata(app)
             yield
         finally:
-            if self.engine_dependency_key in deps:
-                engine = deps[self.engine_dependency_key]
+            if self.engine_app_state_key in deps:
+                engine = deps[self.engine_app_state_key]
                 if hasattr(engine, "dispose"):
                     cast("Engine", engine).dispose()
             dispose_session_maker_sync(self.session_maker)

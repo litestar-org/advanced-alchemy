@@ -14,12 +14,15 @@ from advanced_alchemy.extensions.litestar.exception_handler import exception_to_
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.filters import (
     BeforeAfterFilter,
+    BooleanFilter,
+    ChoicesFilter,
     ComparisonFilter,
     CursorFilter,
     CursorKey,
     ExistsFilter,
     FilterGroup,
     FilterMap,
+    FilterSet,
     FilterTypes,
     InAnyFilter,
     InCollectionFilter,
@@ -29,8 +32,11 @@ from advanced_alchemy.filters import (
     NotExistsFilter,
     NotInCollectionFilter,
     NotInSearchFilter,
+    NotNullFilter,
+    NullFilter,
     OnBeforeAfterFilter,
     OrderByFilter,
+    RelationshipFilter,
     SearchFilter,
     StatementFilter,
     StatementTypeT,
@@ -43,6 +49,7 @@ from advanced_alchemy.service import (
     ModelOrRowMappingT,
     ModelT,
     OffsetPagination,
+    ServiceGroup,
 )
 from advanced_alchemy.utils.dependencies import CursorDefaults, resolve_cursor_defaults
 
@@ -98,6 +105,13 @@ signature_namespace_values: dict[str, Any] = {
     "LogicalOperatorMap": LogicalOperatorMap,
     "InAnyFilter": InAnyFilter,
     "FilterMap": FilterMap,
+    "FilterSet": FilterSet,
+    "ServiceGroup": ServiceGroup,
+    "BooleanFilter": BooleanFilter,
+    "ChoicesFilter": ChoicesFilter,
+    "NullFilter": NullFilter,
+    "NotNullFilter": NotNullFilter,
+    "RelationshipFilter": RelationshipFilter,
 }
 
 

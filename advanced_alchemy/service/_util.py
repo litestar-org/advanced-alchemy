@@ -83,7 +83,14 @@ def configure_service_subclass(cls: type[Any], service_base: type[Any], default_
         )
     if model_cls is not None and "_model_type" not in cls.__dict__:
         cls._model_type = model_cls
-    if getattr(cls, "repository_type", None) is not None:
+    if "repository_type" in cls.__dict__ and cls.__dict__["repository_type"] is not None:
+        return
+    inherited_repo = getattr(cls, "repository_type", None)
+    if (
+        inherited_repo is not None
+        and (repo_cls is None or repo_cls is inherited_repo)
+        and (model_cls is None or getattr(inherited_repo, "model_type", None) is model_cls)
+    ):
         return
     if repo_cls is not None:
         if getattr(repo_cls, "model_type", None) is not None or model_cls is None:
@@ -664,12 +671,17 @@ def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: An
     validated = _is_pydantic_dataclass(dataclass_type)
     if not isinstance(data, Sequence):
         values = _read_field_values(data, field_names)
-        return get_type_adapter(dataclass_type).validate_python(values) if validated else dataclass_type(**values)
+        return (
+            get_type_adapter(dataclass_type).validate_python(values, from_attributes=True)
+            if validated
+            else dataclass_type(**values)
+        )
     rows = cast("Sequence[Any]", data)  # type: ignore[redundant-cast]
     items: Any
     if validated:
         items = get_type_adapter(_get_list_schema_type(dataclass_type)).validate_python(
-            [_read_field_values(row, field_names) for row in rows]
+            [_read_field_values(row, field_names) for row in rows],
+            from_attributes=True,
         )
     else:
         items = [dataclass_type(**_read_field_values(row, field_names)) for row in rows]

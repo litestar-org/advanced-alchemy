@@ -90,9 +90,10 @@ Manual Setup:
 """
 
 from advanced_alchemy._listeners import setup_cache_listeners
-from advanced_alchemy.cache._null import NO_VALUE, AsyncCacheRegionProtocol, NullRegion, SyncCacheRegionProtocol
+from advanced_alchemy.cache._null import AsyncCacheRegionProtocol, NullRegion, SyncCacheRegionProtocol
 from advanced_alchemy.cache.config import CacheConfig
 from advanced_alchemy.cache.manager import DOGPILE_CACHE_INSTALLED, CacheManager
+from advanced_alchemy.cache.manager import DOGPILE_NO_VALUE as NO_VALUE
 from advanced_alchemy.cache.serializers import default_deserializer, default_serializer
 
 __all__ = (

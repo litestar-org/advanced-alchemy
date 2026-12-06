@@ -1,6 +1,6 @@
 from typing import Any, Optional, Union, cast
 
-from sqlalchemy import TypeDecorator
+from sqlalchemy import TypeDecorator, util
 
 from advanced_alchemy.types.file_object.base import StorageBackend
 from advanced_alchemy.types.file_object.file import FileObject
@@ -70,10 +70,15 @@ class StoredObject(TypeDecorator[OptionalFileObjectOrList]):
         self.multiple = multiple
         self._raw_backend = backend
 
+    @util.non_memoized_property
+    def _static_cache_key(self) -> "tuple[Any, ...]":
+        """Return a SQLAlchemy statement cache key without resolving the storage backend."""
+        return (type(self), ("storage_key", self.storage_key), ("multiple", self.multiple))
+
     def __repr__(self) -> str:
         """Return a string representation of the StoredObject."""
         suffix = ", multiple=True" if self.multiple else ""
-        return f"StoredObject(backend={self.storage_key!r}{suffix})"
+        return f"{type(self).__name__}(backend={self.storage_key!r}{suffix})"
 
     def process_bind_param(
         self,

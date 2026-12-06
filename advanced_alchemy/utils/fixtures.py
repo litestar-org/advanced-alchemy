@@ -118,7 +118,7 @@ async def open_fixture_async(fixtures_path: "Union[Path, AsyncPath]", fixture_na
     return await async_(open_fixture_sync)(Path(str(fixtures_path)), fixture_name)
 
 
-@deprecated("1.13.0", removal_in="2.0", alternative="open_fixture_sync", kind="function")
+@deprecated("1.13.0", removal_in="2.0.0", alternative="open_fixture_sync", kind="function")
 def open_fixture(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> Any:
     """Load a JSON, JSONL, or CSV fixture synchronously.
 
@@ -359,7 +359,7 @@ async def write_fixture_async(
             await async_(writer.write_many)(batch)
         return await async_(writer.commit)()
     except BaseException:
-        await async_(writer.abort)()
+        writer.abort()
         raise
 
 

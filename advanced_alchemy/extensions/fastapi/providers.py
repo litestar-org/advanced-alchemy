@@ -249,6 +249,7 @@ def _enter_service_target(
     if is_group:
         return cast("type[ServiceGroup]", service_class).new(
             session=db_session,
+            config=config,
             error_messages=error_messages,
             execution_options=execution_options,
             uniquify=uniquify,
@@ -424,26 +425,29 @@ def provide_service(  # noqa: C901, PLR0915
                     and _should_commit_for_status(response_status, commit_mode)
                 )
 
+                commit_or_rollback_exc: Optional[Exception] = None
                 try:
-                    if should_commit:
-                        await db_session.commit()
-                    else:
-                        await db_session.rollback()
-                except Exception:
-                    if exc_info is not None:
-                        logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
-                    else:
-                        raise
-
-                try:
-                    await db_session.close()
-                except Exception:
-                    if exc_info is not None:
-                        logger.debug("Session close failed during cleanup", exc_info=True)
-                    else:
-                        raise
-
-                _clear_request_state(request, session_key)
+                    try:
+                        if should_commit:
+                            await db_session.commit()
+                        else:
+                            await db_session.rollback()
+                    except Exception as exc:
+                        if exc_info is not None:
+                            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+                        else:
+                            commit_or_rollback_exc = exc
+                            raise
+                finally:
+                    try:
+                        await db_session.close()
+                    except Exception:
+                        if exc_info is not None or commit_or_rollback_exc is not None:
+                            logger.debug("Session close failed during cleanup", exc_info=True)
+                        else:
+                            raise
+                    finally:
+                        _clear_request_state(request, session_key)
 
         return cast(
             "Callable[..., Union[AsyncGenerator[AsyncServiceT_co, None], Generator[SyncServiceT_co, None, None], AsyncGenerator[AsyncQueryServiceT_co, None], Generator[SyncQueryServiceT_co, None, None], AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]",
@@ -488,26 +492,29 @@ def provide_service(  # noqa: C901, PLR0915
                 and _should_commit_for_status(response_status, commit_mode)
             )
 
+            commit_or_rollback_exc: Optional[Exception] = None
             try:
-                if should_commit:
-                    db_session.commit()
-                else:
-                    db_session.rollback()
-            except Exception:
-                if exc_info is not None:
-                    logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
-                else:
-                    raise
-
-            try:
-                db_session.close()
-            except Exception:
-                if exc_info is not None:
-                    logger.debug("Session close failed during cleanup", exc_info=True)
-                else:
-                    raise
-
-            _clear_request_state(request, session_key)
+                try:
+                    if should_commit:
+                        db_session.commit()
+                    else:
+                        db_session.rollback()
+                except Exception as exc:
+                    if exc_info is not None:
+                        logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+                    else:
+                        commit_or_rollback_exc = exc
+                        raise
+            finally:
+                try:
+                    db_session.close()
+                except Exception:
+                    if exc_info is not None or commit_or_rollback_exc is not None:
+                        logger.debug("Session close failed during cleanup", exc_info=True)
+                    else:
+                        raise
+                finally:
+                    _clear_request_state(request, session_key)
 
     return cast(
         "Callable[..., Union[AsyncGenerator[AsyncServiceT_co, None], Generator[SyncServiceT_co, None, None], AsyncGenerator[AsyncQueryServiceT_co, None], Generator[SyncQueryServiceT_co, None, None], AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]",

@@ -161,3 +161,72 @@ def test_unsupported_schema_type_is_rejected(session: Session) -> None:
 
     with pytest.raises(AdvancedAlchemyError, match="dataclass"):
         ResultConverter().to_schema(book, schema_type=schema_type)
+
+
+def test_pydantic_dataclass_to_schema_nested_orm_from_attributes() -> None:
+    """Pydantic dataclass to_schema validates nested ORM objects via from_attributes=True."""
+    from pydantic import BaseModel
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+    class NestedChild(BaseModel):
+        label: str
+
+    @pydantic_dataclass
+    class ParentSchema:
+        id: int
+        child: NestedChild
+
+    class _OrmChild:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+    class _OrmParent:
+        def __init__(self, id_: int, child: _OrmChild) -> None:
+            self.id = id_
+            self.child = child
+
+    converter = ResultConverter()
+    parent_one: Any = _OrmParent(1, _OrmChild("a"))
+    parent_list: Any = [_OrmParent(1, _OrmChild("a")), _OrmParent(2, _OrmChild("b"))]
+    single = converter.to_schema(parent_one, schema_type=ParentSchema)
+    assert single == ParentSchema(id=1, child=NestedChild(label="a"))
+
+    page = converter.to_schema(parent_list, schema_type=ParentSchema)
+    assert page.items == [
+        ParentSchema(id=1, child=NestedChild(label="a")),
+        ParentSchema(id=2, child=NestedChild(label="b")),
+    ]
+
+
+def test_service_model_type_binding_explicit_and_subclass(session: Session) -> None:
+    """Explicit model_type= and subclass model re-binding are honored on repository services."""
+    from typing import cast
+
+    from sqlalchemy import Integer, String
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    from advanced_alchemy.service import SQLAlchemySyncRepositoryService
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _ModelA(_Base):
+        __tablename__ = "svc_model_a"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _ModelB(_Base):
+        __tablename__ = "svc_model_b"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _BaseService(SQLAlchemySyncRepositoryService[_ModelA]):
+        pass
+
+    class _SubService(_BaseService, SQLAlchemySyncRepositoryService[_ModelB]):  # type: ignore[misc]
+        pass
+
+    assert cast("Any", _SubService).repository_type.model_type is _ModelB
+
+    svc_override = cast("Any", _BaseService)(session=session, model_type=_ModelB)
+    assert svc_override.repository.model_type is _ModelB

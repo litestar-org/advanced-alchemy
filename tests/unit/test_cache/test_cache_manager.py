@@ -427,3 +427,93 @@ async def test_cache_manager_singleflight_async_coalesces() -> None:
 
     assert call_count == 1
     assert results == ["ok"] * 25
+
+
+@pytest.mark.asyncio
+async def test_cache_manager_miss_returns_exported_no_value() -> None:
+    """CacheManager get_sync and get_async misses always return advanced_alchemy.cache.NO_VALUE."""
+    from advanced_alchemy.cache import NO_VALUE, NullRegion
+
+    memory_manager = CacheManager(CacheConfig(backend="dogpile.cache.memory"))
+    assert memory_manager.get_sync("missing") is NO_VALUE
+    assert await memory_manager.get_async("missing") is NO_VALUE
+
+    disabled_manager = CacheManager(CacheConfig(enabled=False))
+    assert disabled_manager.get_sync("missing") is NO_VALUE
+    assert await disabled_manager.get_async("missing") is NO_VALUE
+
+    null_manager = CacheManager(CacheConfig(region_factory=lambda _cfg: NullRegion()))
+    assert null_manager.get_sync("missing") is NO_VALUE
+    assert await null_manager.get_async("missing") is NO_VALUE
+
+
+def test_normalize_cache_key_value_frozenset_deterministic() -> None:
+    """frozenset values normalize deterministically regardless of iteration order."""
+    from advanced_alchemy.repository._util import _normalize_cache_key_value
+
+    assert _normalize_cache_key_value(frozenset({"b", "a", "c"})) == ["a", "b", "c"]
+    assert _normalize_cache_key_value(frozenset({3, 1, 2})) == [1, 2, 3]
+
+
+def test_repository_cache_invalidation_before_auto_commit() -> None:
+    """Repository mutations with auto_commit=True invalidate cached entries during commit."""
+    from sqlalchemy import Column, Integer, String, create_engine
+    from sqlalchemy.orm import DeclarativeBase, sessionmaker
+
+    from advanced_alchemy._listeners import setup_cache_listeners
+    from advanced_alchemy.repository import SQLAlchemySyncRepository
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _CachedItem(_Base):
+        __tablename__ = "cached_item_invalidation_test"
+        id = Column(Integer, primary_key=True)
+        name = Column(String(50))
+
+    class _ItemRepo(SQLAlchemySyncRepository[_CachedItem]):
+        model_type = _CachedItem
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    cache_manager = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300))
+    setup_cache_listeners()
+
+    with session_factory() as session:
+        repo = _ItemRepo(session=session, cache_manager=cache_manager, auto_expunge=True)
+        repo.add_many(
+            [_CachedItem(id=1, name="one"), _CachedItem(id=2, name="two"), _CachedItem(id=3, name="three")],
+            auto_commit=True,
+        )
+
+        assert repo.get(1).name == "one"
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is not None
+
+        repo.update(_CachedItem(id=1, name="one-updated"), auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+        assert repo.get(1).name == "one-updated"
+
+        repo.upsert(_CachedItem(id=1, name="one-upserted"), auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+        assert repo.get(1).name == "one-upserted"
+
+        assert repo.get(2).name == "two"
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is not None
+        repo.update_many([_CachedItem(id=2, name="two-updated")], auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is None
+        assert repo.get(2).name == "two-updated"
+
+        repo.delete(1, auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+
+        assert repo.get(2).name == "two-updated"
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is not None
+        repo.delete_many([2], auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is None
+
+        assert repo.get(3).name == "three"
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 3, _CachedItem) is not None
+        repo.delete_where(_CachedItem.id == 3, auto_commit=True)
+        assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 3, _CachedItem) is None
+    engine.dispose()

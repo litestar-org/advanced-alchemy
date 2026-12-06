@@ -366,17 +366,20 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             allowed = (normalize_sort_field(default_sort),)
 
         if ordering is not None:
-            tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
+            raw_tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
             token_values: list[str] = []
-            for token in tokens:
+            for raw_token in raw_tokens:
+                token = raw_token.strip()
+                if not token:
+                    continue
                 sign = token[:1] if token[:1] in {"-", "+"} else ""
-                raw = token[1:] if sign else token
+                raw = token[1:].strip() if sign else token
                 path = raw.replace("__", ".")
                 if path not in allowed:
                     msg = f"Invalid sort field {path!r}"
                     raise ValueError(msg)
                 token_values.append(sign + _resolved_path(model, path))
-            normalized_tokens = token_values
+            normalized_tokens = token_values or None
         else:
             normalized_tokens = None
         if allowed:

@@ -1077,3 +1077,41 @@ def test_alembic_command_config_loads_postgres_enum_only_for_postgresql(
     assert mock_import.call_count == expected_calls
     if expected_calls:
         mock_import.assert_called_once_with("alembic_postgresql_enum")
+
+
+def test_cli_alchemy_config_env_does_not_override_framework_configs() -> None:
+    """ALCHEMY_CONFIG env var does not override framework-supplied ctx.obj['configs'], unlike --config."""
+    import click
+    from click.core import ParameterSource
+
+    from advanced_alchemy.cli import _resolve_alchemy_configs
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    framework_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    ctx = click.Context(click.Command("test"))
+    ctx.obj = {
+        "configs": [framework_config],
+        "config_path": "nonexistent.module:config",
+        "config_source": ParameterSource.ENVIRONMENT,
+    }
+
+    resolved = _resolve_alchemy_configs(ctx)
+    assert list(resolved) == [framework_config]
+
+
+def test_cli_invalid_pyproject_value_error_exits_cleanly() -> None:
+    """Invalid pyproject.toml config exits cleanly with code 1 instead of crashing with traceback."""
+    import click
+
+    from advanced_alchemy.cli import _resolve_alchemy_configs
+
+    ctx = click.Context(click.Command("test"))
+    ctx.obj = {}
+
+    with (
+        patch("advanced_alchemy.cli.discover_config_from_pyproject", side_effect=ValueError("invalid pyproject")),
+        pytest.raises(click.exceptions.Exit) as exc_info,
+    ):
+        _resolve_alchemy_configs(ctx)
+
+    assert exc_info.value.exit_code == 1

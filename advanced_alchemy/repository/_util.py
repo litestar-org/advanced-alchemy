@@ -1245,8 +1245,8 @@ def _normalize_cache_key_value(value: Any) -> Any:
     ):
         return encoded
 
-    if isinstance(value, set):
-        value_set = cast("set[Any]", value)  # type: ignore[redundant-cast]
+    if isinstance(value, (set, frozenset)):
+        value_set = cast("Union[set[Any], frozenset[Any]]", value)  # type: ignore[redundant-cast]
         normalized = [_normalize_cache_key_value(v) for v in value_set]
         normalized.sort(key=_sort_normalized_value)
         return normalized
