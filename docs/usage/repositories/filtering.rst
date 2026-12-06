@@ -10,14 +10,17 @@ Example Setup
 .. code-block:: python
 
     import datetime
+    import enum
     from typing import Optional
     from sqlalchemy import Column, ForeignKey, Table
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.orm import Mapped, mapped_column, relationship
     from advanced_alchemy.base import BigIntAuditBase
     from advanced_alchemy.filters import (
-        InCollectionFilter,
+        BooleanFilter,
+        ChoicesFilter,
         ComparisonFilter,
+        InCollectionFilter,
         LimitOffsetFilter,
         NotInCollectionFilter,
         NotNullFilter,
@@ -26,6 +29,11 @@ Example Setup
         SearchFilter,
     )
     from advanced_alchemy.repository import SQLAlchemyAsyncRepository
+
+    class FilteringPostStatus(str, enum.Enum):
+        DRAFT = "draft"
+        PUBLISHED = "published"
+        ARCHIVED = "archived"
 
     filtering_post_tag = Table(
         "filtering_post_tag",
@@ -46,6 +54,7 @@ Example Setup
 
         title: Mapped[str]
         content: Mapped[str]
+        status: Mapped[str] = mapped_column(default=FilteringPostStatus.DRAFT.value)
         published: Mapped[bool] = mapped_column(default=False)
         published_at: Mapped[Optional[datetime.datetime]] = mapped_column(default=None)
         tags: Mapped[list[FilteringTag]] = relationship(secondary=filtering_post_tag)
@@ -99,6 +108,23 @@ Built-In Filter Helpers
                 live = await repo.get_many(NotNullFilter(field_name="published_at"))
                 return drafts, live
 
+    .. tab-item:: Booleans & Choices
+
+        .. code-block:: python
+
+            async def filter_by_status_and_flag(
+                db_session: AsyncSession,
+                published: Optional[bool] = None,
+            ) -> list[FilteringPost]:
+                repo = FilteringPostRepository(session=db_session)
+                return await repo.get_many(
+                    BooleanFilter(field_name="published", value=published),
+                    ChoicesFilter(
+                        field_name="status",
+                        values=[FilteringPostStatus.PUBLISHED.value, FilteringPostStatus.ARCHIVED.value],
+                    ),
+                )
+
 .. tip::
 
     Set ``escape_wildcards=True`` on ``SearchFilter`` when searching literal ``%`` or ``_`` characters on dialects that support SQL ``ESCAPE``.
@@ -130,14 +156,21 @@ Litestar and FastAPI filter dependencies use camelCase parameters by default (``
 
 .. code-block:: python
 
-    from advanced_alchemy.utils.dependencies import FilterConfig
+    from advanced_alchemy.utils.dependencies import ChoiceField, FieldNameType, FilterConfig
 
     snake_case_filters: FilterConfig = {
         "pagination_type": "limit_offset",
         "search": "title",
         "sort_field": "created_at",
+        "boolean_fields": {"published"},
+        "choice_fields": {
+            FieldNameType("status", FilteringPostStatus),
+            ChoiceField("category", ("news", "guides")),
+        },
         "alias_generator": "snake_case",
     }
+
+In Litestar and FastAPI, ``boolean_fields`` binds query parameters such as ``?published=true`` to :class:`~advanced_alchemy.filters.BooleanFilter` (leaving the query unfiltered when omitted), and ``choice_fields`` binds allowlisted values such as ``?status=published&status=archived`` to :class:`~advanced_alchemy.filters.ChoicesFilter`.
 
 Filtering Across Relationships
 ------------------------------
