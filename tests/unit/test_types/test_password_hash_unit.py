@@ -203,3 +203,25 @@ def test_verify_and_update_ok_with_rehash() -> None:
     assert new is not None
     assert new != old_hash
     assert strong.verify("pw", new) is True
+
+
+@pytest.mark.skipif(not ARGON2_INSTALLED, reason="argon2-cffi not installed")
+def test_password_hash_no_double_hash_on_hashed_or_upgraded_value() -> None:
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+    from advanced_alchemy.types.password_hash.base import HashedPassword, PasswordHash
+
+    weak = Argon2Hasher(time_cost=1)
+    strong = Argon2Hasher(time_cost=2)
+    pw_type = PasswordHash(backend=strong)
+
+    old_hash = weak.hash("pw")
+    hp = HashedPassword(old_hash, strong)
+    assert pw_type.process_bind_param(hp, None) == old_hash
+
+    ok, upgraded = hp.verify_and_update("pw")
+    assert ok is True
+    assert upgraded is not None
+    bound = pw_type.process_bind_param(upgraded, None)
+    assert bound == upgraded
+    assert isinstance(bound, str)
+    assert strong.verify("pw", bound) is True

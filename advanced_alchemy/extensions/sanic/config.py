@@ -53,7 +53,8 @@ def _echo(message: str) -> None:  # pragma: no cover
 def _make_unique_context_key(app: "Sanic[Any, Any]", key: str) -> str:  # pragma: no cover
     """Generates a unique context key for the Sanic application.
 
-    Ensures that the key does not already exist in the application's state.
+    Ensures that the key does not already exist in the application's state
+    and reserves it immediately so multiple configs on the same app do not collide.
 
     Args:
         app (sanic.Sanic): The Sanic application instance.
@@ -62,9 +63,13 @@ def _make_unique_context_key(app: "Sanic[Any, Any]", key: str) -> str:  # pragma
     Returns:
         str: A unique key name.
     """
+    claimed: set[str] = getattr(app.ctx, "_advanced_alchemy_claimed_keys", None) or set()
+    if not hasattr(app.ctx, "_advanced_alchemy_claimed_keys"):
+        setattr(app.ctx, "_advanced_alchemy_claimed_keys", claimed)
     i = 0
     while True:
-        if not hasattr(app.ctx, key):
+        if key not in claimed and not hasattr(app.ctx, key):
+            claimed.add(key)
             return key
         key = f"{key}_{i}"
         i += 1

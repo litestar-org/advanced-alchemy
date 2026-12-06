@@ -700,11 +700,14 @@ def create_filter_dependencies(
         A dependency provider function for the combined filter function.
     """
     if isinstance(config, type):
-        return {
-            dep_defaults.FILTERS_DEPENDENCY_KEY: Provide(
-                _create_filterset_dependency(config, dep_defaults), sync_to_thread=False
-            )
-        }
+        provide = Provide(_create_filterset_dependency(config, dep_defaults), sync_to_thread=False)
+        prefix = getattr(dep_defaults, "prefix", None)
+        clean_prefix = prefix.strip() if prefix else ""
+        if clean_prefix:
+            ident = re.sub(r"\W+", "_", clean_prefix).strip("_")
+            param_prefix = f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
+            provide = _scope_filter_provider(provide, param_prefix)
+        return {dep_defaults.FILTERS_DEPENDENCY_KEY: provide}
     prefix = getattr(dep_defaults, "prefix", None)
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)

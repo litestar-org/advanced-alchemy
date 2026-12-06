@@ -1677,6 +1677,8 @@ class MultiFilter(StatementFilter):
         )
 
 
+from advanced_alchemy.filters._filterset import FilterSet  # noqa: E402
+
 FilterTypes: TypeAlias = Union[
     BeforeAfterFilter,
     OnBeforeAfterFilter,
@@ -1697,6 +1699,7 @@ FilterTypes: TypeAlias = Union[
     MultiFilter,
     FilterGroup,
     CursorFilter,
+    FilterSet[Any],
 ]
 """Aggregate type alias of the types supported for collection filtering."""
 
@@ -1710,8 +1713,6 @@ _DEPRECATED_FILTER_NAMES = {
 }
 
 if TYPE_CHECKING:
-    from advanced_alchemy.filters._filterset import FilterSet
-
     BeforeAfter = BeforeAfterFilter
     CollectionFilter = InCollectionFilter
     LimitOffset = LimitOffsetFilter
@@ -1720,12 +1721,7 @@ if TYPE_CHECKING:
 else:
 
     def __getattr__(name: str) -> Any:
-        """Resolve ``FilterSet`` lazily and deprecated filter names to their ``*Filter`` replacements."""
-        if name == "FilterSet":
-            from advanced_alchemy.filters._filterset import FilterSet
-
-            globals()["FilterSet"] = FilterSet
-            return FilterSet
+        """Resolve deprecated filter names to their ``*Filter`` replacements."""
         new_name = _DEPRECATED_FILTER_NAMES.get(name)
         if new_name is None:
             msg = f"module {__name__!r} has no attribute {name!r}"

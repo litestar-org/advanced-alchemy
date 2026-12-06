@@ -266,7 +266,10 @@ class ObstoreBackend(StorageBackend):
         """Validate and narrow ``self.fs`` to a store backend supporting URL signing."""
         if isinstance(self.fs, (AzureStore, GCSStore, S3Store)):
             return self.fs
-        msg = f"Error signing {target}: signing is not supported for {type(self.fs).__name__}"
+        msg = (
+            f"Error signing {target}: signing is not supported for "
+            f"{type(self.fs).__name__} (protocol={self.protocol!r})"
+        )
         raise NotImplementedError(msg)
 
     def sign(

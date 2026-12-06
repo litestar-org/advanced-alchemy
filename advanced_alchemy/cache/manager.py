@@ -246,7 +246,10 @@ class CacheManager:
         """
         if not self.config.enabled:
             return DOGPILE_NO_VALUE
-        return self.region.get(self._make_key(key))
+        result = self.region.get(self._make_key(key))
+        if result is NO_VALUE:
+            return DOGPILE_NO_VALUE
+        return result
 
     def set_sync(self, key: str, value: Any) -> None:
         """Set a value in the cache (sync).

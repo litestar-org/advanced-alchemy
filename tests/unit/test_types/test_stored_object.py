@@ -74,3 +74,21 @@ def test_stored_object_alembic_autogenerate_without_registered_backend() -> None
     code = render_python_code(upgrade_ops, user_module_prefix="sa.")
 
     assert f"sa.StoredObject(backend='{UNREGISTERED_KEY}')" in code
+
+
+def test_stored_object_cache_key_does_not_resolve_backend() -> None:
+    from sqlalchemy import select
+
+    stored = StoredObject(backend=UNREGISTERED_KEY, multiple=True)
+    assert stored._static_cache_key == (StoredObject, ("storage_key", UNREGISTERED_KEY), ("multiple", True))
+
+    table = Table("doc_cache_key", MetaData(), Column("id", Integer, primary_key=True), Column("file", stored))
+    stmt = select(table)
+    assert stmt._generate_cache_key() is not None
+
+
+def test_stored_object_subclass_repr_uses_subclass_name() -> None:
+    class CustomStoredObject(StoredObject):
+        pass
+
+    assert repr(CustomStoredObject(backend=UNREGISTERED_KEY)) == f"CustomStoredObject(backend='{UNREGISTERED_KEY}')"

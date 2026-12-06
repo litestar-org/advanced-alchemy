@@ -58,7 +58,7 @@ class Vector(TypeDecorator[list[float]]):
         self.storage_format = storage_format
 
     def __repr__(self) -> str:
-        return f"Vector(dim={self.dim!r}, storage_format={self.storage_format!r})"
+        return f"{type(self).__name__}(dim={self.dim!r}, storage_format={self.storage_format!r})"
 
     def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
         if dialect.name == "oracle":
