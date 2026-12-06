@@ -560,18 +560,16 @@ def create_service_dependencies(
     """
     is_group = issubclass(service_class, ServiceGroup)
     is_async = _is_async_provider_target(service_class, config)
-    svc = cast(
-        "Callable[..., Any]",
-        create_service_provider(
-            cast("Any", service_class),
-            statement,
-            cast("Any", config),
-            error_messages,
-            load,
-            execution_options,
-            uniquify,
-            count_with_window_function,
-        ),
+    provider_factory: Callable[..., Callable[..., Any]] = cast("Any", create_service_provider)
+    svc = provider_factory(
+        service_class,
+        statement,
+        config,
+        error_messages,
+        load,
+        execution_options,
+        uniquify,
+        count_with_window_function,
     )
     deps: dict[str, Provide] = {key: Provide(svc) if is_async else Provide(svc, sync_to_thread=False)}
     if not filters:
