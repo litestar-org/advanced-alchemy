@@ -110,7 +110,31 @@ def test_bool_repr_and_alembic_rendering() -> None:
     assert "_OracleAwareBoolean" not in code
 
 
-def test_bool_filter_config_classification() -> None:
-    from advanced_alchemy.utils.dependencies import _classify_column_type
+def test_bool_and_custom_decorator_filter_field_resolution() -> None:
+    from sqlalchemy import Column, Integer, String, TypeDecorator
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-    assert _classify_column_type(Bool()) == (bool, ("eq",))
+    from advanced_alchemy.utils.dependencies import resolve_filter_fields
+
+    class _CustomImplInstanceType(TypeDecorator[Any]):
+        impl = String
+        cache_ok = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.impl_instance = Boolean()
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _FlagModel(_Base):
+        __tablename__ = "flag_filter_resolution"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        active: Mapped[bool] = mapped_column(Bool(), nullable=False)
+        custom_flag = Column(_CustomImplInstanceType(), nullable=False)
+
+    specs = {spec.field_path: spec for spec in resolve_filter_fields(("active", "custom_flag"), _FlagModel)}
+    assert specs["active"].value_type is bool
+    assert specs["active"].operator == "eq"
+    assert specs["custom_flag"].value_type is bool
+    assert specs["custom_flag"].operator == "eq"

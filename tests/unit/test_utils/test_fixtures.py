@@ -2023,3 +2023,31 @@ class TestWriteFixtureAsync:
         assert paths == [tmp_path / "users.jsonl"]
         assert isinstance(paths[0], Path)
         assert paths[0].read_bytes() == b'{"id":1}\n'
+
+    @pytest.mark.asyncio
+    async def test_write_async_aborts_cleanly_on_cancellation(self, tmp_path: Path) -> None:
+        """Test cancelling write_fixture_async cleans up temp files without creating the target file."""
+        import asyncio
+
+        started = asyncio.Event()
+
+        async def cancellable_stream() -> "AsyncIterator[dict[str, Any]]":
+            yield {"id": 1}
+            started.set()
+            await asyncio.sleep(10)
+
+        task = asyncio.create_task(
+            write_fixture_async(
+                tmp_path,
+                "users",
+                cancellable_stream(),
+                file_format="jsonl",
+                batch_size=1,
+            )
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert os.listdir(tmp_path) == []

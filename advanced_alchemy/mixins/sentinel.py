@@ -6,14 +6,13 @@ from typing_extensions import NotRequired
 
 from advanced_alchemy.utils.deprecation import warn_deprecation
 
-if TYPE_CHECKING:
-
-    class SentinelKwargs(TypedDict):
-        init: NotRequired[bool]
-
 
 class _SentinelKwargs(TypedDict):
     init: NotRequired[bool]
+
+
+if TYPE_CHECKING:
+    SentinelKwargs = _SentinelKwargs
 
 
 def _create_sentinel_column(_cls: Any) -> Mapped[int]:

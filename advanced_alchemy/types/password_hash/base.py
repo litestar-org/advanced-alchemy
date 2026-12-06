@@ -73,12 +73,6 @@ class HashingBackend(abc.ABC):
         """
 
 
-class _PreHashedPassword(str):
-    """String subclass marking an already-hashed password returned by ``verify_and_update``."""
-
-    __slots__ = ()
-
-
 class HashedPassword:
     """Wrapper class for a hashed password.
 
@@ -235,3 +229,9 @@ class PasswordHash(TypeDecorator[str]):
             NotImplementedError: For all shipped backends.
         """
         return self.backend.compare_expression(column, plain_password)
+
+
+class _PreHashedPassword(str):
+    """String subclass marking an already-hashed password returned by ``verify_and_update``."""
+
+    __slots__ = ()

@@ -20,9 +20,6 @@ class Bool(TypeDecorator[bool]):
     impl = Boolean
     cache_ok = True
 
-    def __repr__(self) -> str:
-        return f"{type(self).__name__}()"
-
     @property
     def python_type(self) -> type[bool]:
         return bool
@@ -39,6 +36,9 @@ class Bool(TypeDecorator[bool]):
         if sv and isinstance(sv[0], int) and sv[0] >= _ORACLE_NATIVE_BOOLEAN_MIN_VERSION:
             return dialect.type_descriptor(ora_boolean())
         return dialect.type_descriptor(Boolean())
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}()"
 
 
 _OracleAwareBoolean = Bool

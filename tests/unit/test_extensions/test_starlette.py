@@ -607,10 +607,21 @@ def test_make_unique_state_key_increments_linearly(app: Starlette) -> None:
     assert _make_unique_state_key(app, "db") == "db_0_1_2"
 
 
-def test_multi_config_reserves_unique_keys_and_populates_app_state(app: Starlette) -> None:
+@pytest.mark.parametrize(
+    ("config_cls", "connection_string"),
+    [
+        (SQLAlchemySyncConfig, "sqlite:///:memory:"),
+        (SQLAlchemyAsyncConfig, "sqlite+aiosqlite:///:memory:"),
+    ],
+)
+def test_multi_config_reserves_unique_keys_and_populates_app_state(
+    app: Starlette,
+    config_cls: type[Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig]],
+    connection_string: str,
+) -> None:
     """Multiple Starlette configs with default keys do not collide and populate app.state."""
-    c1 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="primary")
-    c2 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="secondary")
+    c1 = config_cls(connection_string=connection_string, bind_key="primary")
+    c2 = config_cls(connection_string=connection_string, bind_key="secondary")
     _ = AdvancedAlchemy(config=[c1, c2], app=app)
 
     assert c1.session_key != c2.session_key

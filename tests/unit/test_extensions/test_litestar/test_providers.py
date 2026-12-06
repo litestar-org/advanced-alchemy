@@ -2150,9 +2150,9 @@ def test_prefixed_filterset_dependencies_do_not_collide() -> None:
         assert resp.json() == {"primary": 1, "secondary": 1}
 
 
-def test_signature_namespace_includes_new_filter_and_service_types() -> None:
-    """Litestar signature_namespace_values exposes FilterSet, ServiceGroup, and new filter classes."""
-    for name in (
+@pytest.mark.parametrize(
+    "name",
+    (
         "FilterSet",
         "ServiceGroup",
         "BooleanFilter",
@@ -2160,5 +2160,8 @@ def test_signature_namespace_includes_new_filter_and_service_types() -> None:
         "NullFilter",
         "NotNullFilter",
         "RelationshipFilter",
-    ):
-        assert name in signature_namespace_values
+    ),
+)
+def test_signature_namespace_includes_new_filter_and_service_types(name: str) -> None:
+    """Litestar signature_namespace_values exposes FilterSet, ServiceGroup, and new filter classes."""
+    assert name in signature_namespace_values

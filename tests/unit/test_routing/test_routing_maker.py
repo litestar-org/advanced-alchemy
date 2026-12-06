@@ -729,6 +729,30 @@ def test_routing_sync_session_maker_strips_class_kwarg(routing_config: RoutingCo
     maker.close_all()
 
 
+@pytest.mark.asyncio
+async def test_routing_async_session_maker_strips_class_kwarg() -> None:
+    """RoutingAsyncSessionMaker copies session_config and strips 'class_' in __init__, configure, and __call__."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from advanced_alchemy.routing import RoutingAsyncSession
+
+    config = RoutingConfig(
+        primary_connection_string="sqlite+aiosqlite:///:memory:",
+        read_replicas=["sqlite+aiosqlite:///:memory:"],
+    )
+    caller_session_config: dict[str, Any] = {"class_": AsyncSession, "expire_on_commit": False}
+    maker = RoutingAsyncSessionMaker(
+        routing_config=config,
+        session_config=caller_session_config,
+    )
+    maker.configure(class_=AsyncSession, autoflush=False)
+    assert "autoflush" not in caller_session_config
+    session = maker()
+    assert isinstance(session, RoutingAsyncSession)
+    await session.close()
+    await maker.close_all()
+
+
 def test_routing_sync_session_maker_sync_session_maker_deprecation_warning(routing_config: RoutingConfig) -> None:
     """sync_session_maker emits standardized warn_deprecation warning."""
     maker = RoutingSyncSessionMaker(routing_config=routing_config)

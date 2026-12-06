@@ -1139,3 +1139,52 @@ def get_tree() -> Node:
         response = client.get("/tree")
         assert response.status_code == 200
         assert response.json() == expected
+
+
+def test_generic_wrapped_return_type_applies_root_exclude(create_module: Callable[[str], ModuleType]) -> None:
+    """Verify generic-wrapped root annotations (e.g., list[Model]) unwrap when applying root exclude."""
+    module = create_module(
+        """
+from __future__ import annotations
+
+from typing import Optional
+from typing_extensions import Annotated
+import sqlalchemy
+from litestar import get
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
+
+
+class Base(DeclarativeBase):
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Node(Base):
+    __tablename__ = "generic_root_node"
+    name: Mapped[str] = mapped_column(sqlalchemy.String)
+    parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("generic_root_node.id"), default=None)
+    children: Mapped[list[Node]] = relationship("Node")
+
+
+dto_type = SQLAlchemyDTO[Annotated[Node, SQLAlchemyDTOConfig(exclude={"parent_id"})]]
+
+
+@get("/nodes", return_dto=dto_type, sync_to_thread=False)
+def list_nodes() -> list[Node]:
+    child = Node(id=2, name="child", parent_id=1, children=[])
+    return [Node(id=1, name="root", parent_id=None, children=[child])]
+""",
+    )
+
+    with create_test_client(route_handlers=[module.list_nodes]) as client:
+        response = client.get("/nodes")
+        assert response.status_code == 200
+        assert response.json() == [
+            {
+                "id": 1,
+                "name": "root",
+                "children": [{"id": 2, "name": "child", "parent_id": 1}],
+            }
+        ]

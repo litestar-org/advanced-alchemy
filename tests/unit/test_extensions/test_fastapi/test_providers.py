@@ -1895,3 +1895,36 @@ def test_provide_sync_service_closes_and_clears_state_when_commit_fails() -> Non
     assert not hasattr(request.state, session_key)
     assert not hasattr(request.state, f"{session_key}_response_status")
     assert not hasattr(request.state, f"{session_key}_generator_managed")
+
+
+def test_provide_service_forwards_config_to_service_group() -> None:
+    """provide_service forwards the FastAPI extension config into ServiceGroup.new."""
+    from contextlib import contextmanager
+
+    seen: dict[str, Any] = {}
+
+    class _ConfigCapturingGroup(ServiceGroup):
+        articles: _FastAPISyncReadService
+
+        @classmethod
+        @contextmanager
+        def new(cls, session: Any = None, **kwargs: Any) -> Generator[Any, None, None]:
+            seen["config"] = kwargs.get("config")
+            with super().new(session=session, **kwargs) as group:
+                yield group
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    alchemy = AdvancedAlchemy(config=config, app=FastAPI())
+    provider = cast("Callable[..., Generator[Any, None, None]]", alchemy.provide_service(_ConfigCapturingGroup))
+    request = Request({"type": "http", "headers": []})
+    db_session = config.create_session_maker()()
+
+    try:
+        gen = provider(request=request, db_session=db_session)
+        group = next(gen)
+        assert isinstance(group, _ConfigCapturingGroup)
+        assert seen["config"] is config
+        gen.close()
+    finally:
+        db_session.close()
+        config.get_engine().dispose()

@@ -225,3 +225,49 @@ def test_password_hash_no_double_hash_on_hashed_or_upgraded_value() -> None:
     assert bound == upgraded
     assert isinstance(bound, str)
     assert strong.verify("pw", bound) is True
+
+
+@pytest.mark.skipif(not ARGON2_INSTALLED, reason="argon2-cffi not installed")
+def test_password_hash_upgraded_writeback_sqlite_round_trip() -> None:
+    """Writing back verify_and_update() hash to a real SQLite table does not double-hash."""
+    from typing import Any
+
+    from sqlalchemy import Integer, create_engine, select
+    from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+    from advanced_alchemy.types.password_hash.base import HashedPassword, PasswordHash
+
+    weak = Argon2Hasher(time_cost=1)
+    strong = Argon2Hasher(time_cost=2)
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Account(_Base):
+        __tablename__ = "pw_upgrade_roundtrip"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        password: Mapped[Any] = mapped_column(PasswordHash(backend=strong))
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+
+    try:
+        with Session(engine) as session:
+            session.add(_Account(id=1, password=HashedPassword(weak.hash("pw"), strong)))
+            session.commit()
+
+        with Session(engine) as session:
+            account = session.execute(select(_Account).where(_Account.id == 1)).scalar_one()
+            ok, upgraded = account.password.verify_and_update("pw")
+            assert ok is True
+            assert upgraded is not None
+            account.password = upgraded
+            session.commit()
+
+        with Session(engine) as session:
+            reloaded = session.execute(select(_Account).where(_Account.id == 1)).scalar_one()
+            assert reloaded.password.verify("pw") is True
+            assert strong.needs_rehash(reloaded.password.hash_string) is False
+    finally:
+        engine.dispose()

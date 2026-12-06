@@ -89,7 +89,7 @@ def configure_service_subclass(cls: type[Any], service_base: type[Any], default_
     if (
         inherited_repo is not None
         and (repo_cls is None or repo_cls is inherited_repo)
-        and (model_cls is None or getattr(inherited_repo, "model_type", None) is model_cls)
+        and (model_cls is None or getattr(inherited_repo, "model_type", None) in {None, model_cls})
     ):
         return
     if repo_cls is not None:

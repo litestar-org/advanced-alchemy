@@ -343,5 +343,5 @@ def test_filterset_ordering_strips_whitespace_tokens() -> None:
         config = {"sort_fields": ("name", "id")}
 
     fs = _OrderedFS(orderBy=" name , -id ")
-    order_filters = [f for f in fs._filters if isinstance(f, OrderByFilter)]
+    order_filters = [f for f in fs.to_statement_filters() if isinstance(f, OrderByFilter)]
     assert [(f.field_name, f.sort_order) for f in order_filters] == [("name", "asc"), ("id", "desc")]

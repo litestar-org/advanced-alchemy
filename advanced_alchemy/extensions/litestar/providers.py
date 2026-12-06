@@ -704,9 +704,7 @@ def create_filter_dependencies(
         prefix = getattr(dep_defaults, "prefix", None)
         clean_prefix = prefix.strip() if prefix else ""
         if clean_prefix:
-            ident = re.sub(r"\W+", "_", clean_prefix).strip("_")
-            param_prefix = f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
-            provide = _scope_filter_provider(provide, param_prefix)
+            provide = _scope_filter_provider(provide, _normalize_param_prefix(clean_prefix))
         return {dep_defaults.FILTERS_DEPENDENCY_KEY: provide}
     prefix = getattr(dep_defaults, "prefix", None)
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
@@ -1211,8 +1209,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
             filters[f"{prefix_str}field_{group_slug}_filter"] = Provide(field_provider, sync_to_thread=False)
 
     if clean_prefix and filters:
-        ident = re.sub(r"\W+", "_", clean_prefix).strip("_")
-        param_prefix = f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
+        param_prefix = _normalize_param_prefix(clean_prefix)
         filters = {dep_key: _scope_filter_provider(provide, param_prefix) for dep_key, provide in filters.items()}
 
     if filters and include_aggregate:
@@ -1224,6 +1221,11 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         filters[dep_defaults.FILTERS_DEPENDENCY_KEY] = dependency
 
     return filters
+
+
+def _normalize_param_prefix(clean_prefix: str) -> str:
+    ident = re.sub(r"\W+", "_", clean_prefix).strip("_")
+    return f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
 
 
 def _scope_filter_provider(provide: Provide, param_prefix: str) -> Provide:

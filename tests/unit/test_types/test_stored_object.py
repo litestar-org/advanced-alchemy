@@ -92,3 +92,12 @@ def test_stored_object_subclass_repr_uses_subclass_name() -> None:
         pass
 
     assert repr(CustomStoredObject(backend=UNREGISTERED_KEY)) == f"CustomStoredObject(backend='{UNREGISTERED_KEY}')"
+
+
+def test_obstore_unsignable_store_includes_protocol_in_error(tmp_path: Any) -> None:
+    pytest.importorskip("obstore")
+    from advanced_alchemy.types.file_object.backends.obstore import ObstoreBackend
+
+    backend = ObstoreBackend(key="local_obstore", fs=f"file://{tmp_path}")
+    with pytest.raises(NotImplementedError, match=r"protocol='file'"):
+        backend.sign("sample.txt")

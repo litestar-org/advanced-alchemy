@@ -645,11 +645,8 @@ def test_multiple_instances(app: Sanic) -> None:
 """
 
 
-def test_sanic_multi_config_default_keys_do_not_collide() -> None:
+def test_sanic_multi_config_default_keys_do_not_collide(app: Sanic[Any, Any]) -> None:
     """Multiple Sanic configs with default keys reserve unique context keys on init_app."""
-    from sanic_ext import Extend
-
-    app = Sanic("test_multi_config_default_keys")
     c1 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="primary")
     c2 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="secondary")
     bootstrap = Extend(app)

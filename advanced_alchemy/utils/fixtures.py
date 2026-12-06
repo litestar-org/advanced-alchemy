@@ -291,10 +291,11 @@ async def write_fixture_async(
 
     Streams records from a synchronous or asynchronous iterable in batches of
     ``batch_size`` into temporary ``.tmp`` files, offloads writer construction,
-    batch writes, commit, and abort to worker threads via
-    :func:`~advanced_alchemy.utils.sync_tools.async_`, atomically renames
-    temporary files into place on completion, and removes stale fixture files
-    matching ``fixture_name``.
+    batch writes, commit, and error abort to worker threads via
+    :func:`~advanced_alchemy.utils.sync_tools.async_` (falling back to
+    synchronous cleanup on cancellation), atomically renames temporary files
+    into place on completion, and removes stale fixture files matching
+    ``fixture_name``.
 
     Args:
         fixtures_path: Target directory path for fixture files. Created if it
@@ -358,6 +359,9 @@ async def write_fixture_async(
         if batch:
             await async_(writer.write_many)(batch)
         return await async_(writer.commit)()
+    except Exception:
+        await async_(writer.abort)()
+        raise
     except BaseException:
         writer.abort()
         raise

@@ -901,3 +901,59 @@ async def test_service_new_explicit_overrides() -> None:
     ) as svc_sync:
         assert isinstance(svc_sync.repository, SQLAlchemySyncMockRepository)
         assert svc_sync.repository.model_type is MockModel
+
+
+@pytest.mark.parametrize(
+    ("service_base", "repo_base"),
+    [
+        (SQLAlchemyAsyncRepositoryService, SQLAlchemyAsyncRepository),
+        (SQLAlchemySyncRepositoryService, SQLAlchemySyncRepository),
+    ],
+)
+def test_service_model_type_binding_explicit_subclass_and_unbound_repo(
+    service_base: type[Any],
+    repo_base: type[Any],
+) -> None:
+    """Explicit model_type=, subclass re-binding, and inherited unbound repository_type work for async and sync."""
+    from sqlalchemy import Integer, String
+    from sqlalchemy.orm import DeclarativeBase, mapped_column
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _ModelA(_Base):
+        __tablename__ = "svc_model_a"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _ModelB(_Base):
+        __tablename__ = "svc_model_b"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _BaseService(service_base[_ModelA]):  # type: ignore[misc,valid-type]
+        pass
+
+    class _SubService(_BaseService, service_base[_ModelB]):  # type: ignore[misc,valid-type]
+        pass
+
+    assert cast("Any", _SubService).repository_type.model_type is _ModelB
+
+    session: Any = (
+        AsyncMock(spec=AsyncSession, bind=MagicMock(), info={})
+        if service_base is SQLAlchemyAsyncRepositoryService
+        else MagicMock(spec=Session, bind=MagicMock(), info={})
+    )
+    svc_override = cast("Any", _BaseService)(session=session, model_type=_ModelB)
+    assert svc_override.repository.model_type is _ModelB
+
+    class _CustomGenericRepo(repo_base):  # type: ignore[misc,valid-type]
+        custom_flag = True
+
+    class _ParentWithUnboundRepo(service_base[_ModelA]):  # type: ignore[misc,valid-type]
+        repository_type = _CustomGenericRepo
+
+    class _ChildWithInheritedRepo(_ParentWithUnboundRepo):
+        pass
+
+    assert _ChildWithInheritedRepo.repository_type is _CustomGenericRepo

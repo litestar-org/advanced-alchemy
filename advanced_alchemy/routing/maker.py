@@ -182,7 +182,9 @@ class RoutingSyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        self._session_config.update(kwargs)
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
         maker_kwargs = kwargs.copy()
         maker_kwargs.pop("bind", None)
         maker_kwargs.pop("binds", None)
@@ -301,7 +303,8 @@ class RoutingAsyncSessionMaker:
         """
         self._routing_config = routing_config
         self._engine_config = engine_config or {}
-        self._session_config = session_config or {}
+        self._session_config = (session_config or {}).copy()
+        self._session_config.pop("class_", None)
 
         self._engines: dict[str, list[AsyncEngine]] = {}
         self._selectors: dict[str, EngineSelector[AsyncEngine]] = {}
@@ -383,6 +386,7 @@ class RoutingAsyncSessionMaker:
         """
         session_config = self._session_config.copy()
         session_config.pop("bind", None)
+        session_config.pop("class_", None)
         return RoutingAsyncSession(
             routing_config=self._routing_config,
             selectors=self._selectors,
@@ -396,7 +400,9 @@ class RoutingAsyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        self._session_config.update(kwargs)
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
 
     @property
     def primary_engine(self) -> AsyncEngine:

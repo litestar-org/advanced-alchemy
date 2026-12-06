@@ -887,7 +887,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 bind_group=bind_group,
             )
             self.session.delete(instance)
-            self._queue_cache_invalidation(item_id, self._resolve_bind_group(bind_group))
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
