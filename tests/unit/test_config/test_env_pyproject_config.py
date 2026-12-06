@@ -1,0 +1,208 @@
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+
+from advanced_alchemy.config import (
+    AlembicAsyncConfig,
+    EngineConfig,
+    RoutingConfig,
+    SQLAlchemyAsyncConfig,
+    SQLAlchemySyncConfig,
+)
+from advanced_alchemy.exceptions import ImproperConfigurationError
+
+
+def test_defaults_without_env_or_pyproject(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify default values are preserved when no env vars or pyproject.toml exist."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+
+    config = SQLAlchemyAsyncConfig()
+    assert config.connection_string is None
+    assert config.bind_key is None
+    assert config.create_all is False
+    assert config.enable_touch_updated_timestamp_listener is True
+    assert config.enable_file_object_listener is True
+    assert config.file_object_raise_on_error is True
+    assert config.alembic_config.script_location == "migrations"
+    assert config.alembic_config.version_table_name == "alembic_versions"
+
+
+def test_pyproject_config_resolution_and_parent_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify [tool.advanced-alchemy] resolution including parent directory traversal."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        """
+[tool.advanced-alchemy]
+config = "myapp.config:alchemy_config"
+connection_string = "sqlite+aiosqlite:///pyproject.db"
+bind_key = "primary"
+create_all = true
+enable_touch_updated_timestamp_listener = false
+enable_file_object_listener = false
+file_object_raise_on_error = false
+pagination_cursor_secret = "toml-secret"
+pagination_cursor_ttl = 120.5
+pagination_cursor_encrypted = true
+
+[tool.advanced-alchemy.engine_config]
+echo = "debug"
+pool_size = 15
+max_overflow = 5
+pool_pre_ping = true
+
+[tool.advanced-alchemy.alembic_config]
+script_location = "db/migrations"
+version_table_name = "custom_alembic_versions"
+compare_type = true
+""".strip(),
+        encoding="utf-8",
+    )
+    nested = tmp_path / "src" / "app"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    config = SQLAlchemyAsyncConfig()
+    assert config.connection_string == "sqlite+aiosqlite:///pyproject.db"
+    assert config.bind_key == "primary"
+    assert config.create_all is True
+    assert config.enable_touch_updated_timestamp_listener is False
+    assert config.enable_file_object_listener is False
+    assert config.file_object_raise_on_error is False
+    assert config.pagination_cursor_secret == "toml-secret"
+    assert config.pagination_cursor_ttl == 120.5
+    assert config.pagination_cursor_encrypted is True
+    assert config.engine_config.echo == "debug"
+    assert config.engine_config.pool_size == 15
+    assert config.engine_config.max_overflow == 5
+    assert config.engine_config.pool_pre_ping is True
+    assert config.alembic_config.script_location == "db/migrations"
+    assert config.alembic_config.version_table_name == "custom_alembic_versions"
+    assert config.alembic_config.compare_type is True
+
+
+def test_priority_constructor_over_env_over_pyproject(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify priority chain: constructor args > env vars > pyproject.toml > defaults."""
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.advanced-alchemy]
+connection_string = "sqlite:///toml.db"
+bind_key = "toml_bind"
+create_all = true
+
+[tool.advanced-alchemy.engine]
+echo = false
+pool_size = 5
+pool_recycle = 300
+
+[tool.advanced-alchemy.alembic]
+script_location = "toml_migrations"
+version_table_name = "toml_versions"
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ADVANCED_ALCHEMY_CONNECTION_STRING", "sqlite:///env.db")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_BIND_KEY", "env_bind")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_CREATE_ALL", "true")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ECHO", "true")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_POOL_SIZE", "20")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", "env_migrations")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", "env_versions")
+
+    from_env = SQLAlchemySyncConfig()
+    assert from_env.connection_string == "sqlite:///env.db"
+    assert from_env.bind_key == "env_bind"
+    assert from_env.create_all is True
+    assert from_env.engine_config.echo is True
+    assert from_env.engine_config.pool_size == 20
+    assert from_env.engine_config.pool_recycle == 300
+    assert from_env.alembic_config.script_location == "env_migrations"
+    assert from_env.alembic_config.version_table_name == "env_versions"
+
+    explicit = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///explicit.db",
+        create_all=False,
+        engine_config=EngineConfig(echo=False),
+        alembic_config=AlembicAsyncConfig(script_location="explicit_migrations"),
+    )
+    assert explicit.connection_string == "sqlite+aiosqlite:///explicit.db"
+    assert explicit.bind_key == "env_bind"
+    assert explicit.create_all is False
+    assert explicit.engine_config.echo is False
+    assert explicit.engine_config.pool_size == 20
+    assert explicit.engine_config.pool_recycle == 300
+    assert explicit.alembic_config.script_location == "explicit_migrations"
+    assert explicit.alembic_config.version_table_name == "env_versions"
+
+
+def test_engine_instance_and_routing_config_do_not_conflict_with_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify env connection_string is skipped when engine_instance or routing_config is provided."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("ADVANCED_ALCHEMY_CONNECTION_STRING", "sqlite:///env.db")
+
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        config_with_engine = SQLAlchemySyncConfig(engine_instance=engine)
+        assert config_with_engine.engine_instance is engine
+        assert config_with_engine.connection_string is None
+    finally:
+        engine.dispose()
+
+    routing = RoutingConfig(primary_connection_string="sqlite+aiosqlite:///primary.db")
+    config_with_routing = SQLAlchemyAsyncConfig(routing_config=routing)
+    assert config_with_routing.connection_string == "sqlite+aiosqlite:///primary.db"
+
+
+def test_invalid_toml_raises_improper_configuration_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify malformed pyproject.toml raises ImproperConfigurationError."""
+    (tmp_path / "pyproject.toml").write_text("[tool.advanced-alchemy\nbroken = true", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ImproperConfigurationError, match="Failed to parse"):
+        SQLAlchemyAsyncConfig()
+
+
+@pytest.mark.parametrize(
+    ("env_var", "value"),
+    [
+        ("ADVANCED_ALCHEMY_CREATE_ALL", "maybe"),
+        ("ADVANCED_ALCHEMY_POOL_SIZE", "not-an-int"),
+        ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "not-a-float"),
+        ("ADVANCED_ALCHEMY_ECHO", "verbose"),
+    ],
+)
+def test_invalid_env_values_raise_improper_configuration_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_var: str,
+    value: str,
+) -> None:
+    """Verify invalid environment variable values raise ImproperConfigurationError."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv(env_var, value)
+
+    with pytest.raises(ImproperConfigurationError):
+        SQLAlchemyAsyncConfig()
+
+
+def test_invalid_pyproject_value_types_raise_improper_configuration_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify invalid value types in pyproject.toml raise ImproperConfigurationError."""
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.advanced-alchemy.engine_config]
+pool_size = true
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ImproperConfigurationError, match="Invalid integer value"):
+        SQLAlchemyAsyncConfig()
