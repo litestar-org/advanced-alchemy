@@ -27,3 +27,23 @@ class AuditColumns:
         if value.tzinfo is None:
             value = value.replace(tzinfo=dt.timezone.utc)
         return value
+
+
+class AuditColumnsIndexed(AuditColumns):
+    """Created/Updated At Fields Mixin with database indexes on both columns."""
+
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTimeUTC(timezone=True),
+        default=lambda: dt.datetime.now(dt.timezone.utc),
+        index=True,
+        sort_order=3002,
+    )
+    """Date/time of instance creation (indexed)."""
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTimeUTC(timezone=True),
+        default=lambda: dt.datetime.now(dt.timezone.utc),
+        onupdate=lambda: dt.datetime.now(dt.timezone.utc),
+        index=True,
+        sort_order=3003,
+    )
+    """Date/time of instance last update (indexed)."""
