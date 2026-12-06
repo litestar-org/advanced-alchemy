@@ -26,6 +26,8 @@ from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import JSON, TypeDecorator, TypeEngine, UserDefinedType
 
+from advanced_alchemy.utils.serialization import decode_json
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -92,6 +94,9 @@ class Vector(TypeDecorator[list[float]]):
     def process_result_value(self, value: Any, dialect: Dialect) -> Optional[list[float]]:
         if value is None:
             return None
+        if isinstance(value, (str, bytes)):
+            decoded = decode_json(value)
+            return [float(item) for item in decoded]
         if hasattr(value, "tolist"):
             return list(value.tolist())
         return list(value)

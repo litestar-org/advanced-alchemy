@@ -467,3 +467,38 @@ def test_vector_duckdb_round_trip_and_distance_ordering() -> None:
             assert unbounded_inner_ids == [2, 3, 1]
     finally:
         engine.dispose()
+
+
+def test_vector_duckdb_reads_existing_json_column_as_floats() -> None:
+    """Verify legacy DuckDB JSON vector columns decode back to ``list[float]``, not characters."""
+    pytest.importorskip("duckdb")
+    pytest.importorskip("duckdb_engine")
+
+    from sqlalchemy import JSON, MetaData
+
+    engine = create_engine("duckdb:///:memory:")
+    legacy_meta = MetaData()
+    legacy_table = Table(
+        "legacy_duckdb_vectors",
+        legacy_meta,
+        Column("id", Integer, primary_key=True, autoincrement=False),
+        Column("embedding", JSON),
+    )
+    legacy_meta.create_all(engine)
+
+    new_meta = MetaData()
+    new_table = Table(
+        "legacy_duckdb_vectors",
+        new_meta,
+        Column("id", Integer, primary_key=True, autoincrement=False),
+        Column("embedding", Vector(3)),
+    )
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(legacy_table).values(id=1, embedding=[1.0, 2.0, 3.0]))
+            row = conn.execute(select(new_table.c.embedding).where(new_table.c.id == 1)).one()
+            assert row[0] == [1.0, 2.0, 3.0]
+            assert all(isinstance(v, float) for v in row[0])
+    finally:
+        engine.dispose()
