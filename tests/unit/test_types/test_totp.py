@@ -1,8 +1,20 @@
 """Unit tests for the TOTPSecret column type and TOTPProvider wrapper."""
 
-import pytest
+from collections.abc import Iterator
 
+import pytest
+from sqlalchemy.dialects import sqlite
+
+from advanced_alchemy.types import DEFAULT_ENCRYPTION_KEY_ENV, set_default_encryption_key
 from advanced_alchemy.typing import PYOTP_INSTALLED
+
+
+@pytest.fixture(autouse=True)
+def _reset_encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    set_default_encryption_key(None)
+    yield
+    set_default_encryption_key(None)
 
 
 def test_pyotp_installed_flag_is_bool() -> None:
@@ -54,22 +66,45 @@ def test_totp_provider_requires_pyotp(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
-def test_totp_secret_requires_explicit_key() -> None:
-    """The new type has no deprecated random default; key is required."""
-    from advanced_alchemy.types import TOTPSecret
+def test_totp_secret_lazy_key_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TOTPSecret supports lazy key resolution via default key or key_env."""
+    from advanced_alchemy.types import TOTPSecret, generate_totp_secret, set_default_encryption_key
 
-    with pytest.raises(TypeError):
-        TOTPSecret()  # type: ignore[call-arg]
+    dialect = sqlite.dialect()
+    secret = generate_totp_secret()
+
+    set_default_encryption_key("totp-default-key")
+    col = TOTPSecret(issuer="ACME")
+    encrypted = col.process_bind_param(secret, dialect)
+    assert encrypted is not None
+    provider = col.process_result_value(encrypted, dialect)
+    assert provider is not None
+    assert provider.secret == secret
+
+    set_default_encryption_key(None)
+    monkeypatch.setenv("CUSTOM_TOTP_KEY", "totp-env-key")
+    col_env = TOTPSecret(key_env="CUSTOM_TOTP_KEY")
+    encrypted_env = col_env.process_bind_param(secret, dialect)
+    assert encrypted_env is not None
+    provider_env = col_env.process_result_value(encrypted_env, dialect)
+    assert provider_env is not None
+    assert provider_env.secret == secret
 
 
 @pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
-def test_totp_secret_repr_includes_params() -> None:
-    """The repr must name TOTPSecret and carry its TOTP params so Alembic reconstructs faithfully."""
+def test_totp_secret_repr_includes_params_without_leaking_key() -> None:
+    """The repr must name TOTPSecret and carry its TOTP params without exposing key."""
     from advanced_alchemy.types import TOTPSecret
 
-    rendered = repr(TOTPSecret(key="k", issuer="ACME", digits=8, interval=60))
+    rendered = repr(TOTPSecret(key="super-secret", issuer="ACME", digits=8, interval=60))
     assert rendered == (
-        "TOTPSecret(key='k', backend=FernetBackend, digits=8, interval=60, digest=None, issuer='ACME', length=None)"
+        "TOTPSecret(backend=FernetBackend, digits=8, interval=60, digest=None, issuer='ACME', length=None)"
+    )
+    assert "super-secret" not in rendered
+
+    rendered_custom_env = repr(TOTPSecret(key="super-secret", key_env="MY_TOTP_KEY"))
+    assert rendered_custom_env == (
+        "TOTPSecret(backend=FernetBackend, digits=6, interval=30, digest=None, issuer=None, length=None, key_env='MY_TOTP_KEY')"
     )
 
 

@@ -224,6 +224,17 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     """Lifetime of cursor pagination tokens in seconds or as a ``timedelta``. ``None`` issues tokens that do not expire."""
     pagination_cursor_encrypted: "Optional[bool]" = None
     """Encrypt cursor pagination tokens so clients cannot read the key values."""
+    encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(default=None, repr=False)
+    """Optional process-wide encryption key for :class:`EncryptedString <advanced_alchemy.types.EncryptedString>`,
+    :class:`EncryptedText <advanced_alchemy.types.EncryptedText>`, and
+    :class:`TOTPSecret <advanced_alchemy.types.TOTPSecret>` columns.
+
+    When provided, ``__post_init__`` registers the key via
+    :func:`set_default_encryption_key <advanced_alchemy.types.set_default_encryption_key>`.
+    This setting is process-global: the most recently initialized configuration with an
+    ``encryption_key`` sets the process-wide default for columns that omit an explicit ``key``.
+    Excluded from ``repr(config)`` so secrets are never written to logs.
+    """
     _SESSION_SCOPE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
     """Internal counter for ensuring unique identification of session scope keys in the class."""
     _ENGINE_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
@@ -254,6 +265,11 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             self.cache_manager = CacheManager(self.cache_config)
         if self.cache_manager is not None:
             session_info["cache_manager"] = self.cache_manager
+
+        if self.encryption_key is not None:
+            from advanced_alchemy.types.encrypted_string import set_default_encryption_key
+
+            set_default_encryption_key(self.encryption_key)
 
     def __hash__(self) -> int:  # pragma: no cover
         return hash(
