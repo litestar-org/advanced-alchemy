@@ -2019,6 +2019,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                         setattr(existing, field_name, new_field_value)
                 existing = self._attach_to_session(existing, strategy="merge")
+                self._queue_cache_invalidation(
+                    self.get_primary_key_value(existing), self._resolve_bind_group(bind_group)
+                )
                 self._flush_or_commit(auto_commit=auto_commit)
                 self._refresh(
                     existing,
@@ -2096,6 +2099,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     updated = True
                     setattr(existing, field_name, new_field_value)
             existing = self._attach_to_session(existing, strategy="merge")
+            self._queue_cache_invalidation(self.get_primary_key_value(existing), self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 existing,

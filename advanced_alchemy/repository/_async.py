@@ -2022,6 +2022,9 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                         setattr(existing, field_name, new_field_value)
                 existing = await self._attach_to_session(existing, strategy="merge")
+                self._queue_cache_invalidation(
+                    self.get_primary_key_value(existing), self._resolve_bind_group(bind_group)
+                )
                 await self._flush_or_commit(auto_commit=auto_commit)
                 await self._refresh(
                     existing,
@@ -2099,6 +2102,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     updated = True
                     setattr(existing, field_name, new_field_value)
             existing = await self._attach_to_session(existing, strategy="merge")
+            self._queue_cache_invalidation(self.get_primary_key_value(existing), self._resolve_bind_group(bind_group))
             await self._flush_or_commit(auto_commit=auto_commit)
             await self._refresh(
                 existing,

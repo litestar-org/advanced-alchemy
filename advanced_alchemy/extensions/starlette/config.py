@@ -20,6 +20,7 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
+from advanced_alchemy.utils.dependencies import claim_unique_attr_key
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 if TYPE_CHECKING:
@@ -62,16 +63,7 @@ def _make_unique_state_key(app: "Starlette", key: str) -> str:  # pragma: no cov
     Returns:
         A unique key name.
     """
-    claimed: set[str] = getattr(app.state, "_advanced_alchemy_claimed_keys", None) or set()
-    if not hasattr(app.state, "_advanced_alchemy_claimed_keys"):
-        setattr(app.state, "_advanced_alchemy_claimed_keys", claimed)
-    i = 0
-    while True:
-        if key not in claimed and not hasattr(app.state, key):
-            claimed.add(key)
-            return key
-        key = f"{key}_{i}"
-        i += 1
+    return claim_unique_attr_key(app.state, key)
 
 
 class SessionMiddleware:

@@ -216,7 +216,7 @@ class RoutingSyncSessionMaker:
             kind="property",
             removal_in="2.0.0",
             alternative="session_maker",
-            stacklevel=2,
+            stacklevel=3,
         )
         return self._session_maker
 

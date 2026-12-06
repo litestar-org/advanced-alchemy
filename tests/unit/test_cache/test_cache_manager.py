@@ -497,13 +497,21 @@ def test_repository_cache_invalidation_before_auto_commit() -> None:
             assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
             assert repo.get(1).name == "one-upserted"
 
+            repo.get_and_update(match_fields="id", id=1, name="one-get-and-updated", auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-get-and-updated"
+
+            repo.get_or_upsert(match_fields="id", upsert=True, id=1, name="one-get-or-upserted", auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-get-or-upserted"
+
             assert repo.get(2).name == "two"
             assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is not None
             repo.update_many([_CachedItem(id=2, name="two-updated")], auto_commit=True)
             assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is None
             assert repo.get(2).name == "two-updated"
 
-            repo.delete("one-upserted", id_attribute="name", auto_commit=True)
+            repo.delete("one-get-or-upserted", id_attribute="name", auto_commit=True)
             assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
 
             assert repo.get(2).name == "two-updated"
@@ -568,11 +576,19 @@ async def test_async_repository_cache_invalidation_before_auto_commit() -> None:
             assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
             assert (await repo.get(1)).name == "one-upserted"
 
+            await repo.get_and_update(match_fields="id", id=1, name="one-get-and-updated", auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-get-and-updated"
+
+            await repo.get_or_upsert(match_fields="id", upsert=True, id=1, name="one-get-or-upserted", auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-get-or-upserted"
+
             assert (await repo.get(2)).name == "two"
             await repo.update_many([_AsyncCachedItem(id=2, name="two-updated")], auto_commit=True)
             assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 2, _AsyncCachedItem) is None
 
-            await repo.delete("one-upserted", id_attribute="name", auto_commit=True)
+            await repo.delete("one-get-or-upserted", id_attribute="name", auto_commit=True)
             assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
 
             assert (await repo.get(2)).name == "two-updated"

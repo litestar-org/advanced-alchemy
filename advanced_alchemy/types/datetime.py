@@ -81,7 +81,7 @@ class DateTimeUTC(TypeDecorator[dt.datetime]):
                         "microsecond precision, or 'fsp=0' to explicitly keep whole-second precision and "
                         "silence this warning. In v2.0, 'fsp=6' will become the default."
                     ),
-                    stacklevel=2,
+                    stacklevel=3,
                 )
             elif self.fsp > 0:
                 if dialect.name in {"mysql", "mariadb"}:
