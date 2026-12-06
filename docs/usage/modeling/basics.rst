@@ -48,7 +48,7 @@ Define a model with a 64-bit integer primary key and automatic ``created_at`` an
 
 .. tip::
 
-    Base classes and mixins assign column sort orders so ``id`` precedes model-specific columns and audit timestamps appear last in generated DDL.
+    Base classes and mixins assign column sort orders so ``id`` precedes model-specific columns and audit timestamps appear last in generated DDL. Mix in :class:`~advanced_alchemy.mixins.AuditColumnsIndexed` instead of ``AuditColumns`` when you filter or sort frequently by ``created_at`` or ``updated_at`` and want indexes on both columns.
 
 .. _many_to_many_relationships:
 

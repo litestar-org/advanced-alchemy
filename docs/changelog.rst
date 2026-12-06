@@ -5,6 +5,16 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: add AuditColumnsIndexed mixin with indexed audit timestamps
+        :type: feature
+        :pr: 906
+        :issue: 382
+
+        Adds the opt-in :class:`~advanced_alchemy.mixins.AuditColumnsIndexed`
+        mixin subclassing ``AuditColumns`` with ``index=True`` on both
+        ``created_at`` and ``updated_at``, exported from
+        ``advanced_alchemy.mixins`` and ``advanced_alchemy.extensions.litestar.mixins``.
+
     .. change:: add DuckDB native Vector type and distance comparators
         :type: feature
         :pr: 904
