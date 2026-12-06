@@ -662,8 +662,8 @@ def test_litestar_async_service_group_with_scoped_filters() -> None:
         users_filters: Annotated[list[FilterTypes], Dependency(skip_validation=True)],
     ) -> dict[str, Any]:
         assert auth.roles.repository.session is auth.users.repository.session
-        roles = await auth.roles.list(*roles_filters)
-        users = await auth.users.list(*users_filters)
+        roles = await auth.roles.get_many(*roles_filters)
+        users = await auth.users.get_many(*users_filters)
         return {
             "roles": [r.name for r in roles],
             "users": [u.name for u in users],

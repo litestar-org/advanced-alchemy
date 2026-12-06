@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import inspect
-import sys
 import unittest.mock
 import uuid
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
-from enum import Enum, IntEnum
-from typing import TYPE_CHECKING, Any, cast
+from enum import IntEnum, StrEnum
+from typing import TYPE_CHECKING, Any, assert_type, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,7 +21,6 @@ from litestar.testing import TestClient
 from sqlalchemy import ForeignKey, FromClause, Integer, String, create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Mapper, Session, mapped_column, relationship
-from typing_extensions import assert_type
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin, SQLAlchemySyncConfig
@@ -72,13 +70,6 @@ from advanced_alchemy.service import (
 from advanced_alchemy.types.identity import BigIntIdentity
 from advanced_alchemy.utils.dependencies import resolve_filter_aliases
 from tests.helpers import anext_
-
-if sys.version_info >= (3, 11):
-    from enum import StrEnum
-else:
-
-    class StrEnum(str, Enum):  # type: ignore[no-redef]
-        """Compatibility shim for testing string enum behavior on Python < 3.11."""
 
 
 class StatusChoice(StrEnum):

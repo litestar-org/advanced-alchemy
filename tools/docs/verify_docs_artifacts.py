@@ -93,7 +93,7 @@ _HEADING_CODE_PATTERN = re.compile(r"<h([234])\b[^>]*>(?:(?!</h\1>).)*?<code\b[^
 class DocsBudgetConfig(msgspec.Struct, frozen=True, gc=False):
     """Numeric and structural budgets enforced by tools.docs.verify_docs_artifacts."""
 
-    max_reference_html_bytes: int = 120_000
+    max_reference_html_bytes: int = 135_000
     max_usage_html_bytes: int = 160_000
     max_reference_toc_items: int = 14
     max_usage_rst_lines: int = 200

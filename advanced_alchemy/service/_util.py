@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import lru_cache, partial
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast, get_args, get_origin, overload
+from typing import TYPE_CHECKING, Any, Callable, Literal, cast, get_args, get_origin, overload
 from uuid import UUID
 
 from advanced_alchemy.exceptions import AdvancedAlchemyError, ImproperConfigurationError
@@ -65,7 +65,7 @@ DEFAULT_TYPE_DECODERS = [  # pyright: ignore[reportUnknownVariableType]
 def configure_service_subclass(cls: type[Any], service_base: type[Any], default_repo_base: type[Any]) -> None:
     """Resolve and attach generic model and repository types on a service subclass."""
     args = resolve_generic_type_args(cls, service_base)
-    model_cls: Optional[type[Any]] = (
+    model_cls: type[Any] | None = (
         args[0] if len(args) >= 1 and is_mapped_model_class(args[0]) else getattr(cls, "_model_type", None)
     )
     raw_repo = args[1] if len(args) > 1 else None
@@ -112,8 +112,8 @@ def configure_service_subclass(cls: type[Any], service_base: type[Any], default_
 
 def find_filter(
     filter_type: type[FilterTypeT],
-    filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter]]",
-) -> "Union[FilterTypeT, None]":
+    filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter]",
+) -> "FilterTypeT | None":
     """Get the filter specified by filter type from the filters.
 
     Args:
@@ -143,7 +143,7 @@ def resolve_item_ids(
     id_attribute: Any = None,
 ) -> list[PrimaryKeyType]:
     """Resolve model instances in ``item_ids`` without copying id-only input."""
-    resolved_item_ids: Optional[list[PrimaryKeyType]] = None
+    resolved_item_ids: list[PrimaryKeyType] | None = None
     for index, item in enumerate(item_ids):
         if isinstance(item, model_type):
             if resolved_item_ids is None:
@@ -181,7 +181,7 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]",
+        data: "ModelProtocol | RowMapping | Row[Any] | dict[str, Any]",
         *,
         schema_type: "type[ModelDTOT]",
     ) -> "ModelDTOT": ...
@@ -190,7 +190,7 @@ class ResultConverter:
     def to_schema(
         self,
         data: "ModelOrRowMappingT",
-        total: "Optional[int]" = None,
+        total: "int | None" = None,
         *,
         schema_type: None = None,
     ) -> "ModelOrRowMappingT": ...
@@ -198,8 +198,8 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]",
-        total: "Optional[int]" = None,
+        data: "ModelProtocol | RowMapping | Row[Any] | dict[str, Any]",
+        total: "int | None" = None,
         *,
         schema_type: "type[ModelDTOT]",
     ) -> "ModelDTOT": ...
@@ -208,8 +208,8 @@ class ResultConverter:
     def to_schema(
         self,
         data: "ModelOrRowMappingT",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: None = None,
     ) -> "ModelOrRowMappingT": ...
@@ -217,9 +217,9 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        data: "ModelProtocol | RowMapping | Row[Any] | dict[str, Any]",
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: "type[ModelDTOT]",
     ) -> "ModelDTOT": ...
@@ -242,7 +242,7 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[Sequence[ModelProtocol], Sequence[RowMapping], Sequence[Row[Any]], Sequence[dict[str, Any]]]",
+        data: "Sequence[ModelProtocol] | Sequence[RowMapping] | Sequence[Row[Any]] | Sequence[dict[str, Any]]",
         *,
         schema_type: "type[ModelDTOT]",
     ) -> "OffsetPagination[ModelDTOT]": ...
@@ -251,8 +251,8 @@ class ResultConverter:
     def to_schema(
         self,
         data: "Sequence[ModelOrRowMappingT]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: None = None,
     ) -> "OffsetPagination[ModelOrRowMappingT]": ...
@@ -260,9 +260,9 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[Sequence[ModelProtocol], Sequence[RowMapping], Sequence[Row[Any]], Sequence[dict[str, Any]]]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        data: "Sequence[ModelProtocol] | Sequence[RowMapping] | Sequence[Row[Any]] | Sequence[dict[str, Any]]",
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: "type[ModelDTOT]",
     ) -> "OffsetPagination[ModelDTOT]": ...
@@ -271,8 +271,8 @@ class ResultConverter:
     def to_schema(
         self,
         data: "Sequence[ModelOrRowMappingT]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: None = None,
         pagination_type: 'Literal["cursor"]',
@@ -281,9 +281,9 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[Sequence[ModelProtocol], Sequence[RowMapping], Sequence[Row[Any]], Sequence[dict[str, Any]]]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        data: "Sequence[ModelProtocol] | Sequence[RowMapping] | Sequence[Row[Any]] | Sequence[dict[str, Any]]",
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: "type[ModelDTOT]",
         pagination_type: 'Literal["cursor"]',
@@ -293,8 +293,8 @@ class ResultConverter:
     def to_schema(
         self,
         data: "Sequence[ModelOrRowMappingT]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: None = None,
         pagination_type: 'Literal["limit_offset"]',
@@ -303,9 +303,9 @@ class ResultConverter:
     @overload
     def to_schema(
         self,
-        data: "Union[Sequence[ModelProtocol], Sequence[RowMapping], Sequence[Row[Any]], Sequence[dict[str, Any]]]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        data: "Sequence[ModelProtocol] | Sequence[RowMapping] | Sequence[Row[Any]] | Sequence[dict[str, Any]]",
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
         schema_type: "type[ModelDTOT]",
         pagination_type: 'Literal["limit_offset"]',
@@ -313,13 +313,13 @@ class ResultConverter:
 
     def to_schema(
         self,
-        data: "Union[ModelOrRowMappingT, Sequence[ModelOrRowMappingT], ModelProtocol, Sequence[ModelProtocol], RowMapping, Sequence[RowMapping], Row[Any], Sequence[Row[Any]], dict[str, Any], Sequence[dict[str, Any]]]",
-        total: "Optional[int]" = None,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        data: "ModelOrRowMappingT | Sequence[ModelOrRowMappingT] | ModelProtocol | Sequence[ModelProtocol] | RowMapping | Sequence[RowMapping] | Row[Any] | Sequence[Row[Any]] | dict[str, Any] | Sequence[dict[str, Any]]",
+        total: "int | None" = None,
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter] | None" = None,
         *,
-        schema_type: "Optional[type[ModelDTOT]]" = None,
-        pagination_type: 'Optional[Literal["limit_offset", "cursor"]]' = None,
-    ) -> "Union[ModelOrRowMappingT, OffsetPagination[ModelOrRowMappingT], ModelDTOT, OffsetPagination[ModelDTOT], CursorPagination[ModelOrRowMappingT], CursorPagination[ModelDTOT], OffsetPagination[Row[Any]]]":
+        schema_type: "type[ModelDTOT] | None" = None,
+        pagination_type: 'Literal["limit_offset", "cursor"] | None' = None,
+    ) -> "ModelOrRowMappingT | OffsetPagination[ModelOrRowMappingT] | ModelDTOT | OffsetPagination[ModelDTOT] | CursorPagination[ModelOrRowMappingT] | CursorPagination[ModelDTOT] | OffsetPagination[Row[Any]]":
         """Convert the object to a response schema.
 
         When `schema_type` is None, the model is returned with no conversion.
@@ -390,7 +390,7 @@ class ResultConverter:
             return cast("OffsetPagination[ModelDTOT]", _create_pagination(validated_items, filters, total))
         if is_dataclass(schema_type):
             return cast(
-                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
+                "ModelDTOT | OffsetPagination[ModelDTOT]",
                 _convert_to_dataclass(data, schema_type, filters, total),
             )
         if CATTRS_INSTALLED and is_attrs_schema(schema_type):
@@ -416,10 +416,10 @@ class ResultConverter:
     def _to_cursor_page(
         self,
         data: Any,
-        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter]]",
-        schema_type: "Optional[type[ModelDTOT]]",
-        pagination_type: 'Optional[Literal["limit_offset", "cursor"]]',
-    ) -> "Optional[CursorPagination[Any]]":
+        filters: "Sequence[StatementFilter | ColumnElement[bool]] | Sequence[StatementFilter]",
+        schema_type: "type[ModelDTOT] | None",
+        pagination_type: 'Literal["limit_offset", "cursor"] | None',
+    ) -> "CursorPagination[Any] | None":
         """Build a cursor page when ``filters`` hold a :class:`CursorFilter`; reject mismatched pagination."""
         cursor_filter = find_filter(CursorFilter, filters)
         if pagination_type == "cursor":
@@ -452,7 +452,7 @@ class ResultConverter:
 def _default_msgspec_deserializer(
     target_type: Any,
     value: Any,
-    type_decoders: "Union[Sequence[tuple[Callable[[Any], bool], Callable[[Any, Any], Any]]], None]" = None,
+    type_decoders: "Sequence[tuple[Callable[[Any], bool], Callable[[Any, Any], Any]]] | None" = None,
 ) -> Any:  # pragma: no cover
     """Transform values non-natively supported by ``msgspec``
 
@@ -645,7 +645,7 @@ def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, 
     return {name: getattr(item, name) for name in field_names if hasattr(item, name)}
 
 
-def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "Optional[int]") -> Any:
+def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "int | None") -> Any:
     """Convert ``data`` to a dataclass that ``msgspec`` does not build.
 
     Pydantic dataclasses are validated by Pydantic. Other dataclasses receive the declared field values unchanged.
@@ -676,7 +676,7 @@ def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: An
     return _create_pagination(items, filters, total)
 
 
-def _create_pagination(items: Any, filters: Any, total: "Optional[int]") -> "OffsetPagination[Any]":
+def _create_pagination(items: Any, filters: Any, total: "int | None") -> "OffsetPagination[Any]":
     """Create OffsetPagination with consistent limit_offset logic.
 
     Args:

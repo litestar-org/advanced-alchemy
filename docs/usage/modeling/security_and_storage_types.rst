@@ -48,6 +48,43 @@ Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a se
             verified, _ = stored.verify_and_update("s3cret-passphrase")
             assert verified is True
 
+Lazy Key Resolution
+~~~~~~~~~~~~~~~~~~~
+
+``EncryptedString``, ``EncryptedText``, and ``TOTPSecret`` accept ``key=None`` (the default) so models can be defined without embedding secrets at import time. Keys resolve on first database access in priority order:
+
+1. An explicit ``key`` (string, bytes, or zero-argument callable) passed to the column type.
+2. The process-global default registered via ``SQLAlchemyAsyncConfig(encryption_key=...)`` / ``SQLAlchemySyncConfig(encryption_key=...)`` or :func:`~advanced_alchemy.types.set_default_encryption_key`.
+3. The environment variable named by ``key_env`` (defaults to ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``, exported as :data:`~advanced_alchemy.types.DEFAULT_ENCRYPTION_KEY_ENV`).
+
+.. code-block:: python
+
+    from sqlalchemy.orm import Mapped, mapped_column
+    from advanced_alchemy.base import BigIntBase
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+    from advanced_alchemy.types import (
+        DEFAULT_ENCRYPTION_KEY_ENV,
+        EncryptedString,
+        get_default_encryption_key,
+        set_default_encryption_key,
+    )
+
+
+    class LazySecretRecord(BigIntBase):
+        __tablename__ = "lazy_secret_record"
+
+        api_token: Mapped[str] = mapped_column(EncryptedString())
+        billing_token: Mapped[str] = mapped_column(EncryptedString(key_env="BILLING_ENCRYPTION_KEY"))
+
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        encryption_key="app-configured-secret",
+    )
+    assert get_default_encryption_key() == "app-configured-secret"
+    assert DEFAULT_ENCRYPTION_KEY_ENV == "ADVANCED_ALCHEMY_ENCRYPTION_KEY"
+    set_default_encryption_key(None)
+
 Two-Factor Secrets and One-Time Codes
 -------------------------------------
 

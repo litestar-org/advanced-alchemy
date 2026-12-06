@@ -14,7 +14,6 @@ from typing import (
     Literal,
     Optional,
     Protocol,
-    Union,
     cast,
     runtime_checkable,
 )
@@ -81,7 +80,6 @@ from advanced_alchemy.repository._util import (
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType, T
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
-from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.serialization import schema_dump
 from advanced_alchemy.utils.text import slugify
 
@@ -97,14 +95,14 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
     """Base Protocol"""
 
     id_attribute: str
-    match_fields: Optional[Union[List[str], str]] = None
+    match_fields: List[str] | str | None = None
     statement: Select[Any]
-    session: Union[Session, scoped_session[Session]]
+    session: Session | scoped_session[Session]
     auto_expunge: bool
     auto_refresh: bool
     auto_commit: bool
-    order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None
-    error_messages: Optional[ErrorMessages] = None
+    order_by: List[OrderingPair] | OrderingPair | None = None
+    error_messages: ErrorMessages | None = None
     wrap_exceptions: bool = True
 
     @property
@@ -122,16 +120,16 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
     def __init__(
         self,
         *,
-        statement: Optional[Select[Any]] = None,
-        session: Union[Session, scoped_session[Session]],
-        model_type: Optional[type[ModelT]] = None,
+        statement: Select[Any] | None = None,
+        session: Session | scoped_session[Session],
+        model_type: type[ModelT] | None = None,
         auto_expunge: bool = False,
         auto_refresh: bool = True,
         auto_commit: bool = False,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
         wrap_exceptions: bool = True,
         **kwargs: Any,
     ) -> None: ...
@@ -139,8 +137,8 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
     @classmethod
     def get_id_attribute_value(
         cls,
-        item: Union[ModelT, type[ModelT]],
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
+        item: ModelT | type[ModelT],
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
     ) -> Any: ...
 
     @classmethod
@@ -148,80 +146,80 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
         cls,
         item_id: Any,
         item: ModelT,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
     ) -> ModelT: ...
 
     @staticmethod
-    def check_not_found(item_or_none: Optional[ModelT]) -> ModelT: ...
+    def check_not_found(item_or_none: ModelT | None) -> ModelT: ...
 
     def add(
         self,
         data: ModelT,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> ModelT: ...
 
     def add_many(
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> Sequence[ModelT]: ...
 
     def delete(
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
     ) -> ModelT: ...
 
     def delete_many(
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        chunk_size: Optional[int] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        chunk_size: int | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
     ) -> Sequence[ModelT]: ...
 
     def delete_where(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        load: Optional[LoadSpec] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        execution_options: Optional[dict[str, Any]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        load: LoadSpec | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        execution_options: dict[str, Any] | None = None,
         sanity_check: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> Sequence[ModelT]: ...
 
     def exists(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        load: Optional[LoadSpec] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        load: LoadSpec | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> bool: ...
 
@@ -229,96 +227,96 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
     ) -> ModelT: ...
 
     def get_or_none(
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
-    ) -> Optional[ModelT]: ...
+        bind_group: str | None = None,
+    ) -> ModelT | None: ...
 
     def get_one(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> ModelT: ...
 
     def get_one_or_none(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Optional[ModelT]: ...
+    ) -> ModelT | None: ...
 
     def get_or_upsert(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Optional[Union[List[str], str]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
         upsert: bool = True,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]: ...
 
     def get_and_update(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Optional[Union[List[str], str]] = None,
-        attribute_names: Optional[Iterable[str]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]: ...
 
     def count(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Optional[Select[Any]] = None,
-        load: Optional[LoadSpec] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        statement: Select[Any] | None = None,
+        load: LoadSpec | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> int: ...
 
@@ -326,140 +324,101 @@ class SQLAlchemySyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pro
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
     ) -> ModelT: ...
 
     def update_many(
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
     ) -> List[ModelT]: ...
 
     def _get_update_many_statement(
         self,
         model_type: type[ModelT],
         supports_returning: bool,
-        loader_options: Optional[Sequence[ExecutableOption]],
-        execution_options: Optional[dict[str, Any]],
-    ) -> Union[Update, ReturningUpdate[tuple[ModelT]]]: ...
+        loader_options: Sequence[ExecutableOption] | None,
+        execution_options: dict[str, Any] | None,
+    ) -> Update | ReturningUpdate[tuple[ModelT]]: ...
 
     def upsert(
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
+        auto_refresh: bool | None = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
     ) -> ModelT: ...
 
     def upsert_many(
         self,
         data: List[ModelT],
         *,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
         no_merge: bool = False,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
-        chunk_size: Optional[int] = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
+        chunk_size: int | None = None,
     ) -> List[ModelT]: ...
 
     def get_many_and_count(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        count_with_window_function: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        count_with_window_function: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]: ...
 
-    def list_and_count(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        count_with_window_function: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        """Use :meth:`get_many_and_count` instead.
-
-        .. deprecated:: 1.10.0
-        """
-        ...
-
     def get_many(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> List[ModelT]: ...
 
-    def list(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> List[ModelT]:
-        """Use :meth:`get_many` instead.
-
-        .. deprecated:: 1.10.0
-        """
-        ...
-
     @classmethod
-    def check_health(cls, session: Union[Session, scoped_session[Session]]) -> bool: ...
+    def check_health(cls, session: Session | scoped_session[Session]) -> bool: ...
 
 
 @runtime_checkable
@@ -476,12 +435,12 @@ class SQLAlchemySyncSlugRepositoryProtocol(SQLAlchemySyncRepositoryProtocol[Mode
         self,
         slug: str,
         *,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        bind_group: Optional[str] = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Optional[ModelT]:
+    ) -> ModelT | None:
         """Get a model instance by its slug.
 
         Args:
@@ -529,9 +488,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     id_attribute: str = "id"
     """Name of the unique identifier for the model."""
-    loader_options: Optional[LoadSpec] = None
+    loader_options: LoadSpec | None = None
     """Default loader options for the repository."""
-    error_messages: Optional[ErrorMessages] = None
+    error_messages: ErrorMessages | None = None
     """Default error messages for the repository."""
     wrap_exceptions: bool = True
     """Wrap SQLAlchemy exceptions in a ``RepositoryError``.  When set to ``False``, the original exception will be raised."""
@@ -541,9 +500,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     merge_loader_options: bool = True
     """Merges the default loader options with the loader options specified in the ``load`` argument.  This is useful for when you want to totally
     replace instead of merge the model's loaded relationships with the ones specified in the ``load`` or ``default_loader_options`` configuration."""
-    execution_options: Optional[dict[str, Any]] = None
+    execution_options: dict[str, Any] | None = None
     """Default execution options for the repository."""
-    match_fields: Optional[Union[List[str], str]] = None
+    match_fields: List[str] | str | None = None
     """List of dialects that prefer to use ``field.id = ANY(:1)`` instead of ``field.id IN (...)``."""
     uniquify: bool = False
     """Optionally apply the ``unique()`` method to results before returning.
@@ -558,27 +517,27 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     """
     _cache_manager: Optional["CacheManager"] = None
     """Cache manager instance for repository-level caching. Set via ``cache_manager`` kwarg or retrieved from ``session.info``."""
-    _bind_group: Optional[str] = None
+    _bind_group: str | None = None
     """Default bind group for routing operations (e.g., to read replicas). Can be overridden per-method."""
 
     def __init__(
         self,
         *,
-        statement: Optional[Select[Any]] = None,
-        session: Union[Session, scoped_session[Session]],
-        model_type: Optional[type[ModelT]] = None,
+        statement: Select[Any] | None = None,
+        session: Session | scoped_session[Session],
+        model_type: type[ModelT] | None = None,
         auto_expunge: bool = False,
         auto_refresh: bool = True,
         auto_commit: bool = False,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         wrap_exceptions: bool = True,
-        uniquify: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
         cache_manager: Optional["CacheManager"] = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> None:
         """Repository for SQLAlchemy models.
@@ -638,7 +597,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self._bind_group = bind_group
         self._pk_columns, self._pk_attr_names = get_primary_key_info(self.model_type)
 
-    def _get_uniquify(self, uniquify: Optional[bool] = None) -> bool:
+    def _get_uniquify(self, uniquify: bool | None = None) -> bool:
         """Get the uniquify value, preferring the method parameter over instance setting.
 
         Args:
@@ -649,7 +608,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         """
         return bool(uniquify) if uniquify is not None else self._uniquify
 
-    def _resolve_bind_group(self, bind_group: Optional[str] = None) -> Optional[str]:
+    def _resolve_bind_group(self, bind_group: str | None = None) -> str | None:
         """Resolve the bind_group to use, preferring method parameter over instance default.
 
         Args:
@@ -660,7 +619,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         """
         return bind_group if bind_group is not None else self._bind_group
 
-    def _queue_cache_invalidation(self, entity_id: Any, bind_group: Optional[str] = None) -> None:
+    def _queue_cache_invalidation(self, entity_id: Any, bind_group: str | None = None) -> None:
         """Queue a cache invalidation for an entity.
 
         The invalidation will be processed after the transaction commits.
@@ -716,7 +675,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _wrap_exceptions(
         self,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
     ) -> contextlib.AbstractContextManager[None]:
         resolved_messages = self._get_error_messages(
             error_messages=error_messages,
@@ -730,9 +689,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _get_execution_options(
         self,
-        execution_options: Optional[dict[str, Any]] = None,
+        execution_options: dict[str, Any] | None = None,
         *,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
     ) -> dict[str, Any]:
         resolved_bind_group = self._resolve_bind_group(bind_group)
         base_options = self._default_execution_options if execution_options is None else execution_options
@@ -744,9 +703,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _get_loader_options(
         self,
-        loader_options: Optional[LoadSpec],
-        uniquify: Optional[bool] = None,
-    ) -> Union[tuple[List[ExecutableOption], bool], tuple[None, bool]]:
+        loader_options: LoadSpec | None,
+        uniquify: bool | None = None,
+    ) -> tuple[List[ExecutableOption], bool] | tuple[None, bool]:
         resolved_uniquify = self._get_uniquify(uniquify)
         if loader_options is None:
             return self._default_loader_options, self._loader_options_require_unique or resolved_uniquify
@@ -762,11 +721,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: ModelT,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Add ``data`` to the collection.
 
@@ -800,10 +759,10 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        bind_group: str | None = None,
     ) -> Sequence[ModelT]:
         """Add many `data` to the collection.
 
@@ -836,14 +795,14 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Delete instance identified by ``item_id``.
 
@@ -894,15 +853,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        chunk_size: Optional[int] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        chunk_size: int | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> Sequence[ModelT]:
         """Delete multiple instances identified by ``item_ids``.
 
@@ -994,17 +953,22 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _build_composite_pk_filter(self, chunk: Sequence[tuple[Any, ...]]) -> ColumnElement[bool]:
         if self._dialect.name == "mssql":
-            return or_(*[and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]) for pk_tuple in chunk])
+            return or_(
+                *[
+                    and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)])
+                    for pk_tuple in chunk
+                ]
+            )
         return tuple_(*self._pk_columns).in_(chunk)
 
     def _delete_many_composite(
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        chunk_size: Optional[int],
+        chunk_size: int | None,
         loader_options: Any,
         execution_options: dict[str, Any],
-        uniquify: Optional[bool] = None,
+        uniquify: bool | None = None,
     ) -> List[ModelT]:
         base_chunk_size = self._get_insertmanyvalues_max_parameters(chunk_size)
         effective_chunk_size = max(1, base_chunk_size // len(self._pk_columns))
@@ -1044,11 +1008,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]],
-        chunk_size: Optional[int],
+        id_attribute: str | InstrumentedAttribute[Any] | None,
+        chunk_size: int | None,
         loader_options: Any,
         execution_options: dict[str, Any],
-        uniquify: Optional[bool] = None,
+        uniquify: bool | None = None,
     ) -> List[ModelT]:
         id_attr = get_instrumented_attr(
             self.model_type,
@@ -1108,15 +1072,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def delete_where(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
         sanity_check: bool = True,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> Sequence[ModelT]:
         """Delete instances specified by referenced kwargs and filters.
@@ -1208,11 +1172,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_ids: List[PrimaryKeyType],
         *,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        chunk_size: Optional[int] = None,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        chunk_size: int | None = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
     ) -> List[ModelT]:
         """Fetch multiple instances by primary key or ``id_attribute`` in dialect-safe chunks."""
         if not item_ids:
@@ -1227,7 +1191,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             for idx in range(0, len(normalized_ids), effective_chunk_size):
                 chunk = normalized_ids[idx : min(idx + effective_chunk_size, len(normalized_ids))]
                 pk_filter = (
-                    or_(*[and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]) for pk_tuple in chunk])
+                    or_(
+                        *[
+                            and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)])
+                            for pk_tuple in chunk
+                        ]
+                    )
                     if self._dialect.name == "mssql"
                     else tuple_(*self._pk_columns).in_(chunk)
                 )
@@ -1274,12 +1243,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def exists(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> bool:
         """Return true if the object specified by ``kwargs`` exists.
@@ -1316,8 +1285,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     def _get_base_stmt(
         *,
         statement: StatementTypeT,
-        loader_options: Optional[Sequence[ExecutableOption]],
-        execution_options: Optional[dict[str, Any]],
+        loader_options: Sequence[ExecutableOption] | None,
+        execution_options: dict[str, Any] | None,
     ) -> StatementTypeT:
         """Get base statement with options applied.
 
@@ -1368,9 +1337,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         id_chunk: List[Any],
         supports_returning: bool,
         statement_type: Literal["delete", "select"] = "delete",
-        loader_options: Optional[Sequence[ExecutableOption]],
-        execution_options: Optional[dict[str, Any]],
-    ) -> Union[Select[Any], Delete, ReturningDelete[Any]]:
+        loader_options: Sequence[ExecutableOption] | None,
+        execution_options: dict[str, Any] | None,
+    ) -> Select[Any] | Delete | ReturningDelete[Any]:
         statement = self._get_base_stmt(
             statement=delete(model_type) if statement_type == "delete" else select(model_type),
             loader_options=loader_options,
@@ -1389,15 +1358,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_id: Any,
         *,
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
+        id_attribute: str | InstrumentedAttribute[Any] | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         with_for_update: ForUpdateParameter,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Fetch an entity from the database without using cache."""
         with self._wrap_exceptions(error_messages=error_messages):
@@ -1429,15 +1398,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         model_name: str,
         item_id: Any,
         *,
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
+        id_attribute: str | InstrumentedAttribute[Any] | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         with_for_update: ForUpdateParameter,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Singleflight creator for get(id) caching (async)."""
         if self._cache_manager is None:
@@ -1476,16 +1445,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     def _get_many_from_db(
         self,
         *,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        filters: Sequence[StatementFilter | ColumnElement[bool]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
+        order_by: List[OrderingPair] | OrderingPair | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         kwargs: dict[str, Any],
-        uniquify: Optional[bool],
-        bind_group: Optional[str] = None,
+        uniquify: bool | None,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         """Fetch a list of entities from the database without using cache."""
         with self._wrap_exceptions(error_messages=error_messages):
@@ -1515,16 +1484,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         cache_key: str,
         *,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        filters: Sequence[StatementFilter | ColumnElement[bool]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
+        order_by: List[OrderingPair] | OrderingPair | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         kwargs: dict[str, Any],
-        uniquify: Optional[bool],
-        bind_group: Optional[str] = None,
+        uniquify: bool | None,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         """Singleflight creator for list caching (async)."""
         if self._cache_manager is None:
@@ -1563,17 +1532,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     def _get_many_and_count_from_db(
         self,
         *,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
+        filters: Sequence[StatementFilter | ColumnElement[bool]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
         count_with_window_function: bool,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        order_by: List[OrderingPair] | OrderingPair | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         kwargs: dict[str, Any],
-        uniquify: Optional[bool],
-        bind_group: Optional[str] = None,
+        uniquify: bool | None,
+        bind_group: str | None = None,
     ) -> tuple[List[ModelT], int]:
         """Fetch a list+count payload from the database without using cache."""
         if self._dialect.name in {"spanner", "spanner+spanner"} or not count_with_window_function:
@@ -1606,17 +1575,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         cache_key: str,
         *,
-        filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-        auto_expunge: Optional[bool],
-        statement: Optional[Select[Any]],
+        filters: Sequence[StatementFilter | ColumnElement[bool]],
+        auto_expunge: bool | None,
+        statement: Select[Any] | None,
         count_with_window_function: bool,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
+        order_by: List[OrderingPair] | OrderingPair | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
         kwargs: dict[str, Any],
-        uniquify: Optional[bool],
-        bind_group: Optional[str] = None,
+        uniquify: bool | None,
+        bind_group: str | None = None,
     ) -> tuple[List[ModelT], int]:
         """Singleflight creator for list_and_count caching (async)."""
         if self._cache_manager is None:
@@ -1658,16 +1627,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Get instance identified by `item_id`.
 
@@ -1718,7 +1687,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         )
 
         resolved_auto_expunge = self.auto_expunge if auto_expunge is None else auto_expunge
-        resolved_id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = id_attribute
+        resolved_id_attribute: str | InstrumentedAttribute[Any] | None = id_attribute
         if isinstance(resolved_id_attribute, InstrumentedAttribute):
             resolved_id_attribute = resolved_id_attribute.key
 
@@ -1782,16 +1751,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         item_id: PrimaryKeyType,
         *,
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
-    ) -> Optional[ModelT]:
+        bind_group: str | None = None,
+    ) -> ModelT | None:
         """Get instance identified by ``item_id`` or return ``None`` if not found.
 
         Args:
@@ -1827,15 +1796,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_one(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> ModelT:
         """Get instance identified by ``kwargs``.
@@ -1881,17 +1850,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_one_or_none(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         with_for_update: ForUpdateParameter = None,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Union[ModelT, None]:
+    ) -> ModelT | None:
         """Get instance identified by ``kwargs`` or None if not found.
 
         Args:
@@ -1923,7 +1892,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             statement = self._filter_select_by_kwargs(statement, kwargs)
             statement = self._apply_for_update_options(statement, with_for_update)
             instance = cast(
-                "Optional[ModelT]",
+                "ModelT | None",
                 (
                     self._execute(
                         statement,
@@ -1937,19 +1906,19 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_or_upsert(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Optional[Union[List[str], str]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
         upsert: bool = True,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Union[bool, None] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]:
         """Get instance identified by ``kwargs`` or create if it doesn't exist.
@@ -2027,18 +1996,18 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_and_update(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        match_fields: Optional[Union[List[str], str]] = None,
-        attribute_names: Optional[Iterable[str]] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        match_fields: List[str] | str | None = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]:
         """Get instance identified by ``kwargs`` and update the model if the arguments are different.
@@ -2104,13 +2073,13 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def count(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Optional[Select[Any]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        statement: Select[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> int:
         """Get the count of records returned by a query.
@@ -2152,17 +2121,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Update instance with the attribute values present on `data`.
 
@@ -2327,13 +2296,13 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: List[ModelT],
         *,
-        auto_commit: Optional[bool] = None,
-        auto_expunge: Optional[bool] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_commit: bool | None = None,
+        auto_expunge: bool | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> List[ModelT]:
         """Update one or more instances with the attribute values present on `data`.
 
@@ -2362,7 +2331,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             update_payload = model_to_dict(v) if hasattr(v, "__mapper__") else schema_dump(cast("dict[str, Any]", v))
 
             if supports_updated_at and (update_payload.get("updated_at") is None):
-                update_payload["updated_at"] = dt.datetime.now(dt.timezone.utc)
+                update_payload["updated_at"] = dt.datetime.now(dt.UTC)
             data_to_update.append(update_payload)
         with self._wrap_exceptions(error_messages=error_messages):
             resolved_bind_group = self._resolve_bind_group(bind_group)
@@ -2394,7 +2363,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 pk_filters: List[ColumnElement[bool]] = []
                 for item in data_to_update:
                     pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
-                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]))
+                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple, strict=False)]))
                 updated_instances = self.get_many(
                     or_(*pk_filters),
                     load=loader_options,
@@ -2420,9 +2389,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         model_type: type[ModelT],
         supports_returning: bool,
-        loader_options: Union[Sequence[ExecutableOption], None],
-        execution_options: Union[dict[str, Any], None],
-    ) -> Union[Update, ReturningUpdate[tuple[ModelT]]]:
+        loader_options: Sequence[ExecutableOption] | None,
+        execution_options: dict[str, Any] | None,
+    ) -> Update | ReturningUpdate[tuple[ModelT]]:
         statement = self._get_base_stmt(
             statement=update(table=model_type), loader_options=loader_options, execution_options=execution_options
         )
@@ -2433,17 +2402,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_many_and_count(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Optional[Select[Any]] = None,
-        auto_expunge: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        statement: Select[Any] | None = None,
+        auto_expunge: bool | None = None,
+        count_with_window_function: bool | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         """Get records with total count.
@@ -2555,7 +2524,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             ),
         )
 
-    def _expunge(self, instance: "ModelT", auto_expunge: "Optional[bool]") -> None:
+    def _expunge(self, instance: "ModelT", auto_expunge: "bool | None") -> None:
         """Remove instance from session if auto_expunge is enabled.
 
         Args:
@@ -2583,7 +2552,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self.session.expunge(instance)
         return
 
-    def _flush_or_commit(self, auto_commit: Optional[bool]) -> None:
+    def _flush_or_commit(self, auto_commit: bool | None) -> None:
         if auto_commit is None:
             auto_commit = self.auto_commit
 
@@ -2596,8 +2565,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     def _refresh(
         self,
         instance: ModelT,
-        auto_refresh: Optional[bool],
-        attribute_names: Optional[Iterable[str]] = None,
+        auto_refresh: bool | None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
     ) -> None:
         if auto_refresh is None:
@@ -2615,15 +2584,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _get_many_and_count_window(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         """List records with total count.
@@ -2685,15 +2654,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def _get_many_and_count_basic(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[ModelT], int]:
         """List records with total count.
@@ -2758,8 +2727,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     @staticmethod
     def _get_count_stmt(
         statement: Select[Any],
-        loader_options: Optional[Sequence[ExecutableOption]],  # noqa: ARG004
-        execution_options: Optional[dict[str, Any]],  # noqa: ARG004
+        loader_options: Sequence[ExecutableOption] | None,  # noqa: ARG004
+        execution_options: dict[str, Any] | None,  # noqa: ARG004
     ) -> Select[Any]:
         return (
             statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True)
@@ -2772,17 +2741,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: ModelT,
         *,
-        attribute_names: Optional[Iterable[str]] = None,
+        attribute_names: Iterable[str] | None = None,
         with_for_update: ForUpdateParameter = None,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
-        auto_refresh: Optional[bool] = None,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
+        auto_refresh: bool | None = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
     ) -> ModelT:
         """Modify or create instance.
 
@@ -2862,16 +2831,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: List[ModelT],
         *,
-        auto_expunge: Optional[bool] = None,
-        auto_commit: Optional[bool] = None,
+        auto_expunge: bool | None = None,
+        auto_commit: bool | None = None,
         no_merge: bool = False,
-        match_fields: Optional[Union[List[str], str]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
-        chunk_size: Optional[int] = None,
+        match_fields: List[str] | str | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
+        chunk_size: int | None = None,
     ) -> List[ModelT]:
         """Modify or create multiple instances.
 
@@ -2953,7 +2922,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
         with self._wrap_exceptions(error_messages=error_messages):
             update_columns = self._resolve_upsert_update_columns(data, strategy)
-            input_rows: Optional[List[dict[str, Any]]] = None
+            input_rows: List[dict[str, Any]] | None = None
             if update_columns is not None:
                 try:
                     input_rows = [self._extract_upsert_row(datum) for datum in data]
@@ -2989,7 +2958,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 bind_group=bind_group,
                 chunk_size=chunk_size,
             )
-            for datum, instance in zip(data, instances):
+            for datum, instance in zip(data, instances, strict=False):
                 if datum is not instance:
                     for pk_attr in self._pk_attr_names:
                         setattr(datum, pk_attr, getattr(instance, pk_attr))
@@ -3005,13 +2974,13 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         *,
         data: List[ModelT],
         match_fields: List[str],
-        auto_expunge: Optional[bool],
-        auto_commit: Optional[bool],
-        error_messages: Optional[ErrorMessages],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str],
+        auto_expunge: bool | None,
+        auto_commit: bool | None,
+        error_messages: ErrorMessages | None,
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
+        uniquify: bool | None = None,
+        bind_group: str | None,
     ) -> List[ModelT]:
         """Execute the SELECT-then-partition fallback path for ``upsert_many``."""
         instances: List[ModelT] = []
@@ -3085,11 +3054,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         strategy: UpsertStrategy,
         match_fields: List[str],
         update_columns: List[str],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str],
-        chunk_size: Optional[int],
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
+        uniquify: bool | None = None,
+        bind_group: str | None,
+        chunk_size: int | None,
     ) -> List[ModelT]:
         """Execute the native upsert primitive for ``strategy.kind`` and hydrate.
 
@@ -3149,9 +3118,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         strategy: UpsertStrategy,
         conflict_columns: List[str],
         update_columns: List[str],
-        execution_options: Optional[dict[str, Any]],
-        loader_options: Optional[Sequence[ExecutableOption]],
-    ) -> Optional[List[ModelT]]:
+        execution_options: dict[str, Any] | None,
+        loader_options: Sequence[ExecutableOption] | None,
+    ) -> List[ModelT] | None:
         """Execute one chunk of a native upsert.
 
         Returns the hydrated instances when the executed statement provides
@@ -3200,10 +3169,10 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         *,
         row_chunk: List[dict[str, Any]],
         match_fields: List[str],
-        load: Optional[LoadSpec],
-        execution_options: Optional[dict[str, Any]],
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str],
+        load: LoadSpec | None,
+        execution_options: dict[str, Any] | None,
+        uniquify: bool | None = None,
+        bind_group: str | None,
     ) -> List[ModelT]:
         """Re-SELECT chunk rows after a no-RETURNING native upsert."""
         match_filters = [self._build_upsert_match_filter(row_chunk, match_fields)]
@@ -3222,7 +3191,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self,
         data: List[ModelT],
         existing_data: List[ModelT],
-        match_fields: Optional[Union[List[str], str]] = None,
+        match_fields: List[str] | str | None = None,
     ) -> List[ModelT]:
         """Copy primary key attributes from matched existing instances onto incoming instances."""
         match_fields = self._get_match_fields(match_fields=match_fields)
@@ -3238,7 +3207,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         for datum in data:
             match_key = tuple(getattr(datum, field_name) for field_name in match_fields)
             try:
-                matched_instance: Optional[ModelT] = instances_by_match_key.get(match_key)
+                matched_instance: ModelT | None = instances_by_match_key.get(match_key)
             except TypeError:
                 matched_instance = None
                 for candidate_instance in existing_data:
@@ -3247,7 +3216,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     candidate_key = tuple(getattr(candidate_instance, field_name) for field_name in match_fields)
                     if len(candidate_key) == len(match_key) and all(
                         compare_values(candidate_value, match_value)
-                        for candidate_value, match_value in zip(candidate_key, match_key)
+                        for candidate_value, match_value in zip(candidate_key, match_key, strict=False)
                     ):
                         matched_instance = candidate_instance
                         break
@@ -3258,16 +3227,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
     def get_many(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
+        *filters: StatementFilter | ColumnElement[bool],
+        auto_expunge: bool | None = None,
+        statement: Select[Any] | None = None,
+        order_by: List[OrderingPair] | OrderingPair | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
         use_cache: bool = True,
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> List[ModelT]:
         """Get a list of instances, optionally filtered.
@@ -3371,90 +3340,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             ),
         )
 
-    def list_and_count(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        statement: Optional[Select[Any]] = None,
-        auto_expunge: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        """Get records with total count.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many_and_count` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list_and_count",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many_and_count",
-        )
-        return self.get_many_and_count(
-            *filters,
-            statement=statement,
-            auto_expunge=auto_expunge,
-            count_with_window_function=count_with_window_function,
-            order_by=order_by,
-            error_messages=error_messages,
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            use_cache=use_cache,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
-    def list(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        auto_expunge: Optional[bool] = None,
-        statement: Optional[Select[Any]] = None,
-        order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        use_cache: bool = True,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> List[ModelT]:
-        """Get a list of instances, optionally filtered.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many",
-        )
-        return self.get_many(
-            *filters,
-            auto_expunge=auto_expunge,
-            statement=statement,
-            order_by=order_by,
-            error_messages=error_messages,
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            use_cache=use_cache,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
     @classmethod
-    def check_health(cls, session: Union[Session, scoped_session[Session]]) -> bool:
+    def check_health(cls, session: Session | scoped_session[Session]) -> bool:
         """Perform a health check on the database.
 
         Args:
@@ -3473,7 +3360,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             ).scalar_one() == 1
 
     @staticmethod
-    def _get_health_check_statement(session: Union[Session, scoped_session[Session]]) -> TextClause:
+    def _get_health_check_statement(session: Session | scoped_session[Session]) -> TextClause:
         if session.bind and session.bind.dialect.name == "oracle":
             return text("SELECT 1 FROM DUAL")
         return text("SELECT 1")
@@ -3512,7 +3399,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
     def _execute(
         self,
         statement: Select[Any],
-        uniquify: Optional[bool] = None,
+        uniquify: bool | None = None,
     ) -> Result[Any]:
         result: Result[Any] = self.session.execute(statement)
         if self._get_uniquify(uniquify):
@@ -3526,13 +3413,13 @@ class SQLAlchemySyncSlugRepositoryMixin(Generic[ModelT]):
     def get_by_slug(
         self,
         slug: str,
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
-        uniquify: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Optional[ModelT]:
+    ) -> ModelT | None:
         """Select record by slug value.
 
         Returns:
@@ -3575,8 +3462,8 @@ class SQLAlchemySyncSlugRepositoryMixin(Generic[ModelT]):
     def _is_slug_unique(
         self,
         slug: str,
-        load: Optional[LoadSpec] = None,
-        execution_options: Optional[dict[str, Any]] = None,
+        load: LoadSpec | None = None,
+        execution_options: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> bool:
         return self.exists(slug=slug, load=load, execution_options=execution_options, **kwargs) is False  # type: ignore[attr-defined]
@@ -3596,14 +3483,14 @@ class SQLAlchemySyncQueryRepository:
     This is a loosely typed helper to query for when you need to select data in ways that don't align to the normal repository pattern.
     """
 
-    error_messages: Optional[ErrorMessages] = None
+    error_messages: ErrorMessages | None = None
     wrap_exceptions: bool = True
 
     def __init__(
         self,
         *,
-        session: Union[Session, scoped_session[Session]],
-        error_messages: Optional[ErrorMessages] = None,
+        session: Session | scoped_session[Session],
+        error_messages: ErrorMessages | None = None,
         wrap_exceptions: bool = True,
         **kwargs: Any,
     ) -> None:
@@ -3624,7 +3511,7 @@ class SQLAlchemySyncQueryRepository:
     def get_one(
         self,
         statement: Select[Any],
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> Row[Any]:
         """Get instance identified by ``kwargs``.
@@ -3644,7 +3531,7 @@ class SQLAlchemySyncQueryRepository:
         ):
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
             execution_options = {"bind_group": bind_group} if bind_group else None
-            instance: Optional[Row[Any]] = (
+            instance: Row[Any] | None = (
                 self.execute(statement, execution_options=execution_options)
             ).scalar_one_or_none()
             return self.check_not_found(instance)
@@ -3652,9 +3539,9 @@ class SQLAlchemySyncQueryRepository:
     def get_one_or_none(
         self,
         statement: Select[Any],
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
-    ) -> Optional[Row[Any]]:
+    ) -> Row[Any] | None:
         """Get instance identified by ``kwargs`` or None if not found.
 
         Args:
@@ -3672,12 +3559,12 @@ class SQLAlchemySyncQueryRepository:
         ):
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
             execution_options = {"bind_group": bind_group} if bind_group else None
-            instance: Optional[Row[Any]] = (
+            instance: Row[Any] | None = (
                 self.execute(statement, execution_options=execution_options)
             ).scalar_one_or_none()
             return instance or None
 
-    def count(self, statement: Select[Any], bind_group: Optional[str] = None, **kwargs: Any) -> int:
+    def count(self, statement: Select[Any], bind_group: str | None = None, **kwargs: Any) -> int:
         """Get the count of records returned by a query.
 
         Args:
@@ -3704,8 +3591,8 @@ class SQLAlchemySyncQueryRepository:
     def get_many_and_count(
         self,
         statement: Select[Any],
-        count_with_window_function: Optional[bool] = None,
-        bind_group: Optional[str] = None,
+        count_with_window_function: bool | None = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[Row[Any]], int]:
         """Get records with total count.
@@ -3724,36 +3611,10 @@ class SQLAlchemySyncQueryRepository:
             return self._get_many_and_count_basic(statement=statement, bind_group=bind_group, **kwargs)
         return self._get_many_and_count_window(statement=statement, bind_group=bind_group, **kwargs)
 
-    def list_and_count(
-        self,
-        statement: Select[Any],
-        count_with_window_function: Optional[bool] = None,
-        bind_group: Optional[str] = None,
-        **kwargs: Any,
-    ) -> tuple[List[Row[Any]], int]:
-        """Get records with total count.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many_and_count` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list_and_count",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many_and_count",
-        )
-        return self.get_many_and_count(
-            statement=statement,
-            count_with_window_function=count_with_window_function,
-            bind_group=bind_group,
-            **kwargs,
-        )
-
     def _get_many_and_count_window(
         self,
         statement: Select[Any],
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[Row[Any]], int]:
         """List records with total count.
@@ -3793,7 +3654,7 @@ class SQLAlchemySyncQueryRepository:
     def _get_many_and_count_basic(
         self,
         statement: Select[Any],
-        bind_group: Optional[str] = None,
+        bind_group: str | None = None,
         **kwargs: Any,
     ) -> tuple[List[Row[Any]], int]:
         """List records with total count.
@@ -3824,7 +3685,7 @@ class SQLAlchemySyncQueryRepository:
                 instances.append(instance)
             return instances, count
 
-    def get_many(self, statement: Select[Any], bind_group: Optional[str] = None, **kwargs: Any) -> List[Row[Any]]:
+    def get_many(self, statement: Select[Any], bind_group: str | None = None, **kwargs: Any) -> List[Row[Any]]:
         """Get a list of instances, optionally filtered.
 
         Args:
@@ -3844,21 +3705,6 @@ class SQLAlchemySyncQueryRepository:
             execution_options = {"bind_group": bind_group} if bind_group else None
             result = self.execute(statement, execution_options=execution_options)
             return list(result.all())
-
-    def list(self, statement: Select[Any], bind_group: Optional[str] = None, **kwargs: Any) -> List[Row[Any]]:
-        """Get a list of instances, optionally filtered.
-
-        .. deprecated:: 1.10.0
-            Use :meth:`get_many` instead.
-        """
-        warn_deprecation(
-            version="1.10.0",
-            deprecated_name="list",
-            kind="method",
-            removal_in="2.0.0",
-            alternative="get_many",
-        )
-        return self.get_many(statement=statement, bind_group=bind_group, **kwargs)
 
     def _filter_statement_by_kwargs(
         self,
@@ -3887,7 +3733,7 @@ class SQLAlchemySyncQueryRepository:
     # the following is all sqlalchemy implementation detail, and shouldn't be directly accessed
 
     @staticmethod
-    def check_not_found(item_or_none: Optional[T]) -> T:
+    def check_not_found(item_or_none: T | None) -> T:
         """Raise :class:`NotFoundError` if ``item_or_none`` is ``None``.
 
         Args:
@@ -3906,9 +3752,12 @@ class SQLAlchemySyncQueryRepository:
 
     def execute(
         self,
-        statement: Union[
-            ReturningDelete[tuple[Any]], ReturningUpdate[tuple[Any]], Select[tuple[Any]], Update, Delete, Select[Any]
-        ],
-        execution_options: Optional[dict[str, Any]] = None,
+        statement: ReturningDelete[tuple[Any]]
+        | ReturningUpdate[tuple[Any]]
+        | Select[tuple[Any]]
+        | Update
+        | Delete
+        | Select[Any],
+        execution_options: dict[str, Any] | None = None,
     ) -> Result[Any]:
         return self.session.execute(statement, execution_options=execution_options or {})

@@ -126,7 +126,7 @@ def test_html_budgets_and_internal_fragment_checks(tmp_path: Path) -> None:
 
     toc_items = "".join(f"<li><a href='#s{i}'>S{i}</a></li>" for i in range(16))
     (ref_dir / "oversized.html").write_text(
-        f"<html><body><div class='sy-rside'><ul>{toc_items}</ul></div>" + ("x" * 121_000) + "</body></html>",
+        f"<html><body><div class='sy-rside'><ul>{toc_items}</ul></div>" + ("x" * 136_000) + "</body></html>",
         encoding="utf-8",
     )
     (usage_dir / "guide.html").write_text(

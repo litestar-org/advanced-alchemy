@@ -16,20 +16,20 @@ from importlib.util import find_spec
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
     ClassVar,
     Final,
     Generic,
-    Optional,
+    Literal,
     Protocol,
-    Union,
+    TypeVar,
     cast,
+    dataclass_transform,
     runtime_checkable,
 )
 
-from typing_extensions import Literal, TypeVar, dataclass_transform
-
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sqlalchemy.orm import Mapper
     from sqlalchemy.sql import FromClause
 
@@ -65,13 +65,6 @@ class DataclassProtocol(Protocol):
     """Protocol for instance checking dataclasses."""
 
     __dataclass_fields__: "ClassVar[dict[str, Any]]"
-
-
-@runtime_checkable
-class DictProtocol(Protocol):
-    """Protocol for objects with a __dict__ attribute."""
-
-    __dict__: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
@@ -115,15 +108,15 @@ class BaseModelLike:
         self,
         /,
         *,
-        include: "Optional[Any]" = None,  # noqa: ARG002
-        exclude: "Optional[Any]" = None,  # noqa: ARG002
-        context: "Optional[Any]" = None,  # noqa: ARG002
+        include: "Any | None" = None,  # noqa: ARG002
+        exclude: "Any | None" = None,  # noqa: ARG002
+        context: "Any | None" = None,  # noqa: ARG002
         by_alias: bool = False,  # noqa: ARG002
         exclude_unset: bool = False,  # noqa: ARG002
         exclude_defaults: bool = False,  # noqa: ARG002
         exclude_none: bool = False,  # noqa: ARG002
         round_trip: bool = False,  # noqa: ARG002
-        warnings: "Union[bool, Literal['none', 'warn', 'error']]" = True,  # noqa: ARG002
+        warnings: "bool | Literal['none', 'warn', 'error']" = True,  # noqa: ARG002
         serialize_as_any: bool = False,  # noqa: ARG002
     ) -> "dict[str, Any]":
         """Placeholder implementation."""
@@ -133,15 +126,15 @@ class BaseModelLike:
         self,
         /,
         *,
-        include: "Optional[Any]" = None,  # noqa: ARG002
-        exclude: "Optional[Any]" = None,  # noqa: ARG002
-        context: "Optional[Any]" = None,  # noqa: ARG002
+        include: "Any | None" = None,  # noqa: ARG002
+        exclude: "Any | None" = None,  # noqa: ARG002
+        context: "Any | None" = None,  # noqa: ARG002
         by_alias: bool = False,  # noqa: ARG002
         exclude_unset: bool = False,  # noqa: ARG002
         exclude_defaults: bool = False,  # noqa: ARG002
         exclude_none: bool = False,  # noqa: ARG002
         round_trip: bool = False,  # noqa: ARG002
-        warnings: "Union[bool, Literal['none', 'warn', 'error']]" = True,  # noqa: ARG002
+        warnings: "bool | Literal['none', 'warn', 'error']" = True,  # noqa: ARG002
         serialize_as_any: bool = False,  # noqa: ARG002
     ) -> str:
         """Placeholder implementation."""
@@ -156,10 +149,10 @@ class TypeAdapterProtocol(Protocol[T_co]):
         object: Any,
         /,
         *,
-        strict: "Optional[bool]" = ...,
-        from_attributes: "Optional[bool]" = ...,
-        context: "Optional[dict[str, Any]]" = ...,
-        experimental_allow_partial: "Union[bool, Literal['off', 'on', 'trailing-strings']]" = ...,
+        strict: "bool | None" = ...,
+        from_attributes: "bool | None" = ...,
+        context: "dict[str, Any] | None" = ...,
+        experimental_allow_partial: "bool | Literal['off', 'on', 'trailing-strings']" = ...,
     ) -> T_co:
         """Validate a Python object against the adapted type."""
         ...
@@ -172,9 +165,9 @@ class TypeAdapterStub(Generic[T]):
         self,
         type: Any,  # noqa: A002
         *,
-        config: "Optional[Any]" = None,  # noqa: ARG002
+        config: "Any | None" = None,  # noqa: ARG002
         _parent_depth: int = 2,  # noqa: ARG002
-        module: "Optional[str]" = None,  # noqa: ARG002
+        module: "str | None" = None,  # noqa: ARG002
     ) -> None:
         """Initialize."""
         self._type = type
@@ -184,10 +177,10 @@ class TypeAdapterStub(Generic[T]):
         object: Any,
         /,
         *,
-        strict: "Optional[bool]" = None,  # noqa: ARG002
-        from_attributes: "Optional[bool]" = None,  # noqa: ARG002
-        context: "Optional[dict[str, Any]]" = None,  # noqa: ARG002
-        experimental_allow_partial: "Union[bool, Literal['off', 'on', 'trailing-strings']]" = False,  # noqa: ARG002
+        strict: "bool | None" = None,  # noqa: ARG002
+        from_attributes: "bool | None" = None,  # noqa: ARG002
+        context: "dict[str, Any] | None" = None,  # noqa: ARG002
+        experimental_allow_partial: "bool | Literal['off', 'on', 'trailing-strings']" = False,  # noqa: ARG002
     ) -> T:
         """Validate Python object."""
         return cast("T", object)
@@ -255,8 +248,8 @@ def convert_stub(  # noqa: PLR0913
     *,
     strict: bool = True,  # noqa: ARG001
     from_attributes: bool = False,  # noqa: ARG001
-    dec_hook: "Optional[Any]" = None,  # noqa: ARG001
-    builtin_types: "Optional[Any]" = None,  # noqa: ARG001
+    dec_hook: "Any | None" = None,  # noqa: ARG001
+    builtin_types: "Any | None" = None,  # noqa: ARG001
     str_keys: bool = False,  # noqa: ARG001
 ) -> Any:
     """Placeholder implementation."""
@@ -448,7 +441,7 @@ class EmptyEnum(enum.Enum):
     EMPTY = 0
 
 
-EmptyType = Union[Literal[EmptyEnum.EMPTY], UnsetType]
+EmptyType = Literal[EmptyEnum.EMPTY] | UnsetType
 Empty: Final = EmptyEnum.EMPTY
 
 
@@ -481,7 +474,6 @@ __all__ = (
     "DTOData",
     "DTODataLike",
     "DataclassProtocol",
-    "DictProtocol",
     "Empty",
     "EmptyEnum",
     "EmptyType",

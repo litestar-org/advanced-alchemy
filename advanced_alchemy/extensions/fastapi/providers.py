@@ -9,12 +9,11 @@ import contextlib
 import datetime as dt
 import inspect
 import logging
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from functools import partial
 from typing import (
     Annotated,
     Any,
-    Callable,
     Literal,
     Optional,
     TypeVar,
@@ -87,13 +86,13 @@ from advanced_alchemy.utils.dependencies import (
 logger = logging.getLogger("advanced_alchemy.extensions.fastapi")
 
 T = TypeVar("T")
-DTorNone = Optional[dt.datetime]
-StringOrNone = Optional[str]
-UuidOrNone = Optional[str]  # FastAPI doesn't automatically parse UUIDs from query params like Litestar
-IntOrNone = Optional[int]
-BooleanOrNone = Optional[bool]
+DTorNone = dt.datetime | None
+StringOrNone = str | None
+UuidOrNone = str | None
+IntOrNone = int | None
+BooleanOrNone = bool | None
 SortOrder = Literal["asc", "desc"]
-SortOrderOrNone = Optional[SortOrder]
+SortOrderOrNone = SortOrder | None
 AsyncServiceT_co = TypeVar("AsyncServiceT_co", bound=SQLAlchemyAsyncRepositoryReadService[Any, Any], covariant=True)
 SyncServiceT_co = TypeVar("SyncServiceT_co", bound=SQLAlchemySyncRepositoryReadService[Any, Any], covariant=True)
 AsyncQueryServiceT_co = TypeVar("AsyncQueryServiceT_co", bound=SQLAlchemyAsyncQueryService, covariant=True)
@@ -185,7 +184,7 @@ def _clear_request_state(request: Request, session_key: str) -> None:
 def _is_async_service_target(
     service_class: type[Any],
     extension: AdvancedAlchemy,
-    key: Optional[str],
+    key: str | None,
 ) -> bool:
     """Return whether a service or ServiceGroup targets async sessions."""
     if issubclass(service_class, ServiceGroup):
@@ -205,12 +204,12 @@ def _validate_service_provider_options(
     *,
     is_group: bool,
     is_query: bool,
-    statement: Optional[Select[Any]],
-    error_messages: Optional[Union[ErrorMessages, EmptyType]],
-    load: Optional[LoadSpec],
-    execution_options: Optional[dict[str, Any]],
-    uniquify: Optional[bool],
-    count_with_window_function: Optional[bool],
+    statement: Select[Any] | None,
+    error_messages: ErrorMessages | EmptyType | None,
+    load: LoadSpec | None,
+    execution_options: dict[str, Any] | None,
+    uniquify: bool | None,
+    count_with_window_function: bool | None,
 ) -> None:
     """Validate that repository-only options are not supplied for incompatible targets."""
     if is_group and (statement is not None or load is not None):
@@ -238,12 +237,12 @@ def _enter_service_target(
     is_query: bool,
     db_session: Any,
     config: Any,
-    statement: Optional[Select[Any]],
-    error_messages: Optional[Union[ErrorMessages, EmptyType]],
-    load: Optional[LoadSpec],
-    execution_options: Optional[dict[str, Any]],
-    uniquify: Optional[bool],
-    count_with_window_function: Optional[bool],
+    statement: Select[Any] | None,
+    error_messages: ErrorMessages | EmptyType | None,
+    load: LoadSpec | None,
+    execution_options: dict[str, Any] | None,
+    uniquify: bool | None,
+    count_with_window_function: bool | None,
 ) -> Any:
     """Create the context manager for a ServiceGroup, query service, or repository service."""
     if is_group:
@@ -255,12 +254,12 @@ def _enter_service_target(
             count_with_window_function=count_with_window_function,
         )
     if is_query:
-        return cast("type[Union[SQLAlchemyAsyncQueryService, SQLAlchemySyncQueryService]]", service_class).new(
+        return cast("type[SQLAlchemyAsyncQueryService | SQLAlchemySyncQueryService]", service_class).new(
             session=db_session,
             config=config,
         )
     return cast(
-        "type[Union[SQLAlchemyAsyncRepositoryReadService[Any, Any], SQLAlchemySyncRepositoryReadService[Any, Any]]]",
+        "type[SQLAlchemyAsyncRepositoryReadService[Any, Any] | SQLAlchemySyncRepositoryReadService[Any, Any]]",
         service_class,
     ).new(
         session=db_session,
@@ -279,13 +278,13 @@ def provide_service(
     service_class: type["AsyncServiceT_co"],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
-    statement: Optional[Select[Any]] = None,
-    error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-    load: Optional[LoadSpec] = None,
-    execution_options: Optional[dict[str, Any]] = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    key: str | None = None,
+    statement: Select[Any] | None = None,
+    error_messages: ErrorMessages | EmptyType | None = Empty,
+    load: LoadSpec | None = None,
+    execution_options: dict[str, Any] | None = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[..., AsyncGenerator[AsyncServiceT_co, None]]: ...
 
 
@@ -294,13 +293,13 @@ def provide_service(
     service_class: type["SyncServiceT_co"],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
-    statement: Optional[Select[Any]] = None,
-    error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-    load: Optional[LoadSpec] = None,
-    execution_options: Optional[dict[str, Any]] = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    key: str | None = None,
+    statement: Select[Any] | None = None,
+    error_messages: ErrorMessages | EmptyType | None = Empty,
+    load: LoadSpec | None = None,
+    execution_options: dict[str, Any] | None = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[..., Generator[SyncServiceT_co, None, None]]: ...
 
 
@@ -309,7 +308,7 @@ def provide_service(
     service_class: type["AsyncQueryServiceT_co"],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
+    key: str | None = None,
 ) -> Callable[..., AsyncGenerator[AsyncQueryServiceT_co, None]]: ...
 
 
@@ -318,7 +317,7 @@ def provide_service(
     service_class: type["SyncQueryServiceT_co"],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
+    key: str | None = None,
 ) -> Callable[..., Generator[SyncQueryServiceT_co, None, None]]: ...
 
 
@@ -327,14 +326,14 @@ def provide_service(
     service_class: type["ServiceGroupT"],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
-    statement: Optional[Select[Any]] = None,
-    error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-    load: Optional[LoadSpec] = None,
-    execution_options: Optional[dict[str, Any]] = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
-) -> Callable[..., Union[AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]: ...
+    key: str | None = None,
+    statement: Select[Any] | None = None,
+    error_messages: ErrorMessages | EmptyType | None = Empty,
+    load: LoadSpec | None = None,
+    execution_options: dict[str, Any] | None = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
+) -> Callable[..., AsyncGenerator[ServiceGroupT, None] | Generator[ServiceGroupT, None, None]]: ...
 
 
 def provide_service(  # noqa: C901, PLR0915
@@ -349,23 +348,21 @@ def provide_service(  # noqa: C901, PLR0915
     ],
     /,
     extension: AdvancedAlchemy,
-    key: Optional[str] = None,
-    statement: Optional[Select[Any]] = None,
-    error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-    load: Optional[LoadSpec] = None,
-    execution_options: Optional[dict[str, Any]] = None,
-    uniquify: Optional[bool] = None,
-    count_with_window_function: Optional[bool] = None,
+    key: str | None = None,
+    statement: Select[Any] | None = None,
+    error_messages: ErrorMessages | EmptyType | None = Empty,
+    load: LoadSpec | None = None,
+    execution_options: dict[str, Any] | None = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
 ) -> Callable[
     ...,
-    Union[
-        AsyncGenerator[AsyncServiceT_co, None],
-        Generator[SyncServiceT_co, None, None],
-        AsyncGenerator[AsyncQueryServiceT_co, None],
-        Generator[SyncQueryServiceT_co, None, None],
-        AsyncGenerator[ServiceGroupT, None],
-        Generator[ServiceGroupT, None, None],
-    ],
+    AsyncGenerator[AsyncServiceT_co, None]
+    | Generator[SyncServiceT_co, None, None]
+    | AsyncGenerator[AsyncQueryServiceT_co, None]
+    | Generator[SyncQueryServiceT_co, None, None]
+    | AsyncGenerator[ServiceGroupT, None]
+    | Generator[ServiceGroupT, None, None],
 ]:
     """Create a FastAPI dependency provider for a service or ServiceGroup.
 
@@ -386,16 +383,16 @@ def provide_service(  # noqa: C901, PLR0915
     )
 
     if _is_async_service_target(service_class, extension, key):
-        async_config = cast("Optional[SQLAlchemyAsyncConfig]", extension.get_config(key))
+        async_config = cast("SQLAlchemyAsyncConfig | None", extension.get_config(key))
 
         async def provide_async_service(
             request: Request,
             db_session: AsyncSession = Depends(extension.provide_session(key)),  # noqa: B008
-        ) -> AsyncGenerator[Union[AsyncServiceT_co, AsyncQueryServiceT_co, ServiceGroupT], None]:
+        ) -> AsyncGenerator[AsyncServiceT_co | AsyncQueryServiceT_co | ServiceGroupT, None]:
             session_key = async_config.session_key if async_config else "db_session"
             setattr(request.state, f"{session_key}_generator_managed", True)
 
-            exc_info: Optional[BaseException] = None
+            exc_info: BaseException | None = None
             try:
                 context_manager: Any = _enter_service_target(
                     service_class,
@@ -411,7 +408,7 @@ def provide_service(  # noqa: C901, PLR0915
                     count_with_window_function=count_with_window_function,
                 )
                 async with context_manager as service:
-                    yield cast("Union[AsyncServiceT_co, AsyncQueryServiceT_co, ServiceGroupT]", service)
+                    yield cast("AsyncServiceT_co | AsyncQueryServiceT_co | ServiceGroupT", service)
             except BaseException as e:
                 exc_info = e
                 raise
@@ -446,20 +443,20 @@ def provide_service(  # noqa: C901, PLR0915
                 _clear_request_state(request, session_key)
 
         return cast(
-            "Callable[..., Union[AsyncGenerator[AsyncServiceT_co, None], Generator[SyncServiceT_co, None, None], AsyncGenerator[AsyncQueryServiceT_co, None], Generator[SyncQueryServiceT_co, None, None], AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]",
+            "Callable[..., AsyncGenerator[AsyncServiceT_co, None] | Generator[SyncServiceT_co, None, None] | AsyncGenerator[AsyncQueryServiceT_co, None] | Generator[SyncQueryServiceT_co, None, None] | AsyncGenerator[ServiceGroupT, None] | Generator[ServiceGroupT, None, None]]",
             provide_async_service,
         )
 
-    sync_config = cast("Optional[SQLAlchemySyncConfig]", extension.get_config(key))
+    sync_config = cast("SQLAlchemySyncConfig | None", extension.get_config(key))
 
     def provide_sync_service(
         request: Request,
         db_session: Session = Depends(extension.provide_session(key)),  # noqa: B008
-    ) -> Generator[Union[SyncServiceT_co, SyncQueryServiceT_co, ServiceGroupT], None, None]:
+    ) -> Generator[SyncServiceT_co | SyncQueryServiceT_co | ServiceGroupT, None, None]:
         session_key = sync_config.session_key if sync_config else "db_session"
         setattr(request.state, f"{session_key}_generator_managed", True)
 
-        exc_info: Optional[BaseException] = None
+        exc_info: BaseException | None = None
         try:
             context_manager: Any = _enter_service_target(
                 service_class,
@@ -475,7 +472,7 @@ def provide_service(  # noqa: C901, PLR0915
                 count_with_window_function=count_with_window_function,
             )
             with context_manager as service:
-                yield cast("Union[SyncServiceT_co, SyncQueryServiceT_co, ServiceGroupT]", service)
+                yield cast("SyncServiceT_co | SyncQueryServiceT_co | ServiceGroupT", service)
         except BaseException as e:
             exc_info = e
             raise
@@ -510,7 +507,7 @@ def provide_service(  # noqa: C901, PLR0915
             _clear_request_state(request, session_key)
 
     return cast(
-        "Callable[..., Union[AsyncGenerator[AsyncServiceT_co, None], Generator[SyncServiceT_co, None, None], AsyncGenerator[AsyncQueryServiceT_co, None], Generator[SyncQueryServiceT_co, None, None], AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]",
+        "Callable[..., AsyncGenerator[AsyncServiceT_co, None] | Generator[SyncServiceT_co, None, None] | AsyncGenerator[AsyncQueryServiceT_co, None] | Generator[SyncQueryServiceT_co, None, None] | AsyncGenerator[ServiceGroupT, None] | Generator[ServiceGroupT, None, None]]",
         provide_sync_service,
     )
 
@@ -536,12 +533,12 @@ def _create_filterset_dependency(
     if pagination_type:
         entries.extend(
             [
-                ("cursor", Optional[str], Query(alias=aliases.get("cursor", "cursor")))
+                ("cursor", str | None, Query(alias=aliases.get("cursor", "cursor")))
                 if pagination_type == "cursor"
-                else ("page", Optional[int], Query(alias=aliases.get("current_page", "currentPage"), ge=1)),
+                else ("page", int | None, Query(alias=aliases.get("current_page", "currentPage"), ge=1)),
                 (
                     "pageSize",
-                    Optional[int],
+                    int | None,
                     Query(alias=aliases.get("page_size", "pageSize"), ge=1, le=max_pagination_size),
                 ),
             ]
@@ -549,12 +546,12 @@ def _create_filterset_dependency(
     if config.get("sort_fields") or config.get("sort_field"):
         entries.extend(
             [
-                ("orderBy", Optional[list[str]], Query(alias=aliases.get("order_by", "orderBy"))),
-                ("sortOrder", Optional[Literal["asc", "desc"]], Query(alias=aliases.get("sort_order", "sortOrder"))),
+                ("orderBy", list[str] | None, Query(alias=aliases.get("order_by", "orderBy"))),
+                ("sortOrder", Literal["asc", "desc"] | None, Query(alias=aliases.get("sort_order", "sortOrder"))),
             ]
         )
     if config.get("search"):
-        entries.append(("searchString", Optional[str], Query(alias=aliases.get("search_string", "searchString"))))
+        entries.append(("searchString", str | None, Query(alias=aliases.get("search_string", "searchString"))))
     for name, annotation, query_param in entries:
         annotated = cast("Any", Annotated)[annotation, query_param]
         annotations[name] = annotated
@@ -581,7 +578,7 @@ def _create_filterset_dependency(
 
 @overload
 def provide_filters(
-    config: FilterConfig, dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS, model: Optional[type[Any]] = None
+    config: FilterConfig, dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS, model: type[Any] | None = None
 ) -> Callable[..., list[FilterTypes]]: ...
 
 
@@ -589,15 +586,15 @@ def provide_filters(
 def provide_filters(
     config: type[FilterSet[Any]],
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
-    model: Optional[type[Any]] = None,
+    model: type[Any] | None = None,
 ) -> Callable[..., list[FilterSet[Any]]]: ...
 
 
 def provide_filters(
-    config: Union[FilterConfig, type[FilterSet[Any]]],
+    config: FilterConfig | type[FilterSet[Any]],
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
-    model: Optional[type[Any]] = None,
-) -> Union[Callable[..., list[FilterTypes]], Callable[..., list[FilterSet[Any]]]]:
+    model: type[Any] | None = None,
+) -> Callable[..., list[FilterTypes]] | Callable[..., list[FilterSet[Any]]]:
     """Create FastAPI dependency providers for filters based on the provided configuration.
 
     Returns:
@@ -634,7 +631,7 @@ def provide_filters(
     aliases = resolve_filter_aliases(config, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)
 
-    cached_dep = cast("Optional[Callable[..., list[FilterTypes]]]", dep_cache.get_dependencies(cache_key))
+    cached_dep = cast("Callable[..., list[FilterTypes]] | None", dep_cache.get_dependencies(cache_key))
     if cached_dep is not None:
         return cached_dep
 
@@ -643,7 +640,7 @@ def provide_filters(
     return dep
 
 
-_CollectionFilterType = Union[InCollectionFilter[Any], NotInCollectionFilter[Any], ChoicesFilter[Any]]
+_CollectionFilterType = InCollectionFilter[Any] | NotInCollectionFilter[Any] | ChoicesFilter[Any]
 
 
 def _build_collection_filter_provider(
@@ -651,7 +648,7 @@ def _build_collection_filter_provider(
     filter_cls: type[_CollectionFilterType],
     field_name: str,
     item_type: Any,
-    collection_cls: Union[type[list[Any]], type[set[Any]]],
+    collection_cls: type[list[Any]] | type[set[Any]],
     param_name: str,
     query_alias: str,
     query_description: str,
@@ -678,7 +675,7 @@ def _build_collection_filter_provider(
     filter_type: Any = cast("Any", filter_cls)[item_type]
     return_annotation: Any = cast("Any", Optional)[filter_type]
 
-    def provide_filter(*args: Any, **kwargs: Any) -> Optional[_CollectionFilterType]:
+    def provide_filter(*args: Any, **kwargs: Any) -> _CollectionFilterType | None:
         values = args[0] if args else kwargs.get(param_name)
         return filter_cls(field_name=field_name, values=values) if values else None
 
@@ -705,7 +702,7 @@ def _create_cursor_filter_provider(
     settings: CursorSettings,
     alias_for: Callable[[str], str],
     default_size: int,
-    max_size: Optional[int],
+    max_size: int | None,
     *,
     repeatable_order: bool,
 ) -> Callable[..., CursorFilter]:
@@ -717,10 +714,10 @@ def _create_cursor_filter_provider(
 
     def build(
         request: Request,
-        cursor: Optional[str],
+        cursor: str | None,
         page_size: int,
-        order_by: Union[str, list[str], None],
-        sort_order: Optional[SortOrder],
+        order_by: str | list[str] | None,
+        sort_order: SortOrder | None,
     ) -> CursorFilter:
         try:
             return settings.build(
@@ -743,7 +740,7 @@ def _create_cursor_filter_provider(
 
     def provide_cursor_pagination(
         request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
+        cursor: Annotated[str | None, cursor_query] = None,
         page_size: Annotated[int, size_query] = default_size,
     ) -> CursorFilter:
         return build(request, cursor, page_size, None, None)
@@ -759,26 +756,26 @@ def _create_cursor_filter_provider(
 
     def provide_cursor_pagination_ordered(
         request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
+        cursor: Annotated[str | None, cursor_query] = None,
         page_size: Annotated[int, size_query] = default_size,
-        order_by: Annotated[Optional[str], order_query] = None,
-        sort_order: Annotated[Optional[SortOrder], sort_order_query] = None,
+        order_by: Annotated[str | None, order_query] = None,
+        sort_order: Annotated[SortOrder | None, sort_order_query] = None,
     ) -> CursorFilter:
         return build(request, cursor, page_size, order_by, sort_order)
 
     def provide_cursor_pagination_multi_ordered(
         request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
+        cursor: Annotated[str | None, cursor_query] = None,
         page_size: Annotated[int, size_query] = default_size,
-        order_by: Annotated[Optional[list[str]], order_query] = None,
-        sort_order: Annotated[Optional[SortOrder], sort_order_query] = None,
+        order_by: Annotated[list[str] | None, order_query] = None,
+        sort_order: Annotated[SortOrder | None, sort_order_query] = None,
     ) -> CursorFilter:
         return build(request, cursor, page_size, order_by, sort_order)
 
     return provide_cursor_pagination_multi_ordered if repeatable_order else provide_cursor_pagination_ordered
 
 
-def _cursor_defaults(request: Request) -> Optional[CursorDefaults]:
+def _cursor_defaults(request: Request) -> CursorDefaults | None:
     """Return the cursor token options of the application's Advanced Alchemy extension, if one is registered."""
     extension = getattr(request.app.state, "advanced_alchemy", None)
     return extension.cursor_defaults if extension is not None else None
@@ -788,8 +785,8 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
     config: FilterConfig,
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
     *,
-    aliases: Optional[dict[str, str]] = None,
-    model: Optional[type[Any]] = None,
+    aliases: dict[str, str] | None = None,
+    model: type[Any] | None = None,
 ) -> Callable[..., list[FilterTypes]]:
     """Create a FastAPI dependency provider function that aggregates multiple filter dependencies.
 
@@ -831,7 +828,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
         def provide_created_at_filter(
             created_at_before: Annotated[
-                Optional[str],
+                str | None,
                 Query(
                     alias=created_before_alias,
                     description="Filter by created date before this timestamp.",
@@ -839,21 +836,21 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
                 ),
             ] = None,
             created_at_after: Annotated[
-                Optional[str],
+                str | None,
                 Query(
                     alias=created_after_alias,
                     description="Filter by created date after this timestamp.",
                     json_schema_extra={"format": "date-time"},
                 ),
             ] = None,
-        ) -> Optional[BeforeAfterFilter]:
+        ) -> BeforeAfterFilter | None:
             before_dt = None
             after_dt = None
 
             # Validate both parameters regardless of endpoint path
             if created_at_before is not None:
                 try:
-                    before_dt = dt.datetime.fromisoformat(created_at_before.replace("Z", "+00:00"))
+                    before_dt = dt.datetime.fromisoformat(created_at_before)
                 except (ValueError, TypeError, AttributeError) as e:
                     raise RequestValidationError(
                         errors=[{"loc": ["query", created_before_alias], "msg": "Invalid date format"}]
@@ -861,7 +858,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
             if created_at_after is not None:
                 try:
-                    after_dt = dt.datetime.fromisoformat(created_at_after.replace("Z", "+00:00"))
+                    after_dt = dt.datetime.fromisoformat(created_at_after)
                 except (ValueError, TypeError, AttributeError) as e:
                     raise RequestValidationError(
                         errors=[{"loc": ["query", created_after_alias], "msg": "Invalid date format"}]
@@ -878,10 +875,10 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
             inspect.Parameter(
                 name=param_name,
                 kind=inspect.Parameter.KEYWORD_ONLY,
-                annotation=Annotated[Optional[BeforeAfterFilter], Depends(provide_created_at_filter)],
+                annotation=Annotated[BeforeAfterFilter | None, Depends(provide_created_at_filter)],
             )
         )
-        annotations[param_name] = Annotated[Optional[BeforeAfterFilter], Depends(provide_created_at_filter)]
+        annotations[param_name] = Annotated[BeforeAfterFilter | None, Depends(provide_created_at_filter)]
 
     # Add updated_at filter providers
     if config.get("updated_at", False):
@@ -890,7 +887,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
         def provide_updated_at_filter(
             updated_at_before: Annotated[
-                Optional[str],
+                str | None,
                 Query(
                     alias=updated_before_alias,
                     description="Filter by updated date before this timestamp.",
@@ -898,21 +895,21 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
                 ),
             ] = None,
             updated_at_after: Annotated[
-                Optional[str],
+                str | None,
                 Query(
                     alias=updated_after_alias,
                     description="Filter by updated date after this timestamp.",
                     json_schema_extra={"format": "date-time"},
                 ),
             ] = None,
-        ) -> Optional[BeforeAfterFilter]:
+        ) -> BeforeAfterFilter | None:
             before_dt = None
             after_dt = None
 
             # Validate both parameters regardless of endpoint path
             if updated_at_before is not None:
                 try:
-                    before_dt = dt.datetime.fromisoformat(updated_at_before.replace("Z", "+00:00"))
+                    before_dt = dt.datetime.fromisoformat(updated_at_before)
                 except (ValueError, TypeError, AttributeError) as e:
                     raise RequestValidationError(
                         errors=[{"loc": ["query", updated_before_alias], "msg": "Invalid date format"}]
@@ -920,7 +917,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
             if updated_at_after is not None:
                 try:
-                    after_dt = dt.datetime.fromisoformat(updated_at_after.replace("Z", "+00:00"))
+                    after_dt = dt.datetime.fromisoformat(updated_at_after)
                 except (ValueError, TypeError, AttributeError) as e:
                     raise RequestValidationError(
                         errors=[{"loc": ["query", updated_after_alias], "msg": "Invalid date format"}]
@@ -937,10 +934,10 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
             inspect.Parameter(
                 name=param_name,
                 kind=inspect.Parameter.KEYWORD_ONLY,
-                annotation=Annotated[Optional[BeforeAfterFilter], Depends(provide_updated_at_filter)],
+                annotation=Annotated[BeforeAfterFilter | None, Depends(provide_updated_at_filter)],
             )
         )
-        annotations[param_name] = Annotated[Optional[BeforeAfterFilter], Depends(provide_updated_at_filter)]
+        annotations[param_name] = Annotated[BeforeAfterFilter | None, Depends(provide_updated_at_filter)]
 
     # Add pagination filter providers
     default_pagination_size, max_pagination_size = resolve_pagination_bounds(
@@ -1001,14 +998,14 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
         def provide_search_filter(
             search_string: Annotated[
-                Optional[str],
+                str | None,
                 Query(
                     alias=alias_for("search_string"),
                     description="Search term.",
                 ),
             ] = None,
             ignore_case: Annotated[
-                Optional[bool],
+                bool | None,
                 Query(
                     alias=alias_for("search_ignore_case"),
                     description="Whether search should be case-insensitive.",
@@ -1027,10 +1024,10 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
             inspect.Parameter(
                 name=param_name,
                 kind=inspect.Parameter.KEYWORD_ONLY,
-                annotation=Annotated[Optional[SearchFilter], Depends(provide_search_filter)],
+                annotation=Annotated[SearchFilter | None, Depends(provide_search_filter)],
             )
         )
-        annotations[param_name] = Annotated[Optional[SearchFilter], Depends(provide_search_filter)]
+        annotations[param_name] = Annotated[SearchFilter | None, Depends(provide_search_filter)]
 
     # Add sort filter providers
     order_by_provided = config.get("pagination_type") != "cursor"
@@ -1049,14 +1046,14 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
         def provide_order_by_multi(
             field_name: Annotated[
-                Optional[list[str]],
+                list[str] | None,
                 Query(
                     alias=order_by_alias,
                     description=f"Repeatable sort fields (prefix '-' for descending). Allowed: {allowed_display}",
                 ),
             ] = None,
             sort_order: Annotated[
-                Optional[SortOrder],
+                SortOrder | None,
                 Query(
                     alias=sort_order_alias,
                     description="Sort order ('asc' or 'desc').",
@@ -1098,7 +1095,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
                 ),
             ] = sort_field_default,
             sort_order: Annotated[
-                Optional[SortOrder],
+                SortOrder | None,
                 Query(
                     alias=alias_for("sort_order"),
                     description="Sort order ('asc' or 'desc').",
@@ -1168,16 +1165,16 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
             def create_boolean_filter_provider(
                 field_name: FieldNameType = boolean_field_def,
-            ) -> Callable[..., Optional[BooleanFilter]]:
+            ) -> Callable[..., BooleanFilter | None]:
                 def provide_boolean_filter(
                     value: Annotated[
-                        Optional[bool],
+                        bool | None,
                         Query(
                             alias=alias_for(field_name.name),
                             description=f"Filter {field_name.name} by boolean value",
                         ),
                     ] = None,
-                ) -> Optional[BooleanFilter]:
+                ) -> BooleanFilter | None:
                     return BooleanFilter(field_name=field_name.name, value=value) if value is not None else None
 
                 return provide_boolean_filter
@@ -1188,10 +1185,10 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
                 inspect.Parameter(
                     name=param_name,
                     kind=inspect.Parameter.KEYWORD_ONLY,
-                    annotation=Annotated[Optional[BooleanFilter], Depends(boolean_provider)],
+                    annotation=Annotated[BooleanFilter | None, Depends(boolean_provider)],
                 )
             )
-            annotations[param_name] = Annotated[Optional[BooleanFilter], Depends(boolean_provider)]
+            annotations[param_name] = Annotated[BooleanFilter | None, Depends(boolean_provider)]
 
     if choice_fields := config.get("choice_fields"):
         for choice_field_def in normalize_choice_field_types(choice_fields):
@@ -1243,7 +1240,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
                 ignore_case=field_ignore_case,
                 escape_wildcards=field_escape_wildcards,
             )
-            dep_return_type: Any = Optional[RelationshipFilter] if rel_path else Optional[list[StatementFilter]]
+            dep_return_type: Any = RelationshipFilter | None if rel_path else list[StatementFilter] | None
             param_name = f"field_{group_slug}_filter"
             params.append(
                 inspect.Parameter(

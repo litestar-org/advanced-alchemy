@@ -3,7 +3,7 @@
 import datetime as dt
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from advanced_alchemy.exceptions import MissingDependencyError
 from advanced_alchemy.types.file_object._utils import get_mtime_equivalent, get_or_generate_etag
@@ -37,7 +37,7 @@ try:
 except ImportError as e:
     raise MissingDependencyError(package="obstore") from e
 
-_SignCapableStore = Union[AzureStore, GCSStore, S3Store]
+_SignCapableStore = AzureStore | GCSStore | S3Store
 
 
 def schema_from_type(obj: Any) -> str:  # noqa: PLR0911
@@ -91,7 +91,7 @@ class ObstoreBackend(StorageBackend):
 
     driver = "obstore"
 
-    def __init__(self, key: str, fs: "Union[ObjectStore, str]", **kwargs: "Any") -> None:
+    def __init__(self, key: str, fs: "ObjectStore | str", **kwargs: "Any") -> None:
         """Initialize ObstoreBackend.
 
         Args:
@@ -104,7 +104,7 @@ class ObstoreBackend(StorageBackend):
         self.key = key
         self.options = kwargs
 
-    def get_content(self, path: "PathLike", *, options: "Optional[dict[str, Any]]" = None) -> bytes:
+    def get_content(self, path: "PathLike", *, options: "dict[str, Any] | None" = None) -> bytes:
         """Return the bytes stored at the specified location.
 
         Args:
@@ -118,7 +118,7 @@ class ObstoreBackend(StorageBackend):
         obj = self.fs.get(self._to_path(path), **supported_options)
         return obj.bytes().to_bytes()
 
-    async def get_content_async(self, path: "PathLike", *, options: "Optional[dict[str, Any]]" = None) -> bytes:
+    async def get_content_async(self, path: "PathLike", *, options: "dict[str, Any] | None" = None) -> bytes:
         """Return the bytes stored at the specified location asynchronously.
 
         Args:
@@ -137,7 +137,7 @@ class ObstoreBackend(StorageBackend):
         file_object: "FileObject",
         data: "DataLike",
         *,
-        use_multipart: "Optional[bool]" = None,
+        use_multipart: "bool | None" = None,
         chunk_size: int = 5 * 1024 * 1024,
         max_concurrency: int = 12,
     ) -> "FileObject":
@@ -178,7 +178,7 @@ class ObstoreBackend(StorageBackend):
         _ = self.fs.put(file_object.path, data, **put_params)
         info = self.fs.head(file_object.path)
         file_object.size = info.get("size", file_object.size)
-        file_object.last_modified = get_mtime_equivalent(info) or dt.datetime.now(tz=dt.timezone.utc).timestamp()
+        file_object.last_modified = get_mtime_equivalent(info) or dt.datetime.now(tz=dt.UTC).timestamp()
         file_object.etag = get_or_generate_etag(file_object, info, file_object.last_modified)
         raw_meta = info.get("metadata")
         backend_meta: dict[str, Any] = cast("dict[str, Any]", raw_meta) if isinstance(raw_meta, dict) else {}
@@ -192,7 +192,7 @@ class ObstoreBackend(StorageBackend):
         file_object: "FileObject",
         data: "AsyncDataLike",
         *,
-        use_multipart: "Optional[bool]" = None,
+        use_multipart: "bool | None" = None,
         chunk_size: int = 5 * 1024 * 1024,
         max_concurrency: int = 12,
     ) -> "FileObject":
@@ -227,7 +227,7 @@ class ObstoreBackend(StorageBackend):
         _ = await self.fs.put_async(file_object.path, data, **put_params)
         info = await self.fs.head_async(file_object.path)
         file_object.size = info.get("size", file_object.size)
-        file_object.last_modified = get_mtime_equivalent(info) or dt.datetime.now(tz=dt.timezone.utc).timestamp()
+        file_object.last_modified = get_mtime_equivalent(info) or dt.datetime.now(tz=dt.UTC).timestamp()
         file_object.etag = get_or_generate_etag(file_object, info, file_object.last_modified)
         raw_meta = info.get("metadata")
         backend_meta: dict[str, Any] = cast("dict[str, Any]", raw_meta) if isinstance(raw_meta, dict) else {}
@@ -236,7 +236,7 @@ class ObstoreBackend(StorageBackend):
 
         return file_object
 
-    def delete_object(self, paths: "Union[PathLike, Sequence[PathLike]]") -> None:
+    def delete_object(self, paths: "PathLike | Sequence[PathLike]") -> None:
         """Delete the specified paths.
 
         Args:
@@ -249,7 +249,7 @@ class ObstoreBackend(StorageBackend):
 
         self.fs.delete(path_list)
 
-    async def delete_object_async(self, paths: "Union[PathLike, Sequence[PathLike]]") -> None:
+    async def delete_object_async(self, paths: "PathLike | Sequence[PathLike]") -> None:
         """Delete the specified paths asynchronously.
 
         Args:
@@ -271,11 +271,11 @@ class ObstoreBackend(StorageBackend):
 
     def sign(
         self,
-        paths: "Union[PathLike, Sequence[PathLike]]",
+        paths: "PathLike | Sequence[PathLike]",
         *,
-        expires_in: "Optional[int]" = None,
+        expires_in: "int | None" = None,
         for_upload: bool = False,
-    ) -> "Union[str, list[str]]":
+    ) -> "str | list[str]":
         """Create a signed URL for accessing or uploading the file.
 
         Args:
@@ -319,11 +319,11 @@ class ObstoreBackend(StorageBackend):
 
     async def sign_async(
         self,
-        paths: "Union[PathLike, Sequence[PathLike]]",
+        paths: "PathLike | Sequence[PathLike]",
         *,
-        expires_in: "Optional[int]" = None,
+        expires_in: "int | None" = None,
         for_upload: bool = False,
-    ) -> "Union[str, list[str]]":
+    ) -> "str | list[str]":
         """Sign a URL for a given path asynchronously.
 
         Args:

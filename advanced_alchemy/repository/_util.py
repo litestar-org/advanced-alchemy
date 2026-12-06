@@ -2,7 +2,7 @@
 import dataclasses
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Generic, Literal, Optional, Protocol, Union, cast, get_args, get_origin, overload
+from typing import Any, Generic, Literal, Protocol, cast, get_args, get_origin, overload
 
 from sqlalchemy import (
     Column,
@@ -93,21 +93,13 @@ _EXPLICIT_NONE_UPDATE_KEY = "_aa_explicit_none_update"
 _EAGER_RELATIONSHIP_LOADERS = frozenset({"joined", "selectin", "subquery", "immediate"})
 
 WhereClauseT = ColumnExpressionArgument[bool]
-SingleLoad: TypeAlias = Union[
-    LoaderOption,
-    Literal["*"],
-    InstrumentedAttribute[Any],
-    RelationshipProperty[Any],
-    MapperProperty[Any],
-]
-LoadCollection: TypeAlias = Sequence[Union[SingleLoad, Sequence[SingleLoad]]]
+SingleLoad: TypeAlias = (
+    LoaderOption | Literal["*"] | InstrumentedAttribute[Any] | RelationshipProperty[Any] | MapperProperty[Any]
+)
+LoadCollection: TypeAlias = Sequence[SingleLoad | Sequence[SingleLoad]]
 ExecutableOptions: TypeAlias = Sequence[ExecutableOption]
-LoadSpec: TypeAlias = Union[LoadCollection, SingleLoad, ExecutableOption, ExecutableOptions]
-OrderByT: TypeAlias = Union[
-    str,
-    InstrumentedAttribute[Any],
-    RelationshipProperty[Any],
-]
+LoadSpec: TypeAlias = LoadCollection | SingleLoad | ExecutableOption | ExecutableOptions
+OrderByT: TypeAlias = str | InstrumentedAttribute[Any] | RelationshipProperty[Any]
 
 wrap_sqlalchemy_exception = _wrap_sqlalchemy_exception
 
@@ -125,7 +117,7 @@ DEFAULT_ERROR_MESSAGE_TEMPLATES: ErrorMessages = {
 
 def get_instrumented_attr(
     model: type[ModelProtocol],
-    key: Union[str, InstrumentedAttribute[Any]],
+    key: str | InstrumentedAttribute[Any],
 ) -> InstrumentedAttribute[Any]:
     """Get an instrumented attribute from a model.
 
@@ -161,7 +153,7 @@ def get_primary_key_info(
         Returns empty tuples if the model cannot be inspected (e.g., unmapped models).
     """
     try:
-        mapper: Optional[Mapper[Any]] = inspect(model)
+        mapper: Mapper[Any] | None = inspect(model)
     except NoInspectionAvailable:
         return (), ()
     else:
@@ -380,8 +372,8 @@ def supports_partial_hydration(model: type[Any]) -> bool:
 
 
 def get_abstract_loader_options(
-    loader_options: Union[LoadSpec, None],
-    default_loader_options: Union[Sequence[ExecutableOption], None] = None,
+    loader_options: LoadSpec | None,
+    default_loader_options: Sequence[ExecutableOption] | None = None,
     default_options_have_wildcards: bool = False,
     merge_with_default: bool = True,
     inherit_lazy_relationships: bool = True,
@@ -519,7 +511,7 @@ def resolve_generic_type_args(
             if origin is target_origin and has_concrete(raw_args):
                 return raw_args
             params = getattr(origin, "__parameters__", ())
-            next_mapping = {**mapping, **dict(zip(params, raw_args))}
+            next_mapping = {**mapping, **dict(zip(params, raw_args, strict=False))}
             nested = resolve_bases(origin.__dict__.get("__orig_bases__", ()), next_mapping)
             if nested:
                 return nested
@@ -640,9 +632,9 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
     """The SQLAlchemy model class this repository manages."""
     id_attribute: Any = "id"
     """Name of the unique identifier for the model."""
-    match_fields: Optional[Union[list[str], str]] = None
+    match_fields: list[str] | str | None = None
     """Default fields used for matching existing instances during upsert operations."""
-    error_messages: Optional[ErrorMessages] = None
+    error_messages: ErrorMessages | None = None
     """Default error messages for the repository."""
     wrap_exceptions: bool = True
     """Wrap SQLAlchemy exceptions in a ``RepositoryError``."""
@@ -714,7 +706,7 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
         pk_attr_names = self.pk_attr_names
         if self.has_composite_pk:
             pk_tuple = validate_composite_pk_value(pk_value, pk_attr_names, self.model_type.__name__)
-            for attr_name, val in zip(pk_attr_names, pk_tuple):
+            for attr_name, val in zip(pk_attr_names, pk_tuple, strict=False):
                 setattr(instance, attr_name, val)
             return instance
         if pk_attr_names:
@@ -725,8 +717,8 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
     @classmethod
     def get_id_attribute_value(
         cls,
-        item: Union[ModelT, type[ModelT]],
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
+        item: ModelT | type[ModelT],
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
     ) -> Any:
         """Get value of attribute named as :attr:`id_attribute` on ``item``.
 
@@ -747,7 +739,7 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
         cls,
         item_id: Any,
         item: ModelT,
-        id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
+        id_attribute: str | InstrumentedAttribute[Any] | None = None,
     ) -> ModelT:
         """Return the ``item`` after the ID is set to the appropriate attribute.
 
@@ -766,7 +758,7 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
         return item
 
     @staticmethod
-    def check_not_found(item_or_none: Optional[ModelT]) -> ModelT:
+    def check_not_found(item_or_none: ModelT | None) -> ModelT:
         """Raise :exc:`advanced_alchemy.exceptions.NotFoundError` if ``item_or_none`` is ``None``.
 
         Args:
@@ -855,7 +847,7 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
             single_pk_result: ColumnElement[bool] = pk_columns[0] == pk_value
             return single_pk_result
         pk_tuple = validate_composite_pk_value(pk_value, pk_attr_names, self.model_type.__name__)
-        return and_(*[col == val for col, val in zip(pk_columns, pk_tuple)])
+        return and_(*[col == val for col, val in zip(pk_columns, pk_tuple, strict=False)])
 
     def _get_object_ids(self, existing_objs: Sequence[ModelT]) -> list[PrimaryKeyType]:
         """Extract primary key values from a sequence of model instances."""
@@ -863,9 +855,9 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
 
     def _get_match_fields(
         self,
-        match_fields: Optional[Union[list[str], str]] = None,
-        id_attribute: Optional[str] = None,
-    ) -> Optional[list[str]]:
+        match_fields: list[str] | str | None = None,
+        id_attribute: str | None = None,
+    ) -> list[str] | None:
         """Resolve match_fields from method argument or repository default."""
         id_attribute = id_attribute or self.id_attribute
         match_fields = match_fields or self.match_fields
@@ -875,9 +867,9 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
 
     @staticmethod
     def _get_error_messages(
-        error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-        default_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
-    ) -> Optional[ErrorMessages]:
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        default_messages: ErrorMessages | EmptyType | None = Empty,
+    ) -> ErrorMessages | None:
         """Merge default and per-call error message templates."""
         if error_messages is Empty or error_messages is None:
             if isinstance(default_messages, dict) and all(
@@ -908,16 +900,16 @@ class FilterableRepository(
 
     model_type: type[ModelT]
     """The SQLAlchemy model class this repository manages."""
-    prefer_any_dialects: Optional[tuple[str, ...]] = ("postgresql", "cockroachdb", "duckdb")
+    prefer_any_dialects: tuple[str, ...] | None = ("postgresql", "cockroachdb", "duckdb")
     """List of dialects that prefer to use ``field.id = ANY(:1)`` instead of ``field.id IN (...)``."""
-    order_by: Optional[Union[list[OrderingPair], OrderingPair]] = None
+    order_by: list[OrderingPair] | OrderingPair | None = None
     """List or single :class:`~advanced_alchemy.repository.typing.OrderingPair` to use for sorting."""
     _prefer_any: bool = False
     """Whether to prefer ANY() over IN() in queries."""
     _dialect: Dialect
     """The SQLAlchemy :class:`sqlalchemy.dialects.Dialect` being used."""
 
-    def _supports_delete_returning(self, loader_options: Optional[Sequence[ExecutableOption]]) -> bool:
+    def _supports_delete_returning(self, loader_options: Sequence[ExecutableOption] | None) -> bool:
         """Return ``True`` when deleted rows can be read back with ``DELETE ... RETURNING``.
 
         Relationship loaders cannot run on a DML statement, so models that load
@@ -928,7 +920,7 @@ class FilterableRepository(
         model_cls = getattr(self, "model_type", None)
         if not isinstance(model_cls, type):
             return True
-        mapper = cast("Optional[Mapper[Any]]", inspect(model_cls, raiseerr=False))
+        mapper = cast("Mapper[Any] | None", inspect(model_cls, raiseerr=False))
         if mapper is None:
             return True
         if not getattr(mapper.local_table, "implicit_returning", True):
@@ -938,7 +930,7 @@ class FilterableRepository(
     @overload
     def _apply_filters(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
         statement: Select[Any],
     ) -> Select[Any]: ...
@@ -946,7 +938,7 @@ class FilterableRepository(
     @overload
     def _apply_filters(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
         statement: Delete,
     ) -> Delete: ...
@@ -954,22 +946,22 @@ class FilterableRepository(
     @overload
     def _apply_filters(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
-        statement: Union[ReturningDelete[tuple[ModelT]], ReturningUpdate[tuple[ModelT]]],
-    ) -> Union[ReturningDelete[tuple[ModelT]], ReturningUpdate[tuple[ModelT]]]: ...
+        statement: ReturningDelete[tuple[ModelT]] | ReturningUpdate[tuple[ModelT]],
+    ) -> ReturningDelete[tuple[ModelT]] | ReturningUpdate[tuple[ModelT]]: ...
 
     @overload
     def _apply_filters(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
         statement: Update,
     ) -> Update: ...
 
     def _apply_filters(
         self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
+        *filters: StatementFilter | ColumnElement[bool],
         apply_pagination: bool = True,
         statement: StatementTypeT,
     ) -> StatementTypeT:
@@ -1019,7 +1011,7 @@ class FilterableRepository(
     def _filter_select_by_kwargs(
         self,
         statement: StatementTypeT,
-        kwargs: Union[dict[Any, Any], Iterable[tuple[Any, Any]]],
+        kwargs: dict[Any, Any] | Iterable[tuple[Any, Any]],
     ) -> StatementTypeT:
         """Filter a statement using keyword arguments.
 
@@ -1044,10 +1036,7 @@ class FilterableRepository(
     def _apply_order_by(
         self,
         statement: StatementTypeT,
-        order_by: Union[
-            OrderingPair,
-            list[OrderingPair],
-        ],
+        order_by: OrderingPair | list[OrderingPair],
     ) -> StatementTypeT:
         """Apply ordering to a SQL statement.
 
@@ -1091,12 +1080,12 @@ class FilterableRepository(
         return statement
 
 
-def has_cursor_filter(filters: Sequence[Union[StatementFilter, ColumnElement[bool]]]) -> bool:
+def has_cursor_filter(filters: Sequence[StatementFilter | ColumnElement[bool]]) -> bool:
     """Return whether ``filters``, including FilterSet contents, contain a :class:`CursorFilter`."""
     return any(isinstance(filter_, CursorFilter) for filter_ in _expand_filtersets(filters))
 
 
-def has_offset_filter(filters: Sequence[Union[StatementFilter, ColumnElement[bool]]]) -> bool:
+def has_offset_filter(filters: Sequence[StatementFilter | ColumnElement[bool]]) -> bool:
     """Return whether ``filters``, including FilterSet contents, can yield an empty page on a non-empty set."""
     return any(
         isinstance(filter_, LimitOffsetFilter) and (filter_.offset > 0 or filter_.limit == 0)
@@ -1105,8 +1094,8 @@ def has_offset_filter(filters: Sequence[Union[StatementFilter, ColumnElement[boo
 
 
 def order_cursor_filter_last(
-    filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-) -> list[Union[StatementFilter, ColumnElement[bool]]]:
+    filters: Sequence[StatementFilter | ColumnElement[bool]],
+) -> list[StatementFilter | ColumnElement[bool]]:
     """Validate cursor pagination and move the :class:`CursorFilter` after every other filter.
 
     The cursor filter owns ordering and limits, so it cannot be combined with
@@ -1300,11 +1289,11 @@ def _canonicalize_cache_key_value(value: Any) -> Any:
 
 
 def _expand_filtersets(
-    filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-) -> list[Union[StatementFilter, ColumnElement[bool]]]:
+    filters: Sequence[StatementFilter | ColumnElement[bool]],
+) -> list[StatementFilter | ColumnElement[bool]]:
     from advanced_alchemy.filters import FilterSet
 
-    expanded: list[Union[StatementFilter, ColumnElement[bool]]] = []
+    expanded: list[StatementFilter | ColumnElement[bool]] = []
     for filter_ in filters:
         if isinstance(filter_, FilterSet):
             expanded.extend(filter_.to_statement_filters())
@@ -1377,14 +1366,14 @@ def _build_cache_key(  # pyright: ignore[reportUnusedFunction]
     model_name: str,
     version_token: str,
     method: str,
-    filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
+    filters: Sequence[StatementFilter | ColumnElement[bool]],
     kwargs: dict[str, Any],
-    order_by: Optional[Union[list[OrderingPair], OrderingPair]],
+    order_by: list[OrderingPair] | OrderingPair | None,
     execution_options: dict[str, Any],
     uniquify: bool,
-    count_with_window_function: Optional[bool] = None,
-    bind_group: Optional[str] = None,
-) -> Optional[str]:
+    count_with_window_function: bool | None = None,
+    bind_group: str | None = None,
+) -> str | None:
     """Build a stable cache key for list/list_and_count operations.
 
     Returns None if the query specification includes non-cacheable filter
@@ -1400,7 +1389,7 @@ def _build_cache_key(  # pyright: ignore[reportUnusedFunction]
             return None
         normalized_filters.append({"type": filter_.__class__.__name__, "data": _normalize_cache_key_value(filter_)})
 
-    normalized_order_by: Optional[list[Any]] = None
+    normalized_order_by: list[Any] | None = None
     if order_by is not None:
         order_items = order_by if isinstance(order_by, list) else [order_by]
         normalized_order_by = []

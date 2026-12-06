@@ -261,7 +261,7 @@ def test_to_schema_with_cattrs_handles_scalar_column_types() -> None:
     from advanced_alchemy.service._util import ResultConverter
 
     record_id = uuid.uuid4()
-    created_at = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+    created_at = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
     loaded = {
         "id": record_id,
         "created_at": created_at,

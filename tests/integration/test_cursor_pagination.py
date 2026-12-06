@@ -22,7 +22,7 @@ KEY_CASE_IDS = ["name", "dob-nullable", "created-at"]
 
 
 def _add_authors(session: Union[Session, AsyncSession], model: type[Any]) -> None:
-    base = dt.datetime(2026, 3, 1, tzinfo=dt.timezone.utc)
+    base = dt.datetime(2026, 3, 1, tzinfo=dt.UTC)
     session.add_all(
         model(
             name=f"cursor-{index % 3}",

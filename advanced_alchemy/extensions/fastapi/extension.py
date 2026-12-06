@@ -2,7 +2,6 @@ from collections.abc import Sequence
 from typing import (
     TYPE_CHECKING,
     Any,
-    Optional,
     Union,
     cast,
     overload,
@@ -87,8 +86,8 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
 
     def __init__(
         self,
-        config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig, Sequence[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]]",
-        app: "Optional[FastAPI]" = None,
+        config: "SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | Sequence[SQLAlchemyAsyncConfig | SQLAlchemySyncConfig]",
+        app: "FastAPI | None" = None,
     ) -> None:
         super().__init__(config, app)
 
@@ -106,13 +105,13 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         self,
         service_class: type["AsyncServiceT_co"],  # pyright: ignore
         /,
-        key: "Optional[str]" = None,
-        statement: "Optional[Select[Any]]" = None,
-        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-        load: "Optional[LoadSpec]" = None,
-        execution_options: "Optional[dict[str, Any]]" = None,
-        uniquify: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
+        key: "str | None" = None,
+        statement: "Select[Any] | None" = None,
+        error_messages: "ErrorMessages | EmptyType | None" = Empty,
+        load: "LoadSpec | None" = None,
+        execution_options: "dict[str, Any] | None" = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
     ) -> "Callable[..., AsyncGenerator[AsyncServiceT_co, None]]": ...
 
     @overload
@@ -120,13 +119,13 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         self,
         service_class: type["SyncServiceT_co"],  # pyright: ignore
         /,
-        key: "Optional[str]" = None,
-        statement: "Optional[Select[Any]]" = None,
-        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-        load: "Optional[LoadSpec]" = None,
-        execution_options: "Optional[dict[str, Any]]" = None,
-        uniquify: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
+        key: "str | None" = None,
+        statement: "Select[Any] | None" = None,
+        error_messages: "ErrorMessages | EmptyType | None" = Empty,
+        load: "LoadSpec | None" = None,
+        execution_options: "dict[str, Any] | None" = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
     ) -> "Callable[..., Generator[SyncServiceT_co, None, None]]": ...
 
     @overload
@@ -134,7 +133,7 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         self,
         service_class: type["AsyncQueryServiceT_co"],  # pyright: ignore
         /,
-        key: "Optional[str]" = None,
+        key: "str | None" = None,
     ) -> "Callable[..., AsyncGenerator[AsyncQueryServiceT_co, None]]": ...
 
     @overload
@@ -142,7 +141,7 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         self,
         service_class: type["SyncQueryServiceT_co"],  # pyright: ignore
         /,
-        key: "Optional[str]" = None,
+        key: "str | None" = None,
     ) -> "Callable[..., Generator[SyncQueryServiceT_co, None, None]]": ...
 
     @overload
@@ -150,14 +149,14 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         self,
         service_class: type["ServiceGroupT"],  # pyright: ignore
         /,
-        key: "Optional[str]" = None,
-        statement: "Optional[Select[Any]]" = None,
-        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-        load: "Optional[LoadSpec]" = None,
-        execution_options: "Optional[dict[str, Any]]" = None,
-        uniquify: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-    ) -> "Callable[..., Union[AsyncGenerator[ServiceGroupT, None], Generator[ServiceGroupT, None, None]]]": ...
+        key: "str | None" = None,
+        statement: "Select[Any] | None" = None,
+        error_messages: "ErrorMessages | EmptyType | None" = Empty,
+        load: "LoadSpec | None" = None,
+        execution_options: "dict[str, Any] | None" = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
+    ) -> "Callable[..., AsyncGenerator[ServiceGroupT, None] | Generator[ServiceGroupT, None, None]]": ...
 
     def provide_service(  # pragma: no cover
         self,
@@ -171,14 +170,14 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
             ]
         ],
         /,
-        key: "Optional[str]" = None,
-        statement: "Optional[Select[Any]]" = None,
-        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
-        load: "Optional[LoadSpec]" = None,
-        execution_options: "Optional[dict[str, Any]]" = None,
-        uniquify: Optional[bool] = None,
-        count_with_window_function: Optional[bool] = None,
-    ) -> "Callable[..., Union[AsyncGenerator[Union[AsyncServiceT_co, AsyncQueryServiceT_co, ServiceGroupT], None], Generator[Union[SyncServiceT_co, SyncQueryServiceT_co, ServiceGroupT], None, None]]]":
+        key: "str | None" = None,
+        statement: "Select[Any] | None" = None,
+        error_messages: "ErrorMessages | EmptyType | None" = Empty,
+        load: "LoadSpec | None" = None,
+        execution_options: "dict[str, Any] | None" = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
+    ) -> "Callable[..., AsyncGenerator[AsyncServiceT_co | AsyncQueryServiceT_co | ServiceGroupT, None] | Generator[SyncServiceT_co | SyncQueryServiceT_co | ServiceGroupT, None, None]]":
         """Provides a service or ServiceGroup instance for dependency injection.
 
         Args:
@@ -197,7 +196,7 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
         from advanced_alchemy.extensions.fastapi.providers import provide_service as _provide_service
 
         return cast(
-            "Callable[..., Union[AsyncGenerator[Union[AsyncServiceT_co, AsyncQueryServiceT_co, ServiceGroupT], None], Generator[Union[SyncServiceT_co, SyncQueryServiceT_co, ServiceGroupT], None, None]]]",
+            "Callable[..., AsyncGenerator[AsyncServiceT_co | AsyncQueryServiceT_co | ServiceGroupT, None] | Generator[SyncServiceT_co | SyncQueryServiceT_co | ServiceGroupT, None, None]]",
             cast("Any", _provide_service)(
                 service_class,
                 extension=self,
@@ -215,7 +214,7 @@ class AdvancedAlchemy(StarletteAdvancedAlchemy):
     def provide_filters(  # pragma: no cover
         config: "FilterConfig",
         /,
-        dep_defaults: "Optional[DependencyDefaults]" = None,
+        dep_defaults: "DependencyDefaults | None" = None,
     ) -> "Callable[..., list[filters.FilterTypes]]":
         """Provides filters for dependency injection.
 

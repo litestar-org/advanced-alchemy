@@ -2,7 +2,7 @@
 
 import datetime as dt
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Optional, cast
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -44,7 +44,7 @@ from advanced_alchemy.utils.singleton import SingletonMeta
 pytestmark = pytest.mark.unit
 
 
-class StatusChoice(str, Enum):
+class StatusChoice(StrEnum):
     ACTIVE = "active"
     PENDING = "pending"
 

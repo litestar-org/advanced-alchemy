@@ -7,7 +7,7 @@
 # ]
 # ///
 import datetime as dt
-from typing import Annotated, Optional
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI
@@ -48,7 +48,7 @@ class AuthorModel(base.UUIDBase):
     # we can optionally provide the table name instead of auto-generating it
     __tablename__ = "author"
     name: Mapped[str]
-    dob: Mapped[Optional[dt.date]]
+    dob: Mapped[dt.date | None]
     books: Mapped[list[BookModel]] = relationship(
         back_populates="author", lazy="selectin", cascade="all, delete-orphan", uselist=True
     )
@@ -106,22 +106,22 @@ class AuthorBooks(BaseModel):
 
 
 class Author(BaseModel):
-    id: Optional[UUID]
+    id: UUID | None
     name: str
-    dob: Optional[dt.date]
+    dob: dt.date | None
     books: list[AuthorBooks]
 
 
 class AuthorCreate(BaseModel):
     name: str
-    dob: Optional[dt.date] = None
-    books: Optional[list[str]] = None
+    dob: dt.date | None = None
+    books: list[str] | None = None
 
 
 class AuthorUpdate(BaseModel):
-    name: Optional[str] = None
-    dob: Optional[dt.date] = None
-    books: Optional[list[str]] = None
+    name: str | None = None
+    dob: dt.date | None = None
+    books: list[str] | None = None
 
 
 @author_router.get(path="/authors", response_model=service.OffsetPagination[Author])

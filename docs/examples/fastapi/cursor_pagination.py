@@ -4,7 +4,7 @@ import os
 import tempfile
 from http import HTTPStatus
 from pathlib import Path
-from typing import Annotated, Optional, Union
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -135,9 +135,9 @@ def main() -> None:
                     raise RuntimeError(msg)
 
             names: list[str] = []
-            cursor: Optional[str] = None
+            cursor: str | None = None
             while True:
-                params: dict[str, Union[str, int]] = {"orderBy": "name", "pageSize": 2}
+                params: dict[str, str | int] = {"orderBy": "name", "pageSize": 2}
                 if cursor:
                     params["cursor"] = cursor
                 page = client.get("/events", params=params).json()

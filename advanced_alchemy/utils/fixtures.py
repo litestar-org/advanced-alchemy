@@ -10,7 +10,7 @@ import zipfile
 import zlib
 from collections.abc import AsyncIterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal
 
 from advanced_alchemy.utils.deprecation import deprecated
 from advanced_alchemy.utils.serialization import decode_json, encode_json
@@ -19,10 +19,9 @@ from advanced_alchemy.utils.sync_tools import async_
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Generator, Iterable, Iterator
     from contextlib import AbstractContextManager
-    from typing import IO, BinaryIO, TextIO
+    from typing import IO, BinaryIO, TextIO, TypeGuard
 
     from anyio import Path as AsyncPath
-    from typing_extensions import TypeGuard
 
 __all__ = (
     "FixtureCompression",
@@ -49,7 +48,7 @@ _TEXT_ENCODING = "utf-8-sig"
 _READ_ERRORS = (OSError, zipfile.BadZipFile, gzip.BadGzipFile, EOFError, zlib.error)
 
 
-def open_fixture_sync(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> Any:
+def open_fixture_sync(fixtures_path: "Path | AsyncPath", fixture_name: str) -> Any:
     """Load a JSON, JSONL, or CSV fixture synchronously.
 
     Supports plain files, gzip-compressed files (``.gz``), and zip archives (``.zip``).
@@ -88,7 +87,7 @@ def open_fixture_sync(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str
     return [record for fixture_file in files for record in fixture_file.iter_records()]
 
 
-async def open_fixture_async(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> Any:
+async def open_fixture_async(fixtures_path: "Path | AsyncPath", fixture_name: str) -> Any:
     """Load a JSON, JSONL, or CSV fixture asynchronously.
 
     Offloads synchronous fixture resolution, decompression, and parsing to a
@@ -119,7 +118,7 @@ async def open_fixture_async(fixtures_path: "Union[Path, AsyncPath]", fixture_na
 
 
 @deprecated("1.13.0", removal_in="2.0", alternative="open_fixture_sync", kind="function")
-def open_fixture(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> Any:
+def open_fixture(fixtures_path: "Path | AsyncPath", fixture_name: str) -> Any:
     """Load a JSON, JSONL, or CSV fixture synchronously.
 
     Deprecated since 1.13.0 and scheduled for removal in 2.0. Use
@@ -143,7 +142,7 @@ def open_fixture(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> 
 
 
 def iter_fixture_sync(
-    fixtures_path: "Union[Path, AsyncPath]", fixture_name: str, *, batch_size: int = 1000
+    fixtures_path: "Path | AsyncPath", fixture_name: str, *, batch_size: int = 1000
 ) -> "Iterator[list[Any]]":
     """Stream decoded fixture records in non-empty batches synchronously.
 
@@ -173,7 +172,7 @@ def iter_fixture_sync(
 
 
 async def iter_fixture_async(
-    fixtures_path: "Union[Path, AsyncPath]", fixture_name: str, *, batch_size: int = 1000
+    fixtures_path: "Path | AsyncPath", fixture_name: str, *, batch_size: int = 1000
 ) -> "AsyncIterator[list[Any]]":
     """Stream decoded fixture records in non-empty batches asynchronously.
 
@@ -213,14 +212,14 @@ async def iter_fixture_async(
 
 
 def write_fixture_sync(
-    fixtures_path: "Union[Path, AsyncPath]",
+    fixtures_path: "Path | AsyncPath",
     fixture_name: str,
     records: "Iterable[Any]",
     *,
     file_format: FixtureFormat = "json",
-    compression: "Optional[FixtureCompression]" = None,
-    max_bytes: "Optional[int]" = None,
-    max_records: "Optional[int]" = None,
+    compression: "FixtureCompression | None" = None,
+    max_bytes: "int | None" = None,
+    max_records: "int | None" = None,
 ) -> "list[Path]":
     """Write fixture records synchronously in JSON, JSONL, or CSV format.
 
@@ -277,14 +276,14 @@ def write_fixture_sync(
 
 
 async def write_fixture_async(
-    fixtures_path: "Union[Path, AsyncPath]",
+    fixtures_path: "Path | AsyncPath",
     fixture_name: str,
-    records: "Union[Iterable[Any], AsyncIterable[Any]]",
+    records: "Iterable[Any] | AsyncIterable[Any]",
     *,
     file_format: FixtureFormat = "json",
-    compression: "Optional[FixtureCompression]" = None,
-    max_bytes: "Optional[int]" = None,
-    max_records: "Optional[int]" = None,
+    compression: "FixtureCompression | None" = None,
+    max_bytes: "int | None" = None,
+    max_records: "int | None" = None,
     batch_size: int = 1000,
 ) -> "list[Path]":
     """Write fixture records asynchronously in JSON, JSONL, or CSV format.
@@ -373,8 +372,8 @@ class _FixtureFile:
         path: "Path",
         fixture_name: str,
         file_format: FixtureFormat,
-        compression: "Optional[FixtureCompression]",
-        shard_index: "Optional[int]",
+        compression: "FixtureCompression | None",
+        shard_index: "int | None",
     ) -> None:
         """Initialize a fixture file descriptor.
 
@@ -546,7 +545,7 @@ class _FixtureLocator:
         return base_path / relative.parent, relative.name
 
     @staticmethod
-    def next_batch(batches: "Iterator[list[Any]]") -> "Optional[list[Any]]":
+    def next_batch(batches: "Iterator[list[Any]]") -> "list[Any] | None":
         """Return the next batch from a batch iterator, or ``None`` when exhausted.
 
         Args:
@@ -558,7 +557,7 @@ class _FixtureLocator:
         return next(batches, None)
 
     @staticmethod
-    def path_identity(path: "Path") -> "Union[tuple[int, int], str]":
+    def path_identity(path: "Path") -> "tuple[int, int] | str":
         """Return a filesystem identity key for deduplicating equivalent paths.
 
         Args:
@@ -630,7 +629,7 @@ class _FixtureLocator:
         """
         if not self.base_path.is_dir():
             return []
-        seen: set[Union[tuple[int, int], str]] = set()
+        seen: set[tuple[int, int] | str] = set()
         paths: list[Path] = []
         for file_format in _FORMAT_PRIORITY:
             for fixture_file in [*self._unsharded_candidates(file_format), *self._shard_matches(file_format)]:
@@ -650,7 +649,7 @@ class _FixtureLocator:
             list[_FixtureFile]: Existing deduplicated candidate fixture files.
         """
         upper_name = self.fixture_name.upper()
-        variants: list[tuple[str, Optional[FixtureCompression]]] = [
+        variants: list[tuple[str, FixtureCompression | None]] = [
             (f"{self.fixture_name}.{file_format}", None),
         ]
         if file_format == "csv":
@@ -660,7 +659,7 @@ class _FixtureLocator:
             variants.append((f"{self.fixture_name}.{file_format}{suffix}", comp))
 
         candidates: list[_FixtureFile] = []
-        seen: set[Union[tuple[int, int], str]] = set()
+        seen: set[tuple[int, int] | str] = set()
         for name, compression in variants:
             path = self.base_path / name
             if not path.is_file():
@@ -688,7 +687,7 @@ class _FixtureLocator:
             rf"\.(?P<index>\d+)\.(?P<fmt>json|jsonl|csv)(?P<comp>\.gz|\.zip)?$"
         )
         matches: list[_FixtureFile] = []
-        seen: set[Union[tuple[int, int], str]] = set()
+        seen: set[tuple[int, int] | str] = set()
         for path in sorted(self.base_path.iterdir()):
             match = pattern.match(path.name)
             if match is None or match["fmt"] != file_format or not self._is_canonical_index(match["index"]):
@@ -808,9 +807,9 @@ class _FixtureWriter:
         fixture_name: str,
         *,
         file_format: FixtureFormat,
-        compression: "Optional[FixtureCompression]",
-        max_bytes: "Optional[int]",
-        max_records: "Optional[int]",
+        compression: "FixtureCompression | None",
+        max_bytes: "int | None",
+        max_records: "int | None",
     ) -> None:
         """Initialize a streaming fixture writer and validate options before disk access.
 
@@ -841,20 +840,20 @@ class _FixtureWriter:
         self.display_name = fixture_name
         self.base_path, self.fixture_name = _FixtureLocator.split_target(base_path, fixture_name)
         self.file_format: FixtureFormat = file_format
-        self.compression: Optional[FixtureCompression] = compression
+        self.compression: FixtureCompression | None = compression
         self.max_bytes = max_bytes
         self.max_records = max_records
         self.base_path.mkdir(parents=True, exist_ok=True)
-        self._archive: Optional[zipfile.ZipFile] = None
+        self._archive: zipfile.ZipFile | None = None
         self._closed = False
         self._final_paths: list[Path] = []
         self._force_rollover = False
-        self._header: Optional[list[Any]] = None
+        self._header: list[Any] | None = None
         self._pending = 0
-        self._raw: Optional[BinaryIO] = None
+        self._raw: BinaryIO | None = None
         self._record_count = 0
         self._shard_records = 0
-        self._sink: Optional[Union[IO[bytes], gzip.GzipFile]] = None
+        self._sink: IO[bytes] | gzip.GzipFile | None = None
         self._temp_paths: list[Path] = []
 
     @property
@@ -918,7 +917,7 @@ class _FixtureWriter:
             self._open_shard()
         self._close_shard()
         stale_paths = _FixtureLocator(self.base_path, self.fixture_name).existing_paths()
-        for temp, final in zip(self._temp_paths, self._final_paths):
+        for temp, final in zip(self._temp_paths, self._final_paths, strict=False):
             temp.replace(final)
         final_set = set(self._final_paths)
         final_identities = {_FixtureLocator.path_identity(final) for final in self._final_paths if final.exists()}
@@ -1028,7 +1027,7 @@ class _FixtureWriter:
         csv.writer(buffer).writerow(values)
         return buffer.getvalue()
 
-    def _require_sink(self) -> "Union[IO[bytes], gzip.GzipFile]":
+    def _require_sink(self) -> "IO[bytes] | gzip.GzipFile":
         """Return the active byte sink handle or raise if the writer is closed."""
         if self._sink is None:
             msg = "Fixture writer is closed"

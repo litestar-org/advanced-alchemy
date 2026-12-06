@@ -2,17 +2,16 @@
 
 import functools
 from abc import ABC
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, Union, cast
 
 from sqlalchemy import ColumnElement, Integer, Select, and_, false, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.orm import InstrumentedAttribute
-from typing_extensions import TypeAlias
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, InvalidCursorError, MissingDependencyError
 from advanced_alchemy.filters._base import (
@@ -44,7 +43,7 @@ __all__ = (
 )
 
 _SortOrder: TypeAlias = Literal["asc", "desc"]
-_NullsOrder: TypeAlias = Optional[Literal["first", "last"]]
+_NullsOrder: TypeAlias = Literal["first", "last"] | None
 _KeysetTerm: TypeAlias = Union[bool, "ColumnElement[bool]"]
 
 _CURSOR_KEY_PAIR_LENGTH = 2
@@ -243,9 +242,9 @@ class CursorFilter(PaginationFilter):
     """Declared ordering keys, without the appended primary key."""
     limit: int
     """Page size."""
-    cursor: Optional[str]
+    cursor: str | None
     """Token this page continues from."""
-    ttl: Union[float, timedelta, None]
+    ttl: float | timedelta | None
     """Lifetime of issued tokens."""
     encrypted: bool
     """Whether issued tokens are encrypted."""
@@ -254,10 +253,10 @@ class CursorFilter(PaginationFilter):
         self,
         keys: CursorKeys,
         limit: int,
-        cursor: Optional[str] = None,
-        secret: Union[str, bytes, None] = None,
+        cursor: str | None = None,
+        secret: str | bytes | None = None,
         *,
-        ttl: Union[float, timedelta, None] = None,
+        ttl: float | timedelta | None = None,
         encrypted: bool = False,
     ) -> None:
         self.keys = normalize_cursor_keys(keys)
@@ -265,7 +264,7 @@ class CursorFilter(PaginationFilter):
         if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
             msg = "limit must be a positive integer"
             raise ValueError(msg)
-        self._secret: Optional[bytes] = secret.encode("utf-8") if isinstance(secret, str) else secret
+        self._secret: bytes | None = secret.encode("utf-8") if isinstance(secret, str) else secret
         if self._secret == b"":
             msg = "a provided secret must not be empty"
             raise ValueError(msg)
@@ -280,9 +279,9 @@ class CursorFilter(PaginationFilter):
         self.ttl = ttl
         self.encrypted = bool(encrypted)
         self._fingerprint = _cursor_fingerprint(tuple(key.identity for key in self.keys))
-        self._values: Optional[tuple[Any, ...]] = None
+        self._values: tuple[Any, ...] | None = None
         self._backward = False
-        self._bound_model: Optional[Any] = None
+        self._bound_model: Any | None = None
         if cursor is not None:
             decoded = decode_cursor(
                 cursor, self._fingerprint, secret=self._secret, ttl=self.ttl, encrypted=self.encrypted
@@ -356,12 +355,12 @@ class CursorFilter(PaginationFilter):
             if self._backward and nulls is not None:
                 nulls = "last" if nulls == "first" else "first"
             effective.append((key.attr_key, ascending, nulls if nulls is not None else "first"))
-        processors: list[Optional[Callable[[Any], Any]]] = [
+        processors: list[Callable[[Any], Any] | None] = [
             key.column.type.bind_processor(_STORAGE_DIALECT) if key.enum_class is not None else None for key in resolved
         ]
 
         def compare(left: "Sequence[Any]", right: "Sequence[Any]") -> int:
-            for (_, ascending, nulls), lv, rv in zip(effective, left, right):
+            for (_, ascending, nulls), lv, rv in zip(effective, left, right, strict=False):
                 if lv is None or rv is None:
                     if lv is None and rv is None:
                         continue
@@ -374,7 +373,7 @@ class CursorFilter(PaginationFilter):
         def stored(values: "Sequence[Any]") -> "list[Any]":
             return [
                 processor(value) if processor is not None and isinstance(value, Enum) else value
-                for processor, value in zip(processors, values)
+                for processor, value in zip(processors, values, strict=False)
             ]
 
         def row_values(item: Any) -> "list[Any]":
@@ -386,7 +385,7 @@ class CursorFilter(PaginationFilter):
             ordered = [item for item in ordered if compare(row_values(item), bound) > 0]
         return ordered[: self.limit + 1]
 
-    def build_page(self, rows: "Sequence[Any]", *, model: Optional[Any] = None) -> "CursorPagination[Any]":
+    def build_page(self, rows: "Sequence[Any]", *, model: Any | None = None) -> "CursorPagination[Any]":
         """Drop the extra row, restore declared order, and mint adjacent-page tokens.
 
         Args:
@@ -452,7 +451,7 @@ class CursorFilter(PaginationFilter):
             msg = "Invalid pagination cursor: ordering mismatch"
             raise InvalidCursorError(msg)
         coerced: list[Any] = []
-        for key, value in zip(resolved, values):
+        for key, value in zip(resolved, values, strict=False):
             if value is None:
                 if not key.nullable:
                     msg = "Invalid pagination cursor: ordering mismatch"
@@ -482,7 +481,7 @@ class CursorFilter(PaginationFilter):
     ) -> _KeysetTerm:
         """Build ``aoe(k1) AND (after(k1) OR (aoe(k2) AND (after(k2) OR ...)))`` for the effective order."""
         parts: list[tuple[_KeysetTerm, _KeysetTerm]] = []
-        for (key, ascending, nulls), value in zip(effective, values):
+        for (key, ascending, nulls), value in zip(effective, values, strict=False):
             column = key.column
             after: _KeysetTerm
             at_or_after: _KeysetTerm
@@ -544,8 +543,8 @@ class _ResolvedKey:
     sort_order: _SortOrder
     nulls: _NullsOrder
     nullable: bool
-    enum_class: "Optional[type[Enum]]"
-    python_type: Optional[type[Any]]
+    enum_class: "type[Enum] | None"
+    python_type: type[Any] | None
     integer: bool
 
 
@@ -596,7 +595,7 @@ def _resolved_key(model: Any, prop: Any, sort_order: _SortOrder, nulls: _NullsOr
     )
 
 
-def _column_python_type(column_type: Any) -> Optional[type[Any]]:
+def _column_python_type(column_type: Any) -> type[Any] | None:
     try:
         python_type = column_type.python_type
     except (AttributeError, NotImplementedError):
@@ -604,7 +603,7 @@ def _column_python_type(column_type: Any) -> Optional[type[Any]]:
     return python_type if isinstance(python_type, type) else None
 
 
-def _value_matches_type(value: Any, python_type: Optional[type[Any]]) -> bool:
+def _value_matches_type(value: Any, python_type: type[Any] | None) -> bool:
     if python_type is None:
         return True
     if isinstance(value, bool):
@@ -635,13 +634,13 @@ def _fold_or(left: _KeysetTerm, right: _KeysetTerm) -> _KeysetTerm:
     return or_(left, right)
 
 
-def _row_model(row: object) -> Optional[type[Any]]:
+def _row_model(row: object) -> type[Any] | None:
     return type(row) if inspect(type(row), raiseerr=False) is not None else None
 
 
 def _token_values(row: object, resolved: "tuple[_ResolvedKey, ...]") -> "list[Any]":
     values = [_row_value(row, key.attr_key) for key in resolved]
-    for key, value in zip(resolved, values):
+    for key, value in zip(resolved, values, strict=False):
         if isinstance(value, Enum) and key.enum_class is None:
             msg = (
                 f"Cursor key {key.attr_key!r} holds Enum values but its column type does not name the Enum class; "
@@ -653,7 +652,7 @@ def _token_values(row: object, resolved: "tuple[_ResolvedKey, ...]") -> "list[An
 
 def _row_value(row: object, key: str) -> Any:
     source: object = row
-    mapping: Optional[Mapping[str, Any]] = (
+    mapping: Mapping[str, Any] | None = (
         cast("Mapping[str, Any]", row) if isinstance(row, Mapping) else getattr(row, "_mapping", None)
     )
     try:
@@ -666,9 +665,9 @@ def _row_value(row: object, key: str) -> Any:
 def _rebuild_cursor_filter(
     keys: "tuple[CursorKey, ...]",
     limit: int,
-    cursor: Optional[str],
-    secret: Optional[bytes],
-    ttl: Union[float, timedelta, None],
+    cursor: str | None,
+    secret: bytes | None,
+    ttl: float | timedelta | None,
     encrypted: bool,
 ) -> CursorFilter:
     return CursorFilter(keys, limit, cursor, secret, ttl=ttl, encrypted=encrypted)
