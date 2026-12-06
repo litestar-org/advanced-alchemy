@@ -33,6 +33,7 @@ from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config import EngineConfig as _EngineConfig
 from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemyAsyncConfig
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
+from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
@@ -205,9 +206,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
 
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
         async def on_request(request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
-            session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
-            if session is None:
-                setattr(request.ctx, self.session_key, self.get_session())
+            self.get_session_from_request(request)
 
         @self.app.middleware("response")  # pyright: ignore[reportUnknownMemberType]
         async def on_response(request: Request, response: BaseHTTPResponse) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -301,7 +300,13 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         Returns:
             SessionT: The session associated with the request.
         """
-        return cast("AsyncSession", getattr(request.ctx, self.session_key, None))  # pragma: no cover
+        session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            reset_routing_context()
+            session_maker = self.get_sessionmaker_from_request(request) or self.create_session_maker()
+            session = session_maker()
+            setattr(request.ctx, self.session_key, session)
+        return session
 
     async def close_engine(self) -> None:  # pragma: no cover
         """Close the engine."""
@@ -417,9 +422,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
 
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
         async def on_request(request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
-            session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
-            if session is None:
-                setattr(request.ctx, self.session_key, self.get_session())
+            self.get_session_from_request(request)
 
         @self.app.middleware("response")  # pyright: ignore[reportUnknownMemberType]
         async def on_response(request: Request, response: BaseHTTPResponse) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -512,7 +515,13 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Returns:
             SessionT: The session associated with the request.
         """
-        return cast("Session", getattr(request.ctx, self.session_key, None))  # pragma: no cover
+        session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            reset_routing_context()
+            session_maker = self.get_sessionmaker_from_request(request) or self.create_session_maker()
+            session = session_maker()
+            setattr(request.ctx, self.session_key, session)
+        return session
 
     async def close_engine(self) -> None:  # pragma: no cover
         """Close the engine."""

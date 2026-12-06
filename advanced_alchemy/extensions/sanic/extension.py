@@ -1,12 +1,11 @@
 from collections.abc import AsyncGenerator, Generator, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union, overload
 
 from sanic import Request, Sanic
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, MissingDependencyError
 from advanced_alchemy.extensions.sanic.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
-from advanced_alchemy.routing.context import reset_routing_context
 
 try:
     from sanic_ext import Extend
@@ -195,12 +194,7 @@ class AdvancedAlchemy(Extension):  # type: ignore[no-untyped-call]  # pyright: i
         Returns:
             The session for the request and config.
         """
-        session = getattr(request.ctx, config.session_key, None)
-        if session is None:
-            reset_routing_context()
-            session = config.get_session()
-            setattr(request.ctx, config.session_key, session)
-        return cast("Union[Session, AsyncSession]", session)
+        return config.get_session_from_request(request)
 
     def get_session(
         self, request: "Request", key: Optional[str] = None

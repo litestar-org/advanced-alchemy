@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Union, cast
 from unittest.mock import MagicMock
@@ -8,13 +10,19 @@ import pytest
 from pytest import FixtureRequest
 from pytest_mock import MockerFixture
 from sanic import HTTPResponse, Request, Sanic
+from sanic_ext import Extend
 from sanic_testing.testing import SanicTestClient  # type: ignore[import-untyped]
-from sqlalchemy import Engine
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import Engine, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 from typing_extensions import assert_type
 
-from advanced_alchemy.extensions.sanic import AdvancedAlchemy, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
+from advanced_alchemy.extensions.sanic import (
+    AdvancedAlchemy,
+    EngineConfig,
+    SQLAlchemyAsyncConfig,
+    SQLAlchemySyncConfig,
+)
 from advanced_alchemy.extensions.sanic.config import _make_unique_context_key
 
 AnyConfig = Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]
@@ -24,6 +32,9 @@ AnyConfig = Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]
 def app(monkeypatch: pytest.MonkeyPatch) -> Sanic[Any, Any]:
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setattr(Extend, "_pre_registry", [])
+    monkeypatch.setattr(Sanic, "test_mode", True)
+    Sanic._app_registry.clear()
     return Sanic("TestSanic")
 
 
@@ -118,6 +129,178 @@ def test_inject_engine(app: Sanic[Any, Any], alchemy: AdvancedAlchemy) -> None:
 
     client = SanicTestClient(app=app)
     assert client.get("/")[1].status == 200  # pyright: ignore[reportOptionalMemberAccess,reportUnknownMemberType]
+
+
+def test_request_ctx_stores_real_async_session(app: Sanic[Any, Any], async_config: SQLAlchemyAsyncConfig) -> None:
+    """Verify async request middleware stores an AsyncSession on request.ctx and injects it via DI."""
+    alchemy = AdvancedAlchemy(sqlalchemy_config=async_config)
+    alchemy.register(app)
+    seen: dict[str, Any] = {}
+
+    @app.get("/async-session")  # type: ignore[misc]
+    async def handler(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        ctx_session = getattr(request.ctx, async_config.session_key)
+        seen["ctx_session"] = ctx_session
+        seen["injected_session"] = db_session
+        seen["helper_session"] = alchemy.get_async_session(request)
+        return HTTPResponse(status=200)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/async-session")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert isinstance(seen["ctx_session"], AsyncSession)
+    assert seen["injected_session"] is seen["ctx_session"]
+    assert seen["helper_session"] is seen["ctx_session"]
+
+
+def test_request_ctx_stores_real_sync_session(app: Sanic[Any, Any], sync_config: SQLAlchemySyncConfig) -> None:
+    """Verify sync request middleware stores a Session on request.ctx and injects it via DI."""
+    alchemy = AdvancedAlchemy(sqlalchemy_config=sync_config)
+    alchemy.register(app)
+    seen: dict[str, Any] = {}
+
+    @app.get("/sync-session")  # type: ignore[misc]
+    async def handler(request: Request, db_session: Session) -> HTTPResponse:
+        ctx_session = getattr(request.ctx, sync_config.session_key)
+        seen["ctx_session"] = ctx_session
+        seen["injected_session"] = db_session
+        seen["helper_session"] = alchemy.get_sync_session(request)
+        return HTTPResponse(status=200)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/sync-session")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert isinstance(seen["ctx_session"], Session)
+    assert seen["injected_session"] is seen["ctx_session"]
+    assert seen["helper_session"] is seen["ctx_session"]
+
+
+def test_get_session_from_request_fallback_creates_real_session(alchemy: AdvancedAlchemy, config: AnyConfig) -> None:
+    """Verify AdvancedAlchemy.get_session creates a real session when request.ctx has none."""
+    fake_request = SimpleNamespace(ctx=SimpleNamespace(), app=SimpleNamespace(ctx=SimpleNamespace()))
+    session = alchemy.get_session(cast("Request", fake_request))
+    expected_type = AsyncSession if isinstance(config, SQLAlchemyAsyncConfig) else Session
+    assert isinstance(session, expected_type)
+    assert getattr(fake_request.ctx, config.session_key) is session
+
+
+def test_async_autocommit_and_rollback(app: Sanic[Any, Any], tmp_path: Path) -> None:
+    """Verify async session_handler commits on 2xx and rolls back on error or exception."""
+    db_path = tmp_path / "sanic_async.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{db_path}",
+        commit_mode="autocommit",
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+
+    @app.post("/ok")  # type: ignore[misc]
+    async def create_ok(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        await db_session.execute(text("INSERT INTO items (name) VALUES ('committed')"))
+        return HTTPResponse(status=201)
+
+    @app.post("/fail")  # type: ignore[misc]
+    async def create_fail(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        await db_session.execute(text("INSERT INTO items (name) VALUES ('rolled_back_status')"))
+        return HTTPResponse(status=500)
+
+    @app.post("/boom")  # type: ignore[misc]
+    async def create_boom(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        await db_session.execute(text("INSERT INTO items (name) VALUES ('rolled_back_exc')"))
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    client = SanicTestClient(app=app)
+    _, ok_response = client.post("/ok")  # pyright: ignore[reportUnknownMemberType]
+    assert ok_response.status == 201
+
+    _, fail_response = client.post("/fail")  # pyright: ignore[reportUnknownMemberType]
+    assert fail_response.status == 500
+
+    _, boom_response = client.post("/boom")  # pyright: ignore[reportUnknownMemberType]
+    assert boom_response.status == 500
+
+    with sqlite3.connect(db_path) as conn:
+        rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
+    assert rows == ["committed"]
+
+
+def test_sync_autocommit_and_rollback(app: Sanic[Any, Any], tmp_path: Path) -> None:
+    """Verify sync session_handler commits on 2xx and rolls back on error or exception."""
+    db_path = tmp_path / "sanic_sync.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemySyncConfig(
+        connection_string=f"sqlite+pysqlite:///{db_path}",
+        commit_mode="autocommit",
+        engine_config=EngineConfig(connect_args={"check_same_thread": False}),
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+
+    @app.post("/ok")  # type: ignore[misc]
+    async def create_ok(request: Request, db_session: Session) -> HTTPResponse:
+        db_session.execute(text("INSERT INTO items (name) VALUES ('committed')"))
+        return HTTPResponse(status=201)
+
+    @app.post("/fail")  # type: ignore[misc]
+    async def create_fail(request: Request, db_session: Session) -> HTTPResponse:
+        db_session.execute(text("INSERT INTO items (name) VALUES ('rolled_back_status')"))
+        return HTTPResponse(status=500)
+
+    @app.post("/boom")  # type: ignore[misc]
+    async def create_boom(request: Request, db_session: Session) -> HTTPResponse:
+        db_session.execute(text("INSERT INTO items (name) VALUES ('rolled_back_exc')"))
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    client = SanicTestClient(app=app)
+    _, ok_response = client.post("/ok")  # pyright: ignore[reportUnknownMemberType]
+    assert ok_response.status == 201
+
+    _, fail_response = client.post("/fail")  # pyright: ignore[reportUnknownMemberType]
+    assert fail_response.status == 500
+
+    _, boom_response = client.post("/boom")  # pyright: ignore[reportUnknownMemberType]
+    assert boom_response.status == 500
+
+    with sqlite3.connect(db_path) as conn:
+        rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
+    assert rows == ["committed"]
+
+
+def test_manual_commit_mode_does_not_autocommit(app: Sanic[Any, Any], tmp_path: Path) -> None:
+    """Verify manual commit mode rolls back uncommitted writes on 2xx responses."""
+    db_path = tmp_path / "sanic_manual.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{db_path}",
+        commit_mode="manual",
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+
+    @app.post("/uncommitted")  # type: ignore[misc]
+    async def create_uncommitted(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        await db_session.execute(text("INSERT INTO items (name) VALUES ('uncommitted')"))
+        return HTTPResponse(status=200)
+
+    client = SanicTestClient(app=app)
+    _, response = client.post("/uncommitted")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+
+    with sqlite3.connect(db_path) as conn:
+        rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
+    assert rows == []
 
 
 """
