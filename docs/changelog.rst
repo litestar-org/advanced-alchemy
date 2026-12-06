@@ -5,6 +5,62 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: convert repository results to dataclasses in to_schema
+        :type: feature
+        :pr: 886
+        :issue: 871
+
+        :meth:`~advanced_alchemy.service.ResultConverter.to_schema` now accepts
+        standard-library and Pydantic dataclasses as ``schema_type`` for single
+        items, :class:`~advanced_alchemy.service.OffsetPagination`, and
+        :class:`~advanced_alchemy.service.CursorPagination`. Standard dataclasses
+        use ``msgspec.convert`` when ``msgspec`` is installed (falling back to
+        direct field extraction), while Pydantic dataclasses validate through
+        Pydantic's ``TypeAdapter``.
+
+    .. change:: stop reporting non-integrity StatementError subclasses as IntegrityError
+        :type: bugfix
+        :pr: 885
+        :issue: 872
+
+        Non-integrity SQLAlchemy :class:`~sqlalchemy.exc.StatementError` subclasses
+        (``OperationalError``, ``ProgrammingError``, ``DataError``,
+        ``InterfaceError``, and plain ``StatementError``) now raise
+        :class:`~advanced_alchemy.exceptions.RepositoryError` instead of
+        :class:`~advanced_alchemy.exceptions.IntegrityError`. Only true constraint
+        violations remain ``IntegrityError`` / ``DuplicateKeyError`` /
+        ``ForeignKeyError``. Upgrade note: handlers catching ``IntegrityError``
+        will no longer catch connection or query errors, and the Litestar exception
+        handler maps them to HTTP 500 instead of 409.
+
+    .. change:: use ANY/ALL array predicates by default on DuckDB and CockroachDB
+        :type: feature
+        :pr: 884
+        :issue: 883
+
+        ``prefer_any_dialects`` now defaults to
+        ``("postgresql", "cockroachdb", "duckdb")`` so collection filters,
+        ``delete_many``, and upsert matching use ``= ANY(:values)`` /
+        ``!= ALL(:values)`` on DuckDB and CockroachDB as well as PostgreSQL,
+        automatically falling back to ``IN`` / ``NOT IN`` when values require
+        column bind processing (such as enum members or string IDs against a
+        ``UUID`` column). Also avoids ``SAWarning`` when updating transient models
+        with dict-keyed back-populated collections. Upgrade note: set
+        ``prefer_any_dialects = ("postgresql",)`` on a repository subclass to keep
+        ``IN (...)`` on DuckDB or CockroachDB. With contributions from
+        `Yasser Ameur <https://github.com/Yasser-Ameur>`_.
+
+    .. change:: exclude every value in NotInCollectionFilter with prefer_any
+        :type: bugfix
+        :pr: 880
+
+        :class:`~advanced_alchemy.filters.NotInCollectionFilter` now compiles
+        ``ALL(:values) != column`` instead of ``ANY(:values) != column`` when
+        ``prefer_any=True``, so multi-value exclusions drop every matching row
+        rather than only matching when a single value is passed. With
+        contributions from `Kushagra Pratap Singh
+        <https://github.com/kushagrapratapsingh>`_.
+
     .. change:: read the StoredObject and FileObject backend key without a registry lookup
         :type: bugfix
         :pr: 882
@@ -32,8 +88,33 @@
         instead of ``dialect.delete_executemany_returning``, execute a single
         ``DELETE ... RETURNING`` statement when no eager relationship loaders apply,
         and detach returned rows before commit so default sessions with
-        ``expire_on_commit=True`` remain readable. With contributions from
-        `Aariv Patel <https://github.com/draarivpatel-ui>`_.
+        ``expire_on_commit=True`` remain readable. Upgrade note: dialects with
+        ``delete_returning=True`` (such as PostgreSQL, SQLite 3.35+, MariaDB,
+        Oracle, and MSSQL) now execute ``DELETE ... RETURNING`` directly instead
+        of a preceding ``SELECT`` when no eager relationship loaders apply. With
+        contributions from `Aariv Patel <https://github.com/draarivpatel-ui>`_.
+
+    .. change:: keep total count when a limit/offset page is past the last row
+        :type: bugfix
+        :pr: 866
+
+        :meth:`~advanced_alchemy.repository.SQLAlchemyAsyncRepository.get_many_and_count`
+        and :meth:`~advanced_alchemy.repository.SQLAlchemySyncRepository.get_many_and_count`
+        (and ``list_and_count``) now issue a fallback ``COUNT(*)`` when the
+        window-function path returns an empty page with ``offset > 0``, preserving
+        the true total count instead of returning ``0``. With contributions from
+        `Kushagra Pratap Singh <https://github.com/kushagrapratapsingh>`_.
+
+    .. change:: raise MultipleResultsFoundError from in-memory get_one_or_none
+        :type: bugfix
+        :pr: 867
+
+        :meth:`~advanced_alchemy.repository.memory.SQLAlchemyAsyncMockRepository.get_one_or_none`
+        and :meth:`~advanced_alchemy.repository.memory.SQLAlchemySyncMockRepository.get_one_or_none`
+        now raise :class:`~advanced_alchemy.exceptions.MultipleResultsFoundError`
+        instead of :class:`~advanced_alchemy.exceptions.IntegrityError` when
+        multiple rows match, matching the SQL repositories. With contributions
+        from `Kushagra Pratap Singh <https://github.com/kushagrapratapsingh>`_.
 
     .. change:: export NO_VALUE and cache region protocols from the cache package
         :type: feature
@@ -113,13 +194,14 @@
 
     .. change:: fix Oracle JSON round trips
         :type: bugfix
+        :pr: 854
         :issue: 853
 
         ``JsonB`` and ``ORA_JSONB`` encode values once, store Python ``None`` as
-        SQL ``NULL``, and read large documents through BLOB transport. Oracle
-        21c and later use native ``JSON`` when supported by SQLAlchemy.
-        Use ``ORA_JSONB(use_blob=True)`` to map an existing BLOB column on
-        newer setups.
+        SQL ``NULL``, and read large documents through BLOB transport. Upgrade
+        note: Oracle 21c and later now emit native ``JSON`` columns instead of
+        ``BLOB`` with a check constraint when supported by SQLAlchemy; pass
+        ``ORA_JSONB(use_blob=True)`` to keep mapping an existing ``BLOB`` column.
 
     .. change:: add cursor (keyset) pagination
         :type: feature
@@ -254,7 +336,9 @@
 
         Conditionally imports ``alembic_postgresql_enum`` in generated Alembic
         sync and asyncio ``env.py`` templates when installed and adds the
-        ``postgresql`` optional extra.
+        ``postgresql`` optional extra. Upgrade note: newly generated migrations
+        automatically detect PostgreSQL enum changes whenever
+        ``alembic-postgresql-enum`` is present in the environment.
 
     .. change:: add CLI pyproject.toml config discovery and validation commands
         :type: feature
@@ -347,6 +431,9 @@
         Compiles ``GUID(binary=False)`` to ``CHAR(32)`` on Oracle, exports
         ``PGCryptoBackend`` from ``advanced_alchemy.types``, registers ``Vector``
         in Alembic migration templates, and simplifies ``SentinelMixin._sentinel``.
+        Upgrade note: existing Oracle schemas using ``GUID(binary=False)``
+        previously received ``RAW(16)``; switch to ``GUID(binary=True)`` if the
+        existing column is ``RAW(16)``.
 
     .. change:: remove deprecated declarative_mixin decorator
         :type: bugfix

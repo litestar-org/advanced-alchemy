@@ -43,19 +43,26 @@ Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a se
             from advanced_alchemy.base import BigIntBase
             from advanced_alchemy.types import HashedPassword, PasswordHash
             from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+            from advanced_alchemy.types.password_hash.bcrypt import BcryptHasher
 
             hasher = Argon2Hasher()
+            bcrypt_hasher = BcryptHasher(rounds=4)
 
 
             class AccountRecord(BigIntBase):
                 __tablename__ = "account_record"
 
                 password: Mapped[str] = mapped_column(PasswordHash(backend=hasher))
+                legacy_password: Mapped[str] = mapped_column(PasswordHash(backend=bcrypt_hasher))
 
 
             stored = HashedPassword(hasher.hash("s3cret-passphrase"), hasher)
             verified, _ = stored.verify_and_update("s3cret-passphrase")
             assert verified is True
+
+            bcrypt_stored = HashedPassword(bcrypt_hasher.hash("s3cret-passphrase"), bcrypt_hasher)
+            bcrypt_ok, _ = bcrypt_stored.verify_and_update("s3cret-passphrase")
+            assert bcrypt_ok is True
 
 Two-Factor Secrets and One-Time Codes
 -------------------------------------

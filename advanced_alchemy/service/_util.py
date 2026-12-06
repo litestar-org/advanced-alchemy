@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 
 __all__ = ("ResultConverter", "configure_service_subclass", "find_filter", "resolve_item_ids")
 
+_MISSING: Any = object()
+
 DEFAULT_TYPE_DECODERS = [  # pyright: ignore[reportUnknownVariableType]
     (lambda x: x is UUID, lambda t, v: t(v.hex)),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
     (lambda x: x is dt.datetime, lambda t, v: t(v.isoformat())),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
@@ -649,7 +651,12 @@ def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, 
     if isinstance(source, Mapping):
         mapping = cast("Mapping[str, Any]", source)
         return {name: mapping[name] for name in field_names if name in mapping}
-    return {name: getattr(item, name) for name in field_names if hasattr(item, name)}
+    values: dict[str, Any] = {}
+    for name in field_names:
+        value = getattr(item, name, _MISSING)
+        if value is not _MISSING:
+            values[name] = value
+    return values
 
 
 def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "Optional[int]") -> Any:

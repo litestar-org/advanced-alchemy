@@ -4,6 +4,7 @@
 import asyncio
 import datetime as dt
 import logging
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
 
 from sqlalchemy import event
@@ -23,6 +24,8 @@ from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.sync_tools import is_async_context as _is_async_context_util
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from sqlalchemy.ext.asyncio import async_scoped_session
     from sqlalchemy.orm import UOWTransaction, scoped_session
     from sqlalchemy.orm.state import InstanceState
@@ -37,6 +40,7 @@ _active_cache_operations: set[asyncio.Task[Any]] = set()
 _FILE_TRACKER_KEY = "_aa_file_tracker"
 _CACHE_TRACKER_KEY = "_aa_cache_tracker"
 _PENDING_ASYNC_TASKS_KEY = "_aa_pending_async_tasks"
+_TOUCH_SKIP_KEYS: frozenset[str] = frozenset({"updated_at"})
 
 logger = logging.getLogger("advanced_alchemy")
 
@@ -148,17 +152,17 @@ class FileObjectInspector:
         mapper = state.mapper
         if not mapper:
             return
+        stored_attrs = _mapper_stored_object_attrs(mapper)
+        if not stored_attrs:
+            return
 
-        for attr_name, attr in mapper.column_attrs.items():
-            if not isinstance(attr.expression.type, StoredObject):
-                continue
-
+        for attr_name in stored_attrs:
             try:
                 attr_state = state.attrs[attr_name]
             except KeyError:
                 continue
 
-            is_multiple = getattr(attr.expression.type, "multiple", False)
+            is_multiple = getattr(mapper.column_attrs[attr_name].expression.type, "multiple", False)
             if not is_multiple:
                 FileObjectInspector.handle_single_attribute(attr_state, tracker)
             else:
@@ -280,18 +284,17 @@ class FileObjectInspector:
         tracker: FileObjectSessionTracker,
     ) -> None:
         """Process an instance that is being deleted from the session."""
-        for attr_name, attr in mapper.column_attrs.items():
-            if isinstance(attr.expression.type, StoredObject):
-                is_multiple = getattr(attr.expression.type, "multiple", False)
-                original_value: Any = getattr(instance, attr_name, None)
-                if original_value is None:
-                    continue
+        for attr_name in _mapper_stored_object_attrs(mapper):
+            is_multiple = getattr(mapper.column_attrs[attr_name].expression.type, "multiple", False)
+            original_value: Any = getattr(instance, attr_name, None)
+            if original_value is None:
+                continue
 
-                if not is_multiple:
-                    tracker.add_pending_delete(original_value)
-                elif isinstance(original_value, (list, MutableList)):
-                    for item in original_value:  # pyright: ignore
-                        tracker.add_pending_delete(cast("FileObject", item))
+            if not is_multiple:
+                tracker.add_pending_delete(original_value)
+            elif isinstance(original_value, (list, MutableList)):
+                for item in original_value:  # pyright: ignore
+                    tracker.add_pending_delete(cast("FileObject", item))
 
 
 class BaseFileObjectListener:
@@ -318,13 +321,7 @@ class BaseFileObjectListener:
             if not state:
                 continue
             mapper = state.mapper
-            if not mapper:
-                continue
-
-            has_stored_object = any(
-                isinstance(attr.expression.type, StoredObject) for attr in mapper.column_attrs.values()
-            )
-            if not has_stored_object:
+            if not mapper or not _mapper_stored_object_attrs(mapper):
                 continue
 
             FileObjectInspector.process_deleted_instance(instance, mapper, tracker)
@@ -662,6 +659,7 @@ def touch_updated_timestamp(session: Session, *_: Any) -> None:
         session: The sync :class:`Session <sqlalchemy.orm.Session>` instance that underlies the async
             session.
     """
+    now: Optional[dt.datetime] = None
     for instance in session.dirty:
         state = inspect(instance)
         if not state or not hasattr(state.mapper.class_, "updated_at") or state.deleted or instance in session.new:
@@ -670,8 +668,10 @@ def touch_updated_timestamp(session: Session, *_: Any) -> None:
         if not updated_at_attr or updated_at_attr.history.added:
             continue
 
-        if _has_persistent_column_changes(state, skip_keys={"updated_at"}):
-            instance.updated_at = dt.datetime.now(dt.timezone.utc)
+        if _has_persistent_column_changes(state, skip_keys=_TOUCH_SKIP_KEYS):
+            if now is None:
+                now = dt.datetime.now(dt.timezone.utc)
+            instance.updated_at = now
 
 
 def _register_session_async_task(session: Any, task: "asyncio.Task[Any]") -> None:
@@ -739,14 +739,22 @@ def _is_listener_enabled(session: Session, key: str) -> bool:
     return enable_listener
 
 
+@lru_cache(maxsize=256)
+def _mapper_stored_object_attrs(mapper: Any) -> "tuple[str, ...]":
+    """Return cached attribute names on ``mapper`` backed by :class:`StoredObject`."""
+    return tuple(
+        attr_name for attr_name, attr in mapper.column_attrs.items() if isinstance(attr.expression.type, StoredObject)
+    )
+
+
 def _has_persistent_column_changes(
     state: "InstanceState[Any]",
     *,
-    skip_keys: "Optional[set[str]]" = None,
+    skip_keys: "Optional[Collection[str]]" = None,
 ) -> bool:
     """Check if any mapped column (excluding ``skip_keys``) has modifications pending flush."""
     if skip_keys is None:
-        skip_keys = set()
+        skip_keys = ()
 
     mapper = state.mapper
     for attr in mapper.column_attrs:

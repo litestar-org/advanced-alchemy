@@ -5,14 +5,14 @@ Cursor Pagination
 .. py:currentmodule:: advanced_alchemy.filters
 
 Keyset pagination filters, ordering keys, and the token codec hook. See
-:doc:`/usage/repositories/filtering` for usage and :doc:`service_conversion` for the
+:doc:`/usage/repositories/cursor_pagination` for usage and :doc:`service_conversion` for the
 :class:`~advanced_alchemy.service.CursorPagination` response container.
 
 Filter
 ------
 
 .. autoclass:: advanced_alchemy.filters.CursorFilter
-    :members: build_page, keys, limit, cursor, backward, encrypted, ttl
+    :members: append_to_statement, build_page, paginate_items, keys, limit, cursor, backward, encrypted, ttl
     :no-inherited-members:
     :show-inheritance:
 

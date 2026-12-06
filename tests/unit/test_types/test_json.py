@@ -1,9 +1,7 @@
 """Unit tests for advanced_alchemy.types.json.ORA_JSONB dialect dispatch."""
 
-from __future__ import annotations
-
 import json
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,7 +27,7 @@ from advanced_alchemy.types.json import ORA_JSONB, JsonB
 def test_oracle_json_storage(
     monkeypatch: pytest.MonkeyPatch,
     supports_native_type: bool,
-    server_version: tuple[int, ...] | None,
+    server_version: Optional[tuple[int, ...]],
     use_blob: bool,
     expects_native: bool,
 ) -> None:

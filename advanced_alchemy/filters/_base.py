@@ -79,17 +79,20 @@ def can_bind_as_array(values: Iterable[Any], field_type: Any = None) -> bool:
     Returns:
         ``True`` when the array form binds ``values`` correctly.
     """
-    values = list(values)
+    expected_python_type: Any = None
     if field_type is not None:
         try:
             expected_python_type = getattr(field_type, "python_type", None)
         except (AttributeError, NotImplementedError):
             return False
-        if expected_python_type is not None and any(
-            value is not None and not isinstance(value, expected_python_type) for value in values
-        ):
+    for value in values:
+        if value is None:
+            continue
+        if type(value) not in ARRAY_BIND_SAFE_TYPES:
             return False
-    return all(value is None or type(value) in ARRAY_BIND_SAFE_TYPES for value in values)
+        if expected_python_type is not None and not isinstance(value, expected_python_type):
+            return False
+    return True
 
 
 class StatementFilter(ABC):

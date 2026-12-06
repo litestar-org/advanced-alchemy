@@ -279,7 +279,8 @@ class CursorFilter(PaginationFilter):
         self.cursor = cursor
         self.ttl = ttl
         self.encrypted = bool(encrypted)
-        self._fingerprint = _cursor_fingerprint(tuple(key.identity for key in self.keys))
+        self._identities = tuple(key.identity for key in self.keys)
+        self._fingerprint = _cursor_fingerprint(self._identities)
         self._values: Optional[tuple[Any, ...]] = None
         self._backward = False
         self._bound_model: Optional[Any] = None
@@ -380,11 +381,16 @@ class CursorFilter(PaginationFilter):
         def row_values(item: Any) -> "list[Any]":
             return stored([_row_value(item, attr_key) for attr_key, _, _ in effective])
 
-        ordered = sorted(items, key=functools.cmp_to_key(lambda a, b: compare(row_values(a), row_values(b))))
+        def compare_pair(left: "tuple[list[Any], Any]", right: "tuple[list[Any], Any]") -> int:
+            return compare(left[0], right[0])
+
         if self._values is not None:
             bound = stored(self._coerce_values(resolved))
-            ordered = [item for item in ordered if compare(row_values(item), bound) > 0]
-        return ordered[: self.limit + 1]
+            pairs = [(values, item) for item in items if compare(values := row_values(item), bound) > 0]
+        else:
+            pairs = [(row_values(item), item) for item in items]
+        pairs.sort(key=functools.cmp_to_key(compare_pair))
+        return [item for _, item in pairs[: self.limit + 1]]
 
     def build_page(self, rows: "Sequence[Any]", *, model: Optional[Any] = None) -> "CursorPagination[Any]":
         """Drop the extra row, restore declared order, and mint adjacent-page tokens.
@@ -444,7 +450,7 @@ class CursorFilter(PaginationFilter):
         )
 
     def _resolve(self, model: Any) -> "tuple[_ResolvedKey, ...]":
-        return _resolve_cursor_keys(model, tuple(key.identity for key in self.keys))
+        return _resolve_cursor_keys(model, self._identities)
 
     def _coerce_values(self, resolved: "tuple[_ResolvedKey, ...]") -> "tuple[Any, ...]":
         values: tuple[Any, ...] = self._values or ()
@@ -652,12 +658,11 @@ def _token_values(row: object, resolved: "tuple[_ResolvedKey, ...]") -> "list[An
 
 
 def _row_value(row: object, key: str) -> Any:
-    source: object = row
-    mapping: Optional[Mapping[str, Any]] = (
-        cast("Mapping[str, Any]", row) if isinstance(row, Mapping) else getattr(row, "_mapping", None)
-    )
     try:
-        return mapping[key] if mapping is not None else getattr(source, key)
+        if isinstance(row, Mapping):
+            return cast("Mapping[str, Any]", row)[key]
+        mapping: Optional[Mapping[str, Any]] = getattr(row, "_mapping", None)
+        return mapping[key] if mapping is not None else getattr(row, key)
     except (KeyError, AttributeError) as exc:
         msg = f"Row has no cursor key {key!r}; select every ordering column"
         raise ImproperConfigurationError(msg) from exc

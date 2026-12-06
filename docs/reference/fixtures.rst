@@ -19,8 +19,8 @@ Fixture Formats & Readers
 
 .. autofunction:: advanced_alchemy.utils.fixtures.open_fixture_async
 
-Streaming, Writing & Legacy Alias
----------------------------------
+Streaming, Writing & Aliases
+----------------------------
 
 .. autofunction:: advanced_alchemy.utils.fixtures.iter_fixture_sync
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect as pyinspect
 from collections.abc import Collection, Mapping
 from functools import lru_cache
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast, get_type_hints
 
 from sqlalchemy import ColumnElement, Select, inspect, or_
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 __all__ = ("FilterSet",)
 
 ModelT = TypeVar("ModelT")
+_DEFAULT_DIALECT = DefaultDialect()
 _HOOK_PARAMETER_COUNT = 2
 _CONSTRUCTOR_OPTIONS = {"cursor_defaults", "require_cursor_secret"}
 _STANDARD_PARAMETERS = {
@@ -178,18 +180,18 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         Returns:
             Joined to-one, select-in collection, or composite SQL Server subquery options.
         """
+        is_mssql = getattr(dialect, "name", dialect) == "mssql"
         options: list[ExecutableOption] = []
         for path in self._active_relationship_paths():
             current: Any = self._model()
             option = None
             for segment in path:
-                prop: Any = inspect(current).mapper.relationships[segment]
+                mapper = inspect(current).mapper
+                prop: Any = mapper.relationships[segment]
                 if prop.lazy in {"write_only", "dynamic"}:
                     break
                 attr = getattr(current, segment)
-                composite_mssql = (
-                    getattr(dialect, "name", dialect) == "mssql" and len(inspect(current).mapper.primary_key) > 1
-                )
+                composite_mssql = is_mssql and len(mapper.primary_key) > 1
                 strategy = (
                     subqueryload if prop.uselist and composite_mssql else selectinload if prop.uselist else joinedload
                 )
@@ -237,7 +239,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
                 _filterset_loader_options(
                     statement,
                     [self],
-                    kwargs.get("dialect") or DefaultDialect(),
+                    kwargs.get("dialect") or _DEFAULT_DIALECT,
                     paginated=any(isinstance(filter_, PaginationFilter) for filter_ in self._filters)
                     or getattr(statement, "_limit_clause", None) is not None
                     or getattr(statement, "_offset_clause", None) is not None,
@@ -254,7 +256,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return model
 
     @classmethod
-    def _custom_hooks(cls) -> dict[str, Any]:
+    @lru_cache(maxsize=128)
+    def _custom_hooks(cls) -> Mapping[str, Any]:
         hooks: dict[str, Any] = {}
         for attr in dir(cls):
             if not attr.startswith("filter_") or attr in {"filter_config", "filter_fields"}:
@@ -272,7 +275,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
                 msg = f"{attr} must annotate its value parameter"
                 raise ImproperConfigurationError(msg)
             hooks[attr[len("filter_") :]] = hint
-        return hooks
+        return MappingProxyType(hooks)
 
     def _compile_filters(
         self, cursor_defaults: CursorDefaults | None, require_cursor_secret: bool
@@ -473,6 +476,11 @@ class FilterSet(StatementFilter, Generic[ModelT]):
 
 def _resolved_path(model: type[Any], path: str) -> str:
     """Expand association proxies into mapped relationship and column paths."""
+    return _resolved_path_cached(cast("Any", model), path)
+
+
+@lru_cache(maxsize=512)
+def _resolved_path_cached(model: Any, path: str) -> str:
     parts = path.split(".")
     if not parts or any(not p or not p.isidentifier() for p in parts):
         msg = f"Invalid field path {path!r}"

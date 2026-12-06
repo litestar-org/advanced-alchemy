@@ -57,6 +57,186 @@ _BUILTIN_NEW_FUNCS: frozenset[Any] = frozenset(
     if "new" in cls.__dict__
 )
 _IGNORED_ANNOTATION_NAMES: frozenset[str] = frozenset({"session", "_instances"})
+_ANNOTATIONLIB: Any = importlib.import_module("annotationlib") if sys.version_info >= (3, 14) else None
+
+
+class ServiceGroup:
+    """Base class for composing multiple repository services on one shared SQLAlchemy session.
+
+    Declare each service as an annotated attribute on a ``ServiceGroup`` subclass:
+
+    .. code-block:: python
+
+        class AuthServices(ServiceGroup):
+            users: UserService
+            roles: RoleService
+    """
+
+    __slots__ = ("_instances", "session")
+
+    _instances: dict[str, Any]
+    session: Any
+
+    def __init__(
+        self,
+        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session],
+        *,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        auto_commit: bool | None = None,
+        wrap_exceptions: bool | None = None,
+    ) -> None:
+        """Instantiate every declared service on the provided SQLAlchemy session."""
+        cls = type(self)
+        metadata = _GROUP_METADATA.get(cls)
+        if metadata is None or not metadata.fields:
+            msg = f"ServiceGroup subclass {cls.__name__} declares no service attributes."
+            raise ImproperConfigurationError(msg)
+        if session is None:  # pyright: ignore[reportUnnecessaryComparison]
+            msg = f"{cls.__name__} requires an active SQLAlchemy Session or AsyncSession."  # type: ignore[unreachable]
+            raise ImproperConfigurationError(msg)
+        if metadata.mode == "async" and isinstance(session, (Session, scoped_session)):
+            msg = f"{cls.__name__} declares async services and cannot accept a synchronous Session."
+            raise ImproperConfigurationError(msg)
+        if metadata.mode == "sync" and isinstance(session, (AsyncSession, async_scoped_session)):
+            msg = f"{cls.__name__} declares sync services and cannot accept an asynchronous AsyncSession."
+            raise ImproperConfigurationError(msg)
+
+        group_kwargs = _collect_group_kwargs(
+            error_messages=error_messages,
+            execution_options=execution_options,
+            uniquify=uniquify,
+            count_with_window_function=count_with_window_function,
+            auto_expunge=auto_expunge,
+            auto_refresh=auto_refresh,
+            auto_commit=auto_commit,
+            wrap_exceptions=wrap_exceptions,
+        )
+        instances = {name: _instantiate_service(plan, session, group_kwargs) for name, plan in metadata.plans.items()}
+        self.session = session
+        object.__setattr__(self, "_instances", instances)
+
+    @classmethod
+    def new(
+        cls,
+        *,
+        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session] | None = None,
+        config: SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None = None,
+        connection: Any | None = None,
+        error_messages: ErrorMessages | EmptyType | None = Empty,
+        execution_options: dict[str, Any] | None = None,
+        uniquify: bool | None = None,
+        count_with_window_function: bool | None = None,
+        auto_expunge: bool | None = None,
+        auto_refresh: bool | None = None,
+        auto_commit: bool | None = None,
+        wrap_exceptions: bool | None = None,
+    ) -> _ServiceGroupContext[Self]:
+        """Acquire a session-managed or caller-bound context yielding an instance of this group."""
+        if cls not in _GROUP_METADATA or not _GROUP_METADATA[cls].fields:
+            msg = f"ServiceGroup subclass {cls.__name__} declares no service attributes."
+            raise ImproperConfigurationError(msg)
+        group_kwargs = _collect_group_kwargs(
+            error_messages=error_messages,
+            execution_options=execution_options,
+            uniquify=uniquify,
+            count_with_window_function=count_with_window_function,
+            auto_expunge=auto_expunge,
+            auto_refresh=auto_refresh,
+            auto_commit=auto_commit,
+            wrap_exceptions=wrap_exceptions,
+        )
+        return _ServiceGroupContext(
+            cls,
+            session=session,
+            config=config,
+            connection=connection,
+            group_kwargs=group_kwargs,
+        )
+
+    @classmethod
+    def service_fields(cls) -> Mapping[str, type[Any]]:
+        """Return a read-only mapping of declared service attribute names to service classes."""
+        metadata = _GROUP_METADATA.get(cls)
+        return metadata.fields if metadata is not None else MappingProxyType({})
+
+    @classmethod
+    def is_async_group(cls) -> bool | None:
+        """Return ``True`` for async groups, ``False`` for sync groups, or ``None`` when undetermined."""
+        metadata = _GROUP_METADATA.get(cls)
+        mode = metadata.mode if metadata is not None else None
+        if mode == "async":
+            return True
+        if mode == "sync":
+            return False
+        return None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Collect service annotations, validate mode homogeneity, and install descriptors."""
+        super().__init_subclass__(**kwargs)
+
+        inherited_fields: dict[str, type[Any]] = {}
+        inherited_plans: dict[str, _FieldPlan] = {}
+        for base_cls in reversed(cls.__mro__):
+            if base_cls is not cls and issubclass(base_cls, ServiceGroup) and base_cls is not ServiceGroup:
+                inherited_fields.update(_GROUP_METADATA[base_cls].fields)
+                inherited_plans.update(_GROUP_METADATA[base_cls].plans)
+
+        raw_annotations = _get_own_raw_annotations(cls)
+        module = sys.modules.get(cls.__module__)
+        globalns: dict[str, Any] = dict(vars(module)) if module is not None else {}
+        has_deferred = any(
+            _contains_deferred_ref(raw_hint)
+            for attr_name, raw_hint in raw_annotations.items()
+            if attr_name not in _IGNORED_ANNOTATION_NAMES and not _is_classvar_hint(raw_hint)
+        )
+        localns = {**_collect_caller_locals(), **vars(cls)} if has_deferred else dict(vars(cls))
+
+        new_fields: dict[str, type[Any]] = {}
+        new_plans: dict[str, _FieldPlan] = {}
+        for attr_name, raw_hint in raw_annotations.items():
+            if attr_name in _IGNORED_ANNOTATION_NAMES or _is_classvar_hint(raw_hint):
+                continue
+            try:
+                resolved = _resolve_annotation(raw_hint, globalns, localns)
+            except Exception as exc:
+                msg = f"Unable to resolve service annotation {attr_name!r} on {cls.__name__}: {exc}"
+                raise ImproperConfigurationError(msg) from exc
+            if get_origin(resolved) is ClassVar:
+                continue
+            if not isinstance(resolved, type):
+                msg = f"ServiceGroup field {attr_name!r} on {cls.__name__} must resolve to a service class, got {resolved!r}."
+                raise ImproperConfigurationError(msg)
+            service_cls = cast("type[Any]", resolved)
+            new_fields[attr_name] = service_cls
+            new_plans[attr_name] = _FieldPlan(
+                service_cls,
+                _build_call_plan(service_cls.__init__),
+                _build_call_plan(service_cls.new)
+                if issubclass(service_cls, ServiceGroup) or _get_custom_new_method(service_cls) is not None
+                else None,
+            )
+
+        merged_fields = {**inherited_fields, **new_fields}
+        merged_plans = {**inherited_plans, **new_plans}
+
+        modes: set[Literal["async", "sync"]] = {
+            mode for svc in merged_fields.values() if (mode := _classify_service_mode(svc)) is not None
+        }
+        if len(modes) > 1:
+            msg = f"ServiceGroup {cls.__name__} cannot mix async and sync service classes."
+            raise ImproperConfigurationError(msg)
+
+        _GROUP_METADATA[cls] = _GroupMetadata(
+            MappingProxyType(merged_fields), MappingProxyType(merged_plans), next(iter(modes), None)
+        )
+
+        for attr_name in new_fields:
+            setattr(cls, attr_name, _ServiceFieldDescriptor(attr_name))
 
 
 class _FieldPlan(NamedTuple):
@@ -72,7 +252,45 @@ class _GroupMetadata(NamedTuple):
 
 
 _GROUP_METADATA: WeakKeyDictionary[type[ServiceGroup], _GroupMetadata] = WeakKeyDictionary()
-_ANNOTATIONLIB: Any = importlib.import_module("annotationlib") if sys.version_info >= (3, 14) else None
+
+
+def _collect_group_kwargs(
+    *,
+    error_messages: ErrorMessages | EmptyType | None = Empty,
+    execution_options: dict[str, Any] | None = None,
+    uniquify: bool | None = None,
+    count_with_window_function: bool | None = None,
+    auto_expunge: bool | None = None,
+    auto_refresh: bool | None = None,
+    auto_commit: bool | None = None,
+    wrap_exceptions: bool | None = None,
+) -> dict[str, Any]:
+    """Collect only explicitly provided group-level service options."""
+    kwargs: dict[str, Any] = {}
+    if error_messages is not Empty:
+        kwargs["error_messages"] = error_messages
+    if execution_options is not None:
+        kwargs["execution_options"] = execution_options
+    if uniquify is not None:
+        kwargs["uniquify"] = uniquify
+    if count_with_window_function is not None:
+        kwargs["count_with_window_function"] = count_with_window_function
+    if auto_expunge is not None:
+        kwargs["auto_expunge"] = auto_expunge
+    if auto_refresh is not None:
+        kwargs["auto_refresh"] = auto_refresh
+    if auto_commit is not None:
+        kwargs["auto_commit"] = auto_commit
+    if wrap_exceptions is not None:
+        kwargs["wrap_exceptions"] = wrap_exceptions
+    return kwargs
+
+
+def _contains_deferred_ref(annotation: Any) -> bool:
+    """Return whether ``annotation`` or any nested type argument is a string or ForwardRef."""
+    if isinstance(annotation, (str, ForwardRef)):
+        return True
+    return any(_contains_deferred_ref(arg) for arg in get_args(annotation))
 
 
 def _unwrap_annotated(annotation: Any) -> Any:
@@ -246,6 +464,8 @@ def _filter_service_kwargs(
     group_kwargs: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Filter group-level service options down to those accepted by an individual service."""
+    if not group_kwargs:
+        return {}
     filtered: dict[str, Any] = {}
     for key, value in group_kwargs.items():
         if key == "error_messages" and value is Empty:
@@ -258,18 +478,18 @@ def _filter_service_kwargs(
 
 
 def _instantiate_service(
-    group_cls: type[ServiceGroup],
-    name: str,
-    service_cls: type[Any],
+    plan: _FieldPlan,
     session: Any,
     group_kwargs: Mapping[str, Any],
 ) -> Any:
     """Instantiate one declared member service using its cached constructor plan."""
-    accepts_session_kw, accepted_kw = _GROUP_METADATA[group_cls].plans[name].init
+    accepts_session_kw, accepted_kw = plan.init
+    if not group_kwargs:
+        return plan.service_class(session=session) if accepts_session_kw else plan.service_class(session)
     extra_kwargs = _filter_service_kwargs(accepted_kw, group_kwargs)
     if accepts_session_kw:
-        return service_cls(session=session, **extra_kwargs)
-    return service_cls(session, **extra_kwargs)
+        return plan.service_class(session=session, **extra_kwargs)
+    return plan.service_class(session, **extra_kwargs)
 
 
 def _create_group_from_instances(
@@ -459,7 +679,7 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
         for name, plan in _GROUP_METADATA[self._group_cls].plans.items():
             service_cls = plan.service_class
             if plan.factory is None:
-                instances[name] = _instantiate_service(self._group_cls, name, service_cls, session, self._group_kwargs)
+                instances[name] = _instantiate_service(plan, session, self._group_kwargs)
                 continue
             accepts_session_kw, accepted_kw = plan.factory
             kwargs = _filter_service_kwargs(accepted_kw, self._group_kwargs)
@@ -485,7 +705,7 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
         for name, plan in _GROUP_METADATA[self._group_cls].plans.items():
             service_cls = plan.service_class
             if plan.factory is None:
-                instances[name] = _instantiate_service(self._group_cls, name, service_cls, session, self._group_kwargs)
+                instances[name] = _instantiate_service(plan, session, self._group_kwargs)
                 continue
             accepts_session_kw, accepted_kw = plan.factory
             kwargs = _filter_service_kwargs(accepted_kw, self._group_kwargs)
@@ -502,181 +722,3 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
             else:
                 instances[name] = ctx
         return instances
-
-
-class ServiceGroup:
-    """Base class for composing multiple repository services on one shared SQLAlchemy session.
-
-    Declare each service as an annotated attribute on a ``ServiceGroup`` subclass:
-
-    .. code-block:: python
-
-        class AuthServices(ServiceGroup):
-            users: UserService
-            roles: RoleService
-    """
-
-    __slots__ = ("_instances", "session")
-
-    _instances: dict[str, Any]
-    session: Any
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Collect service annotations, validate mode homogeneity, and install descriptors."""
-        super().__init_subclass__(**kwargs)
-
-        inherited_fields: dict[str, type[Any]] = {}
-        inherited_plans: dict[str, _FieldPlan] = {}
-        for base_cls in reversed(cls.__mro__):
-            if base_cls is not cls and issubclass(base_cls, ServiceGroup) and base_cls is not ServiceGroup:
-                inherited_fields.update(_GROUP_METADATA[base_cls].fields)
-                inherited_plans.update(_GROUP_METADATA[base_cls].plans)
-
-        raw_annotations = _get_own_raw_annotations(cls)
-        module = sys.modules.get(cls.__module__)
-        globalns: dict[str, Any] = dict(vars(module)) if module is not None else {}
-        localns = {**_collect_caller_locals(), **vars(cls)}
-
-        new_fields: dict[str, type[Any]] = {}
-        new_plans: dict[str, _FieldPlan] = {}
-        for attr_name, raw_hint in raw_annotations.items():
-            if attr_name in _IGNORED_ANNOTATION_NAMES or _is_classvar_hint(raw_hint):
-                continue
-            try:
-                resolved = _resolve_annotation(raw_hint, globalns, localns)
-            except Exception as exc:
-                msg = f"Unable to resolve service annotation {attr_name!r} on {cls.__name__}: {exc}"
-                raise ImproperConfigurationError(msg) from exc
-            if get_origin(resolved) is ClassVar:
-                continue
-            if not isinstance(resolved, type):
-                msg = f"ServiceGroup field {attr_name!r} on {cls.__name__} must resolve to a service class, got {resolved!r}."
-                raise ImproperConfigurationError(msg)
-            service_cls = cast("type[Any]", resolved)
-            new_fields[attr_name] = service_cls
-            new_plans[attr_name] = _FieldPlan(
-                service_cls,
-                _build_call_plan(service_cls.__init__),
-                _build_call_plan(service_cls.new)
-                if issubclass(service_cls, ServiceGroup) or _get_custom_new_method(service_cls) is not None
-                else None,
-            )
-
-        merged_fields = {**inherited_fields, **new_fields}
-        merged_plans = {**inherited_plans, **new_plans}
-
-        modes: set[Literal["async", "sync"]] = {
-            mode for svc in merged_fields.values() if (mode := _classify_service_mode(svc)) is not None
-        }
-        if len(modes) > 1:
-            msg = f"ServiceGroup {cls.__name__} cannot mix async and sync service classes."
-            raise ImproperConfigurationError(msg)
-
-        _GROUP_METADATA[cls] = _GroupMetadata(
-            MappingProxyType(merged_fields), MappingProxyType(merged_plans), next(iter(modes), None)
-        )
-
-        for attr_name in new_fields:
-            setattr(cls, attr_name, _ServiceFieldDescriptor(attr_name))
-
-    def __init__(
-        self,
-        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session],
-        *,
-        error_messages: ErrorMessages | EmptyType | None = Empty,
-        execution_options: dict[str, Any] | None = None,
-        uniquify: bool | None = None,
-        count_with_window_function: bool | None = None,
-        auto_expunge: bool | None = None,
-        auto_refresh: bool | None = None,
-        auto_commit: bool | None = None,
-        wrap_exceptions: bool | None = None,
-    ) -> None:
-        """Instantiate every declared service on the provided SQLAlchemy session."""
-        cls = type(self)
-        metadata = _GROUP_METADATA.get(cls)
-        fields: Mapping[str, type[Any]] = metadata.fields if metadata is not None else {}
-        if not fields:
-            msg = f"ServiceGroup subclass {cls.__name__} declares no service attributes."
-            raise ImproperConfigurationError(msg)
-        if session is None:  # pyright: ignore[reportUnnecessaryComparison]
-            msg = f"{cls.__name__} requires an active SQLAlchemy Session or AsyncSession."  # type: ignore[unreachable]
-            raise ImproperConfigurationError(msg)
-        group_mode = metadata.mode if metadata is not None else None
-        if group_mode == "async" and isinstance(session, (Session, scoped_session)):
-            msg = f"{cls.__name__} declares async services and cannot accept a synchronous Session."
-            raise ImproperConfigurationError(msg)
-        if group_mode == "sync" and isinstance(session, (AsyncSession, async_scoped_session)):
-            msg = f"{cls.__name__} declares sync services and cannot accept an asynchronous AsyncSession."
-            raise ImproperConfigurationError(msg)
-
-        group_kwargs: dict[str, Any] = {
-            "error_messages": error_messages,
-            "execution_options": execution_options,
-            "uniquify": uniquify,
-            "count_with_window_function": count_with_window_function,
-            "auto_expunge": auto_expunge,
-            "auto_refresh": auto_refresh,
-            "auto_commit": auto_commit,
-            "wrap_exceptions": wrap_exceptions,
-        }
-        instances = {
-            name: _instantiate_service(cls, name, svc_cls, session, group_kwargs) for name, svc_cls in fields.items()
-        }
-        self.session = session
-        object.__setattr__(self, "_instances", instances)
-
-    @classmethod
-    def new(
-        cls,
-        *,
-        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session] | None = None,
-        config: SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None = None,
-        connection: Any | None = None,
-        error_messages: ErrorMessages | EmptyType | None = Empty,
-        execution_options: dict[str, Any] | None = None,
-        uniquify: bool | None = None,
-        count_with_window_function: bool | None = None,
-        auto_expunge: bool | None = None,
-        auto_refresh: bool | None = None,
-        auto_commit: bool | None = None,
-        wrap_exceptions: bool | None = None,
-    ) -> _ServiceGroupContext[Self]:
-        """Acquire a session-managed or caller-bound context yielding an instance of this group."""
-        if cls not in _GROUP_METADATA or not _GROUP_METADATA[cls].fields:
-            msg = f"ServiceGroup subclass {cls.__name__} declares no service attributes."
-            raise ImproperConfigurationError(msg)
-        group_kwargs: dict[str, Any] = {
-            "error_messages": error_messages,
-            "execution_options": execution_options,
-            "uniquify": uniquify,
-            "count_with_window_function": count_with_window_function,
-            "auto_expunge": auto_expunge,
-            "auto_refresh": auto_refresh,
-            "auto_commit": auto_commit,
-            "wrap_exceptions": wrap_exceptions,
-        }
-        return _ServiceGroupContext(
-            cls,
-            session=session,
-            config=config,
-            connection=connection,
-            group_kwargs=group_kwargs,
-        )
-
-    @classmethod
-    def service_fields(cls) -> Mapping[str, type[Any]]:
-        """Return a read-only mapping of declared service attribute names to service classes."""
-        metadata = _GROUP_METADATA.get(cls)
-        return metadata.fields if metadata is not None else MappingProxyType({})
-
-    @classmethod
-    def is_async_group(cls) -> bool | None:
-        """Return ``True`` for async groups, ``False`` for sync groups, or ``None`` when undetermined."""
-        metadata = _GROUP_METADATA.get(cls)
-        mode = metadata.mode if metadata is not None else None
-        if mode == "async":
-            return True
-        if mode == "sync":
-            return False
-        return None
