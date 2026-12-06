@@ -1,20 +1,18 @@
 """Unit tests for the TOTPSecret column type and TOTPProvider wrapper."""
 
-from collections.abc import Iterator
-
 import pytest
+from sqlalchemy import Column, Integer, MetaData, Table, select
 from sqlalchemy.dialects import sqlite
 
+from advanced_alchemy.config import SQLAlchemySyncConfig
+from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.types import DEFAULT_ENCRYPTION_KEY_ENV, set_default_encryption_key
 from advanced_alchemy.typing import PYOTP_INSTALLED
 
 
 @pytest.fixture(autouse=True)
-def _reset_encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _clear_encryption_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
-    set_default_encryption_key(None)
-    yield
-    set_default_encryption_key(None)
 
 
 def test_pyotp_installed_flag_is_bool() -> None:
@@ -66,9 +64,19 @@ def test_totp_provider_requires_pyotp(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
+def test_totp_secret_requires_configured_key() -> None:
+    """TOTPSecret must raise rather than falling back to the random default key."""
+    from advanced_alchemy.types import TOTPSecret
+
+    col = TOTPSecret(issuer="ACME")
+    with pytest.raises(ImproperConfigurationError, match="requires an encryption key"):
+        col.mount_vault()
+
+
+@pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
 def test_totp_secret_lazy_key_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
     """TOTPSecret supports lazy key resolution via default key or key_env."""
-    from advanced_alchemy.types import TOTPSecret, generate_totp_secret, set_default_encryption_key
+    from advanced_alchemy.types import TOTPSecret, generate_totp_secret
 
     dialect = sqlite.dialect()
     secret = generate_totp_secret()
@@ -89,6 +97,37 @@ def test_totp_secret_lazy_key_resolution(monkeypatch: pytest.MonkeyPatch) -> Non
     provider_env = col_env.process_result_value(encrypted_env, dialect)
     assert provider_env is not None
     assert provider_env.secret == secret
+
+
+@pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
+def test_totp_secret_sqlite_round_trip() -> None:
+    """TOTPSecret persists and decrypts via a real SQLite engine using config encryption_key."""
+    from advanced_alchemy.types import TOTPSecret, generate_totp_secret
+
+    metadata = MetaData()
+    totp_table = Table(
+        "lazy_totp",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("seed", TOTPSecret(issuer="ACME")),
+    )
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key="totp-sqlite-key")
+    engine = config.get_engine()
+    metadata.create_all(engine)
+    secret = generate_totp_secret()
+
+    try:
+        with config.get_session() as session:
+            session.execute(totp_table.insert().values(id=1, seed=secret))
+            session.commit()
+
+        with config.get_session() as session:
+            row = session.execute(select(totp_table)).one()
+            assert row.seed is not None
+            assert row.seed.secret == secret
+            assert row.seed.verify(row.seed.now()) is True
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")

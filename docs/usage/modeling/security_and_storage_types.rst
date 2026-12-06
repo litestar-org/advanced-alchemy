@@ -32,9 +32,6 @@ Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a se
                 api_token: Mapped[str] = mapped_column(EncryptedString())
                 private_notes: Mapped[str] = mapped_column(EncryptedText())
 
-
-            set_default_encryption_key(None)
-
     .. tab-item:: Password Hashing
 
         .. code-block:: python
@@ -76,7 +73,7 @@ For multi-factor login flows, ``TOTPSecret`` encrypts authenticator app seeds (G
             class MfaEnrollment(BigIntBase):
                 __tablename__ = "mfa_enrollment"
 
-                seed: Mapped[str] = mapped_column(TOTPSecret(key="my-secret-key", issuer="ACME"))
+                seed: Mapped[str] = mapped_column(TOTPSecret(issuer="ACME"))
 
 
             provider = TOTPProvider(generate_totp_secret(), issuer="ACME")

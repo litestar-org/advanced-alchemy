@@ -42,6 +42,13 @@ def _setup_sybil_namespace(namespace: dict[str, object]) -> None:
     namespace["__name__"] = f"sybil_doc_{id(namespace)}"
 
 
+def _teardown_sybil_namespace(_namespace: dict[str, object]) -> None:
+    """Reset process-wide state mutated by documentation examples."""
+    from advanced_alchemy.types import set_default_encryption_key
+
+    set_default_encryption_key(None)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Keep each document's shared example namespace on one xdist worker."""
@@ -55,4 +62,5 @@ pytest_collect_file = Sybil(
     patterns=list(EXECUTABLE_DOCS),
     fixtures=["db_session", "engine"],
     setup=_setup_sybil_namespace,
+    teardown=_teardown_sybil_namespace,
 ).pytest()

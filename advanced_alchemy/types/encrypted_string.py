@@ -3,10 +3,11 @@ import base64
 import hashlib
 import os
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
 
 from sqlalchemy import String, Text, TypeDecorator
 from sqlalchemy import func as sql_func
+from sqlalchemy.sql.cache_key import NO_CACHE
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, IntegrityError, MissingDependencyError
 from advanced_alchemy.typing import CRYPTOGRAPHY_INSTALLED
@@ -331,6 +332,7 @@ class EncryptedString(TypeDecorator[str]):
 
     impl = String
     cache_ok = True
+    _allow_random_default_key: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -407,8 +409,9 @@ class EncryptedString(TypeDecorator[str]):
             msg = f"Unencrypted value exceeds maximum unencrypted length of {self.length}"
             raise IntegrityError(msg)
 
-        self.mount_vault()
-        return self.backend.encrypt(value)
+        with self._vault_lock:
+            self._mount_vault_unlocked()
+            return self.backend.encrypt(value)
 
     def process_result_value(self, value: Any, dialect: "Dialect") -> "Union[str, None]":
         """Processes the value after retrieving it from the database.
@@ -424,8 +427,9 @@ class EncryptedString(TypeDecorator[str]):
         """
         if value is None:
             return value
-        self.mount_vault()
-        return self.backend.decrypt(value)
+        with self._vault_lock:
+            self._mount_vault_unlocked()
+            return self.backend.decrypt(value)
 
     def mount_vault(self) -> None:
         """Mounts the vault with the resolved encryption key.
@@ -434,12 +438,7 @@ class EncryptedString(TypeDecorator[str]):
         resolved key is unchanged. Guarded by an internal lock for thread safety.
         """
         with self._vault_lock:
-            resolved_key = self._resolve_key()
-            if self._vault_mounted and resolved_key == self._last_resolved_key:
-                return
-            self.backend.mount_vault(resolved_key)
-            self._last_resolved_key = resolved_key
-            self._vault_mounted = True
+            self._mount_vault_unlocked()
 
     def bind_expression(self, bindparam: Any) -> "Optional[Any]":
         """Wraps the bound parameter with the backend's server-side encryption, if any.
@@ -453,9 +452,12 @@ class EncryptedString(TypeDecorator[str]):
         Returns:
             The wrapped SQL expression for server-side backends, otherwise the bound parameter.
         """
-        self.mount_vault()
-        wrapped = self.backend.bind_expression(bindparam)
-        return wrapped if wrapped is not None else bindparam
+        if type(self.backend).bind_expression is EncryptionBackend.bind_expression:
+            return bindparam
+        with self._vault_lock:
+            self._mount_vault_unlocked()
+            wrapped = self.backend.bind_expression(bindparam)
+            return wrapped if wrapped is not None else bindparam
 
     def column_expression(self, column: Any) -> "Optional[Any]":
         """Wraps the column read with the backend's server-side decryption, if any.
@@ -469,15 +471,39 @@ class EncryptedString(TypeDecorator[str]):
         Returns:
             The wrapped SQL expression for server-side backends, otherwise the column.
         """
-        self.mount_vault()
-        wrapped = self.backend.column_expression(column)
-        return wrapped if wrapped is not None else column
+        if type(self.backend).column_expression is EncryptionBackend.column_expression:
+            return column
+        with self._vault_lock:
+            self._mount_vault_unlocked()
+            wrapped = self.backend.column_expression(column)
+            return wrapped if wrapped is not None else column
+
+    def _has_server_side_expressions(self) -> bool:
+        return (
+            type(self.backend).bind_expression is not EncryptionBackend.bind_expression
+            or type(self.backend).column_expression is not EncryptionBackend.column_expression
+        )
+
+    def _mount_vault_unlocked(self) -> None:
+        resolved_key = self._resolve_key()
+        if self._vault_mounted and resolved_key == self._last_resolved_key:
+            return
+        self.backend.mount_vault(resolved_key)
+        self._last_resolved_key = resolved_key
+        self._vault_mounted = True
+
+    @property
+    def _static_cache_key(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
+        if (self.key is None or callable(self.key)) and self._has_server_side_expressions():
+            return NO_CACHE
+        return super()._static_cache_key
 
     def _resolve_key(self) -> "Union[str, bytes]":
         """Resolve the encryption key according to precedence order.
 
         Raises:
-            ImproperConfigurationError: If an explicitly configured key or default key resolves to an empty value.
+            ImproperConfigurationError: If an explicitly configured key or default key resolves to an empty value,
+                or if the type disallows the deprecated process-random fallback key and no key is configured.
 
         Returns:
             The resolved encryption key.
@@ -500,6 +526,14 @@ class EncryptedString(TypeDecorator[str]):
         env_key = os.environ.get(self.key_env)
         if env_key:
             return env_key
+
+        if not self._allow_random_default_key:
+            msg = (
+                f"{type(self).__name__} requires an encryption key. Provide an explicit 'key', "
+                f"configure set_default_encryption_key() / SQLAlchemy*Config(encryption_key=...), "
+                f"or set the {self.key_env} environment variable."
+            )
+            raise ImproperConfigurationError(msg)
 
         warn_deprecation(
             version="1.11.0",

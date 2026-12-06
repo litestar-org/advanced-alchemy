@@ -1,12 +1,12 @@
 """Unit tests for the encrypted column types and their optional-dependency facade."""
 
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Union
 
 import pytest
-from sqlalchemy import column, literal
+from sqlalchemy import Column, Integer, MetaData, Table, column, literal, select
 from sqlalchemy.dialects import sqlite
+from sqlalchemy.sql.cache_key import NO_CACHE
 
 from advanced_alchemy.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
@@ -20,11 +20,8 @@ from advanced_alchemy.types import (
 
 
 @pytest.fixture(autouse=True)
-def _reset_encryption_key(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _clear_encryption_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
-    set_default_encryption_key(None)
-    yield
-    set_default_encryption_key(None)
 
 
 def test_cryptography_installed_flag_is_bool() -> None:
@@ -285,3 +282,67 @@ def test_mount_vault_thread_safety(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert calls["n"] == 1
     assert results == [f"value-{i}" for i in range(32)]
+
+
+def test_pgcrypto_dynamic_key_disables_statement_cache() -> None:
+    """Lazy or callable keys with server-side PGCryptoBackend must opt out of statement caching."""
+    from advanced_alchemy.types.encrypted_string import PGCryptoBackend
+
+    lazy_pg = EncryptedString(backend=PGCryptoBackend)
+    callable_pg = EncryptedString(key=lambda: "dynamic-key", backend=PGCryptoBackend)
+    static_pg = EncryptedString(key="static-key", backend=PGCryptoBackend)
+    lazy_fernet = EncryptedString()
+
+    assert lazy_pg._static_cache_key is NO_CACHE
+    assert callable_pg._static_cache_key is NO_CACHE
+    assert static_pg._static_cache_key is not NO_CACHE
+    assert lazy_fernet._static_cache_key is not NO_CACHE
+
+
+def test_client_side_compile_does_not_mount_vault(recwarn: pytest.WarningsRecorder) -> None:
+    """Compiling queries with FernetBackend must not eagerly resolve keys or warn."""
+    metadata = MetaData()
+    secrets_table = Table(
+        "compile_only_secrets", metadata, Column("id", Integer, primary_key=True), Column("val", EncryptedString())
+    )
+    stmt = select(secrets_table).where(secrets_table.c.val == "abc")
+    compiled = stmt.compile(dialect=sqlite.dialect())
+
+    assert "compile_only_secrets" in str(compiled)
+    assert not [w for w in recwarn.list if issubclass(w.category, DeprecationWarning)]
+
+
+def test_lazy_encrypted_columns_sqlite_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """EncryptedString and EncryptedText resolve keys lazily during real SQLite persistence."""
+    metadata = MetaData()
+    secrets_table = Table(
+        "lazy_secrets",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("token", EncryptedString()),
+        Column("notes", EncryptedText(key_env="CUSTOM_SQLITE_ENC_KEY")),
+    )
+    monkeypatch.setenv("CUSTOM_SQLITE_ENC_KEY", "custom-env-sqlite-key")
+    config = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        encryption_key="config-sqlite-key",
+    )
+    engine = config.get_engine()
+    metadata.create_all(engine)
+
+    try:
+        with config.get_session() as session:
+            session.execute(secrets_table.insert().values(id=1, token="api-secret", notes="private-note"))
+            session.commit()
+
+        with config.get_session() as session:
+            row = session.execute(select(secrets_table)).one()
+            assert row.token == "api-secret"
+            assert row.notes == "private-note"
+
+        with engine.connect() as conn:
+            raw_row = conn.exec_driver_sql("SELECT token, notes FROM lazy_secrets WHERE id = 1").one()
+            assert raw_row[0] != "api-secret"
+            assert raw_row[1] != "private-note"
+    finally:
+        engine.dispose()

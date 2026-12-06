@@ -1,6 +1,6 @@
 """TOTP shared-secret column type with pyotp-backed helpers."""
 
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
 
 from advanced_alchemy.exceptions import MissingDependencyError
 from advanced_alchemy.types.encrypted_string import (
@@ -80,17 +80,6 @@ class TOTPProvider:
         """The decrypted base32 secret."""
         return self._secret
 
-    def _totp(self) -> "TOTP":
-        from pyotp.totp import TOTP
-
-        return TOTP(
-            self._secret,
-            digits=self._digits,
-            digest=self._digest,
-            interval=self._interval,
-            issuer=self._issuer,
-        )
-
     def now(self) -> str:
         """Return the current TOTP code.
 
@@ -123,6 +112,17 @@ class TOTPProvider:
         """
         return self._totp().provisioning_uri(name=name, issuer_name=issuer_name or self._issuer)
 
+    def _totp(self) -> "TOTP":
+        from pyotp.totp import TOTP
+
+        return TOTP(
+            self._secret,
+            digits=self._digits,
+            digest=self._digest,
+            interval=self._interval,
+            issuer=self._issuer,
+        )
+
 
 class TOTPSecret(EncryptedString):
     """Stores a TOTP shared secret encrypted at rest, returning a :class:`TOTPProvider` on read.
@@ -132,6 +132,7 @@ class TOTPSecret(EncryptedString):
     """
 
     cache_ok = True
+    _allow_random_default_key: ClassVar[bool] = False
 
     def __init__(
         self,
