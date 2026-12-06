@@ -5,6 +5,16 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: optimize filter, upsert, and listener hot paths and simplify internals
+        :type: misc
+        :pr: 903
+
+        Uses weak-keyed caches for ``StoredObject`` mapper inspection and ``FilterSet``
+        path/hook resolution, streamlines multi-filter and upsert fallback hot paths,
+        removes redundant commits inside managed transactions in ``SQLAlchemyStore``,
+        emits caller-attributed deprecation warnings for legacy ``RoutingConfig`` fields,
+        and removes dead mock-repository helpers.
+
     .. change:: harden cache invalidation, framework lifecycles, and 1.x deprecation shims
         :type: bugfix
         :pr: 902
@@ -71,6 +81,7 @@
         :type: bugfix
         :pr: 885
         :issue: 872
+        :breaking:
 
         Non-integrity SQLAlchemy :class:`~sqlalchemy.exc.StatementError` subclasses
         (``OperationalError``, ``ProgrammingError``, ``DataError``,
@@ -219,10 +230,10 @@
         Litestar and FastAPI providers stay valid. Also rejects boolean cursor
         values for numeric columns, pages by boolean columns, orders ``Enum`` columns
         by their stored value in
-        :meth:`~advanced_alchemy.filters.CursorFilter.paginate_items`, deduplicates
-        repeated key names in :func:`~advanced_alchemy.filters.normalize_cursor_keys`
-        errors, and adds a core-only CI import check. With contributions from
-        `Pavel Kirilin <https://github.com/s3rius>`_.
+        :meth:`~advanced_alchemy.filters.CursorFilter.paginate_items`, and
+        deduplicates repeated key names in
+        :func:`~advanced_alchemy.filters.normalize_cursor_keys` errors. With
+        contributions from `Pavel Kirilin <https://github.com/s3rius>`_.
 
     .. change:: support OpenTelemetry through late-bound engine factories
         :type: feature
@@ -383,9 +394,10 @@
         :pr: 774
         :issue: 492
 
-        Conditionally imports ``alembic_postgresql_enum`` in generated Alembic
-        sync and asyncio ``env.py`` templates when installed and adds the
-        ``postgresql`` optional extra. Upgrade note: newly generated migrations
+        Conditionally imports ``alembic_postgresql_enum`` in ``AlembicCommandConfig``
+        and generated Alembic sync and asyncio ``env.py`` templates when installed,
+        and includes ``alembic-postgresql-enum`` in the ``asyncpg``, ``psycopg``,
+        and ``psycopg2`` extras. Upgrade note: newly generated migrations
         automatically detect PostgreSQL enum changes whenever
         ``alembic-postgresql-enum`` is present in the environment.
 
@@ -415,14 +427,13 @@
         :pr: 789
 
         Adds an optional ``BcryptHasher`` backend for ``PasswordHash`` backed by
-        ``bcrypt``.
+        ``bcrypt`` (installable via ``advanced-alchemy[bcrypt]``).
 
     .. change:: add Python 3.15 support
         :type: feature
         :pr: 818
 
-        Adds Python 3.15 classifier metadata, dependency lock updates, and CI
-        matrix coverage.
+        Adds Python 3.15 support.
 
     .. change:: harden SQLAlchemyDTO reflection and clause-element defaults
         :type: bugfix
@@ -432,7 +443,7 @@
         Updates ``SQLAlchemyDTO`` reflection to skip excluded or un-included
         foreign relationships and unreflectable descriptors while preserving
         self-referential nested filtering, and handles SQL clause-element defaults
-        such as ``func.now()`` and ``null()`` in ``_detect_defaults``.
+        such as ``func.now()`` and ``null()``.
 
     .. change:: classify Cloud Spanner and CockroachDB integrity errors and decouple exception wrapping
         :type: bugfix
@@ -442,8 +453,8 @@
         Classifies Cloud Spanner ``orig.__cause__`` exceptions and constraint
         messages alongside ``"cockroachdb"`` dialect regex aliases, decouples
         ``wrap_sqlalchemy_exception`` classification from ``error_messages``, and
-        passes bound dialect names from ``UniqueMixin._prevent_autoflush`` and
-        repository ``check_health``.
+        passes bound dialect names from ``UniqueMixin`` and repository
+        ``check_health``.
 
     .. change:: align ORA_JSONB and loader option checks with SQLAlchemy 2.1
         :type: bugfix
@@ -479,7 +490,8 @@
 
         Compiles ``GUID(binary=False)`` to ``CHAR(32)`` on Oracle, exports
         ``PGCryptoBackend`` from ``advanced_alchemy.types``, registers ``Vector``
-        in Alembic migration templates, and simplifies ``SentinelMixin._sentinel``.
+        in Alembic migration templates, and simplifies ``SentinelMixin`` sentinel
+        column registration.
         Upgrade note: existing Oracle schemas using ``GUID(binary=False)``
         previously received ``RAW(16)``; switch to ``GUID(binary=True)`` if the
         existing column is ``RAW(16)``.
@@ -503,6 +515,7 @@
 
     .. change:: align filter class names on the ``*Filter`` convention
         :type: misc
+        :pr: 852
 
         :class:`~advanced_alchemy.filters.LimitOffsetFilter`,
         :class:`~advanced_alchemy.filters.OrderByFilter`,
@@ -539,7 +552,7 @@
 
     .. change:: configure field filtering and sorting
         :type: feature
-        :pr: 844
+        :pr: 639 844
 
         ``filter_fields`` and ``sort_fields`` configure model-aware query filters
         and repeatable ``orderBy`` parameters in Litestar and FastAPI. Filters can

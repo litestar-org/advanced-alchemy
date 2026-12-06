@@ -8,7 +8,7 @@ Async Services
 --------------
 
 .. autoclass:: advanced_alchemy.service.SQLAlchemyAsyncRepositoryReadService
-    :members: repository_type, get, count, list, list_and_count
+    :members: repository_type, get, get_or_none, count, get_many, get_many_and_count
     :no-inherited-members:
     :show-inheritance:
 
@@ -43,4 +43,4 @@ Sync Services
 Conversion, Pagination & Helpers
 --------------------------------
 
-:class:`ResultConverter`, :class:`OffsetPagination`, schema helpers, and the service type variables are documented in :doc:`service_conversion`.
+:class:`ResultConverter`, :class:`OffsetPagination`, :class:`CursorPagination`, schema helpers, and the service type variables are documented in :doc:`service_conversion`.

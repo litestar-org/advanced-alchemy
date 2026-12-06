@@ -2,7 +2,7 @@
 Litestar Database and Server Sessions
 =====================================
 
-This guide covers two distinct session layers in Litestar:
+Litestar uses two session layers:
 
 1. **Database sessions**: Per-request SQLAlchemy ``Session`` or ``AsyncSession`` instances used by repositories and services.
 2. **Server-side HTTP sessions and key-value stores**: Persisting Litestar server-side session payloads and store entries in a SQL table instead of Redis.
@@ -70,20 +70,25 @@ Persist server-side session payloads, rate-limit counters, or general key-value 
 
         .. code-block:: python
 
+            from advanced_alchemy.base import UUIDBase
             from advanced_alchemy.extensions.litestar.session import (
                 SQLAlchemyAsyncSessionBackend,
                 SessionModelMixin,
             )
 
 
-            class UserSessionModel(SessionModelMixin):
+            class UserSessionModel(UUIDBase, SessionModelMixin):
                 __tablename__ = "litestar_user_sessions"
 
+Both backends use native database upserts. Call ``await store.delete_expired()`` from a scheduled job or lifecycle hook (on a store with a ``namespace`` configured) to remove expired rows:
 
-            assert issubclass(UserSessionModel, SessionModelMixin)
-            assert SQLAlchemyAsyncSessionBackend is not None
+.. code-block:: python
 
-Both backends use native database upserts and expose ``delete_expired()`` for removing expired rows from scheduled jobs or lifecycle hooks.
+    from advanced_alchemy.extensions.litestar.store import SQLAlchemyStore
+
+
+    async def purge_expired_entries(store: SQLAlchemyStore) -> None:
+        await store.delete_expired()
 
 Related Guides
 --------------

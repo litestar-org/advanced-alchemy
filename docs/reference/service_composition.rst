@@ -5,15 +5,8 @@ Service Composition
 ServiceGroup
 ------------
 
-.. currentmodule:: advanced_alchemy.service._group
+.. py:currentmodule:: advanced_alchemy.service
 
-.. autoclass:: ServiceGroup
-    :members:
-    :no-inherited-members:
-
-Context Management
-------------------
-
-.. autoclass:: _ServiceGroupContext
+.. autoclass:: advanced_alchemy.service.ServiceGroup
     :members:
     :no-inherited-members:

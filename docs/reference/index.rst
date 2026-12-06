@@ -28,7 +28,7 @@ Models, Types & Configuration
       :link: mixins/index
       :link-type: doc
 
-      Primary key, audit timestamp, soft-delete, slug, optimistic locking sentinel, and unique key mixins.
+      Primary key, audit timestamp, slug, optimistic locking sentinel, and unique key mixins.
 
     .. grid-item-card:: :octicon:`code-square` Custom Types
       :link: types

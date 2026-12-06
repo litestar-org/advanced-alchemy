@@ -1,13 +1,24 @@
 """Multi-service acquisition and dependency injection grouping."""
 
-from __future__ import annotations
-
 import importlib
 import inspect
 import sys
 from contextlib import AsyncExitStack, ExitStack
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, ForwardRef, Generic, Literal, NamedTuple, TypeVar, cast, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    ForwardRef,
+    Generic,
+    Literal,
+    NamedTuple,
+    Optional,
+    TypeVar,
+    Union,
+    cast,
+    get_type_hints,
+)
 from weakref import WeakKeyDictionary
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,12 +32,10 @@ from advanced_alchemy.repository import Empty, EmptyType, ErrorMessages
 from advanced_alchemy.service._async import (
     SQLAlchemyAsyncQueryService,
     SQLAlchemyAsyncRepositoryReadService,
-    SQLAlchemyAsyncRepositoryService,
 )
 from advanced_alchemy.service._sync import (
     SQLAlchemySyncQueryService,
     SQLAlchemySyncRepositoryReadService,
-    SQLAlchemySyncRepositoryService,
 )
 
 if TYPE_CHECKING:
@@ -44,12 +53,10 @@ ServiceGroupT = TypeVar("ServiceGroupT", bound="ServiceGroup")
 _ASYNC_SERVICE_BASES: tuple[type[Any], ...] = (
     SQLAlchemyAsyncQueryService,
     SQLAlchemyAsyncRepositoryReadService,
-    SQLAlchemyAsyncRepositoryService,
 )
 _SYNC_SERVICE_BASES: tuple[type[Any], ...] = (
     SQLAlchemySyncQueryService,
     SQLAlchemySyncRepositoryReadService,
-    SQLAlchemySyncRepositoryService,
 )
 _BUILTIN_NEW_FUNCS: frozenset[Any] = frozenset(
     getattr(cls.__dict__["new"], "__func__", cls.__dict__["new"])
@@ -79,16 +86,16 @@ class ServiceGroup:
 
     def __init__(
         self,
-        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session],
+        session: "Union[AsyncSession, async_scoped_session[AsyncSession], Session, scoped_session[Session]]",
         *,
-        error_messages: ErrorMessages | EmptyType | None = Empty,
-        execution_options: dict[str, Any] | None = None,
-        uniquify: bool | None = None,
-        count_with_window_function: bool | None = None,
-        auto_expunge: bool | None = None,
-        auto_refresh: bool | None = None,
-        auto_commit: bool | None = None,
-        wrap_exceptions: bool | None = None,
+        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
+        execution_options: "Optional[dict[str, Any]]" = None,
+        uniquify: "Optional[bool]" = None,
+        count_with_window_function: "Optional[bool]" = None,
+        auto_expunge: "Optional[bool]" = None,
+        auto_refresh: "Optional[bool]" = None,
+        auto_commit: "Optional[bool]" = None,
+        wrap_exceptions: "Optional[bool]" = None,
     ) -> None:
         """Instantiate every declared service on the provided SQLAlchemy session."""
         cls = type(self)
@@ -124,18 +131,18 @@ class ServiceGroup:
     def new(
         cls,
         *,
-        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session] | None = None,
-        config: SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None = None,
-        connection: Any | None = None,
-        error_messages: ErrorMessages | EmptyType | None = Empty,
-        execution_options: dict[str, Any] | None = None,
-        uniquify: bool | None = None,
-        count_with_window_function: bool | None = None,
-        auto_expunge: bool | None = None,
-        auto_refresh: bool | None = None,
-        auto_commit: bool | None = None,
-        wrap_exceptions: bool | None = None,
-    ) -> _ServiceGroupContext[Self]:
+        session: "Optional[Union[AsyncSession, async_scoped_session[AsyncSession], Session, scoped_session[Session]]]" = None,
+        config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]" = None,
+        connection: "Optional[Any]" = None,
+        error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
+        execution_options: "Optional[dict[str, Any]]" = None,
+        uniquify: "Optional[bool]" = None,
+        count_with_window_function: "Optional[bool]" = None,
+        auto_expunge: "Optional[bool]" = None,
+        auto_refresh: "Optional[bool]" = None,
+        auto_commit: "Optional[bool]" = None,
+        wrap_exceptions: "Optional[bool]" = None,
+    ) -> "_ServiceGroupContext[Self]":
         """Acquire a session-managed or caller-bound context yielding an instance of this group."""
         if cls not in _GROUP_METADATA or not _GROUP_METADATA[cls].fields:
             msg = f"ServiceGroup subclass {cls.__name__} declares no service attributes."
@@ -159,13 +166,13 @@ class ServiceGroup:
         )
 
     @classmethod
-    def service_fields(cls) -> Mapping[str, type[Any]]:
+    def service_fields(cls) -> "Mapping[str, type[Any]]":
         """Return a read-only mapping of declared service attribute names to service classes."""
         metadata = _GROUP_METADATA.get(cls)
         return metadata.fields if metadata is not None else MappingProxyType({})
 
     @classmethod
-    def is_async_group(cls) -> bool | None:
+    def is_async_group(cls) -> Optional[bool]:
         """Return ``True`` for async groups, ``False`` for sync groups, or ``None`` when undetermined."""
         metadata = _GROUP_METADATA.get(cls)
         mode = metadata.mode if metadata is not None else None
@@ -241,29 +248,29 @@ class ServiceGroup:
 
 class _FieldPlan(NamedTuple):
     service_class: type[Any]
-    init: tuple[bool, frozenset[str] | None]
-    factory: tuple[bool, frozenset[str] | None] | None
+    init: "tuple[bool, Optional[frozenset[str]]]"
+    factory: "Optional[tuple[bool, Optional[frozenset[str]]]]"
 
 
 class _GroupMetadata(NamedTuple):
-    fields: Mapping[str, type[Any]]
-    plans: Mapping[str, _FieldPlan]
-    mode: Literal["async", "sync"] | None
+    fields: "Mapping[str, type[Any]]"
+    plans: "Mapping[str, _FieldPlan]"
+    mode: "Optional[Literal['async', 'sync']]"
 
 
-_GROUP_METADATA: WeakKeyDictionary[type[ServiceGroup], _GroupMetadata] = WeakKeyDictionary()
+_GROUP_METADATA: "WeakKeyDictionary[type[ServiceGroup], _GroupMetadata]" = WeakKeyDictionary()
 
 
 def _collect_group_kwargs(
     *,
-    error_messages: ErrorMessages | EmptyType | None = Empty,
-    execution_options: dict[str, Any] | None = None,
-    uniquify: bool | None = None,
-    count_with_window_function: bool | None = None,
-    auto_expunge: bool | None = None,
-    auto_refresh: bool | None = None,
-    auto_commit: bool | None = None,
-    wrap_exceptions: bool | None = None,
+    error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
+    execution_options: "Optional[dict[str, Any]]" = None,
+    uniquify: "Optional[bool]" = None,
+    count_with_window_function: "Optional[bool]" = None,
+    auto_expunge: "Optional[bool]" = None,
+    auto_refresh: "Optional[bool]" = None,
+    auto_commit: "Optional[bool]" = None,
+    wrap_exceptions: "Optional[bool]" = None,
 ) -> dict[str, Any]:
     """Collect only explicitly provided group-level service options."""
     kwargs: dict[str, Any] = {}
@@ -348,7 +355,7 @@ def _get_own_raw_annotations(cls: type[Any]) -> dict[str, Any]:
 def _collect_caller_locals() -> dict[str, Any]:
     """Collect local namespaces from enclosing stack frames to resolve local class annotations."""
     merged: dict[str, Any] = {}
-    frame: FrameType | None = inspect.currentframe()
+    frame: Optional[FrameType] = inspect.currentframe()
     frames: list[FrameType] = []
     try:
         current = frame.f_back if frame is not None else None
@@ -363,7 +370,7 @@ def _collect_caller_locals() -> dict[str, Any]:
     return merged
 
 
-def _classify_session_annotation(ann: Any) -> Literal["async", "sync"] | None:
+def _classify_session_annotation(ann: Any) -> "Optional[Literal['async', 'sync']]":
     """Classify a session parameter annotation as async, sync, or undetermined."""
     if isinstance(ann, str):
         if "AsyncSession" in ann or "async_scoped_session" in ann:
@@ -384,7 +391,7 @@ def _classify_session_annotation(ann: Any) -> Literal["async", "sync"] | None:
     return None
 
 
-def _classify_service_mode(service_cls: type[Any]) -> Literal["async", "sync"] | None:
+def _classify_service_mode(service_cls: type[Any]) -> "Optional[Literal['async', 'sync']]":
     """Infer whether a service class operates asynchronously or synchronously."""
     if issubclass(service_cls, _ASYNC_SERVICE_BASES):
         return "async"
@@ -428,7 +435,7 @@ def _get_custom_new_method(service_cls: type[Any]) -> Any:
     return None
 
 
-def _build_call_plan(call: Any) -> tuple[bool, frozenset[str] | None]:
+def _build_call_plan(call: Any) -> "tuple[bool, Optional[frozenset[str]]]":
     """Inspect a constructor or factory once to determine session passing style and accepted kwargs."""
     try:
         sig = inspect.signature(call)
@@ -460,27 +467,21 @@ def _build_call_plan(call: Any) -> tuple[bool, frozenset[str] | None]:
 
 
 def _filter_service_kwargs(
-    accepted_kw: frozenset[str] | None,
-    group_kwargs: Mapping[str, Any],
+    accepted_kw: "Optional[frozenset[str]]",
+    group_kwargs: "Mapping[str, Any]",
 ) -> dict[str, Any]:
     """Filter group-level service options down to those accepted by an individual service."""
     if not group_kwargs:
         return {}
-    filtered: dict[str, Any] = {}
-    for key, value in group_kwargs.items():
-        if key == "error_messages" and value is Empty:
-            continue
-        if key != "error_messages" and value is None:
-            continue
-        if accepted_kw is None or key in accepted_kw:
-            filtered[key] = value
-    return filtered
+    if accepted_kw is None:
+        return dict(group_kwargs)
+    return {key: value for key, value in group_kwargs.items() if key in accepted_kw}
 
 
 def _instantiate_service(
     plan: _FieldPlan,
     session: Any,
-    group_kwargs: Mapping[str, Any],
+    group_kwargs: "Mapping[str, Any]",
 ) -> Any:
     """Instantiate one declared member service using its cached constructor plan."""
     accepts_session_kw, accepted_kw = plan.init
@@ -512,7 +513,7 @@ class _ServiceFieldDescriptor:
     def __init__(self, name: str) -> None:
         self.name = name
 
-    def __get__(self, instance: ServiceGroup | None, owner: type[ServiceGroup]) -> Any:
+    def __get__(self, instance: "Optional[ServiceGroup]", owner: type[ServiceGroup]) -> Any:
         if instance is None:
             return self
         instances: dict[str, Any] = object.__getattribute__(instance, "_instances")
@@ -540,9 +541,9 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
         self,
         group_cls: type[ServiceGroupT],
         *,
-        session: AsyncSession | async_scoped_session[AsyncSession] | Session | scoped_session[Session] | None,
-        config: SQLAlchemyAsyncConfig | SQLAlchemySyncConfig | None,
-        connection: Any | None,
+        session: "Optional[Union[AsyncSession, async_scoped_session[AsyncSession], Session, scoped_session[Session]]]",
+        config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]",
+        connection: Optional[Any],
         group_kwargs: dict[str, Any],
     ) -> None:
         self._group_cls = group_cls
@@ -550,67 +551,13 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
         self._config = config
         self._connection = connection
         self._group_kwargs = group_kwargs
-        self._async_stack: AsyncExitStack | None = None
-        self._sync_stack: ExitStack | None = None
-
-    async def __aenter__(self) -> ServiceGroupT:
-        """Resolve an async session, enter any custom service contexts, and return the group."""
-        if _GROUP_METADATA[self._group_cls].mode == "sync":
-            msg = "A synchronous ServiceGroup cannot be entered with 'async with'. Use 'with' instead."
-            raise ImproperConfigurationError(msg)
-
-        stack = AsyncExitStack()
-        try:
-            session = await self._resolve_async_session(stack)
-            instances = await self._build_async_instances(session, stack)
-            self._async_stack = stack
-            return cast("ServiceGroupT", _create_group_from_instances(self._group_cls, session, instances))
-        except BaseException:
-            await stack.__aexit__(*sys.exc_info())
-            raise
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> bool | None:
-        """Exit managed session and service contexts in reverse entry order."""
-        if self._async_stack is not None:
-            return await self._async_stack.__aexit__(exc_type, exc_val, exc_tb)
-        return None
-
-    def __enter__(self) -> ServiceGroupT:
-        """Resolve a sync session, enter any custom service contexts, and return the group."""
-        if _GROUP_METADATA[self._group_cls].mode == "async":
-            msg = "An asynchronous ServiceGroup cannot be entered with 'with'. Use 'async with' instead."
-            raise ImproperConfigurationError(msg)
-
-        stack = ExitStack()
-        try:
-            session = self._resolve_sync_session(stack)
-            instances = self._build_sync_instances(session, stack)
-            self._sync_stack = stack
-            return cast("ServiceGroupT", _create_group_from_instances(self._group_cls, session, instances))
-        except BaseException:
-            stack.__exit__(*sys.exc_info())
-            raise
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> bool | None:
-        """Exit managed session and service contexts in reverse entry order."""
-        if self._sync_stack is not None:
-            return self._sync_stack.__exit__(exc_type, exc_val, exc_tb)
-        return None
+        self._async_stack: Optional[AsyncExitStack] = None
+        self._sync_stack: Optional[ExitStack] = None
 
     async def _resolve_async_session(
         self,
         stack: AsyncExitStack,
-    ) -> AsyncSession | async_scoped_session[AsyncSession]:
+    ) -> "Union[AsyncSession, async_scoped_session[AsyncSession]]":
         if self._session is not None:
             if isinstance(self._session, (Session, scoped_session)):
                 msg = (
@@ -629,12 +576,12 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
                     "A synchronous Session cannot be used in an async context. Use a synchronous 'with' block instead."
                 )
                 raise ImproperConfigurationError(msg)
-            return cast("AsyncSession | async_scoped_session[AsyncSession]", resolved)
+            return cast("Union[AsyncSession, async_scoped_session[AsyncSession]]", resolved)
         if self._config is not None and hasattr(self._config, "get_session"):
             session_ctx = self._config.get_session()
             if hasattr(session_ctx, "__aenter__"):
                 return cast(
-                    "AsyncSession | async_scoped_session[AsyncSession]",
+                    "Union[AsyncSession, async_scoped_session[AsyncSession]]",
                     await stack.enter_async_context(cast("AbstractAsyncContextManager[Any]", session_ctx)),
                 )
             msg = "Config returned a synchronous session context in an async 'async with' block."
@@ -642,7 +589,7 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
         msg = "One of session, config, or connection must be provided to acquire services."
         raise ImproperConfigurationError(msg)
 
-    def _resolve_sync_session(self, stack: ExitStack) -> Session | scoped_session[Session]:
+    def _resolve_sync_session(self, stack: ExitStack) -> "Union[Session, scoped_session[Session]]":
         if self._session is not None:
             if isinstance(self._session, (AsyncSession, async_scoped_session)):
                 msg = "An asynchronous AsyncSession cannot be used in a sync context. Use 'async with' instead."
@@ -657,12 +604,12 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
             if isinstance(resolved, (AsyncSession, async_scoped_session)):
                 msg = "An asynchronous AsyncSession cannot be used in a sync context. Use 'async with' instead."
                 raise ImproperConfigurationError(msg)
-            return cast("Session | scoped_session[Session]", resolved)
+            return cast("Union[Session, scoped_session[Session]]", resolved)
         if self._config is not None and hasattr(self._config, "get_session"):
             session_ctx = self._config.get_session()
             if hasattr(session_ctx, "__enter__"):
                 return cast(
-                    "Session | scoped_session[Session]",
+                    "Union[Session, scoped_session[Session]]",
                     stack.enter_context(cast("AbstractContextManager[Any]", session_ctx)),
                 )
             msg = "Config returned an asynchronous session context in a sync 'with' block."
@@ -672,7 +619,7 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
 
     async def _build_async_instances(
         self,
-        session: AsyncSession | async_scoped_session[AsyncSession],
+        session: "Union[AsyncSession, async_scoped_session[AsyncSession]]",
         stack: AsyncExitStack,
     ) -> dict[str, Any]:
         instances: dict[str, Any] = {}
@@ -698,7 +645,7 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
 
     def _build_sync_instances(
         self,
-        session: Session | scoped_session[Session],
+        session: "Union[Session, scoped_session[Session]]",
         stack: ExitStack,
     ) -> dict[str, Any]:
         instances: dict[str, Any] = {}
@@ -722,3 +669,57 @@ class _ServiceGroupContext(Generic[ServiceGroupT]):
             else:
                 instances[name] = ctx
         return instances
+
+    async def __aenter__(self) -> ServiceGroupT:
+        """Resolve an async session, enter any custom service contexts, and return the group."""
+        if _GROUP_METADATA[self._group_cls].mode == "sync":
+            msg = "A synchronous ServiceGroup cannot be entered with 'async with'. Use 'with' instead."
+            raise ImproperConfigurationError(msg)
+
+        stack = AsyncExitStack()
+        try:
+            session = await self._resolve_async_session(stack)
+            instances = await self._build_async_instances(session, stack)
+            self._async_stack = stack
+            return cast("ServiceGroupT", _create_group_from_instances(self._group_cls, session, instances))
+        except BaseException:
+            await stack.__aexit__(*sys.exc_info())
+            raise
+
+    async def __aexit__(
+        self,
+        exc_type: "Optional[type[BaseException]]",
+        exc_val: "Optional[BaseException]",
+        exc_tb: "Optional[TracebackType]",
+    ) -> Optional[bool]:
+        """Exit managed session and service contexts in reverse entry order."""
+        if self._async_stack is not None:
+            return await self._async_stack.__aexit__(exc_type, exc_val, exc_tb)
+        return None
+
+    def __enter__(self) -> ServiceGroupT:
+        """Resolve a sync session, enter any custom service contexts, and return the group."""
+        if _GROUP_METADATA[self._group_cls].mode == "async":
+            msg = "An asynchronous ServiceGroup cannot be entered with 'with'. Use 'async with' instead."
+            raise ImproperConfigurationError(msg)
+
+        stack = ExitStack()
+        try:
+            session = self._resolve_sync_session(stack)
+            instances = self._build_sync_instances(session, stack)
+            self._sync_stack = stack
+            return cast("ServiceGroupT", _create_group_from_instances(self._group_cls, session, instances))
+        except BaseException:
+            stack.__exit__(*sys.exc_info())
+            raise
+
+    def __exit__(
+        self,
+        exc_type: "Optional[type[BaseException]]",
+        exc_val: "Optional[BaseException]",
+        exc_tb: "Optional[TracebackType]",
+    ) -> Optional[bool]:
+        """Exit managed session and service contexts in reverse entry order."""
+        if self._sync_stack is not None:
+            return self._sync_stack.__exit__(exc_type, exc_val, exc_tb)
+        return None

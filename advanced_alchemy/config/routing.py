@@ -12,6 +12,8 @@ from typing import Optional, Union
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import ArgumentError
 
+from advanced_alchemy.utils.deprecation import warn_deprecation
+
 __all__ = (
     "ReplicaConfig",
     "RoutingConfig",
@@ -115,9 +117,16 @@ class RoutingConfig:
     """Reset stickiness after commit."""
 
     def __post_init__(self) -> None:
-        """Normalize configuration."""
-        # Migrate legacy config to engines map
+        """Normalize configuration and warn when deprecated routing fields are used."""
         if self.primary_connection_string:
+            warn_deprecation(
+                version="1.13.0",
+                deprecated_name="RoutingConfig.primary_connection_string",
+                kind="parameter",
+                removal_in="2.0.0",
+                alternative="engines",
+                stacklevel=4,
+            )
             if self.default_group not in self.engines:
                 self.engines[self.default_group] = []
             self.engines[self.default_group].insert(
@@ -125,6 +134,14 @@ class RoutingConfig:
             )
 
         if self.read_replicas:
+            warn_deprecation(
+                version="1.13.0",
+                deprecated_name="RoutingConfig.read_replicas",
+                kind="parameter",
+                removal_in="2.0.0",
+                alternative="engines",
+                stacklevel=4,
+            )
             if self.read_group not in self.engines:
                 self.engines[self.read_group] = []
             self.engines[self.read_group].extend(self.read_replicas)

@@ -475,7 +475,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         db_namespace = self.namespace
         with self._get_sync_session() as session, session.begin():
             session.execute(delete(self._model).where(self._model.namespace == db_namespace))
-            session.commit()
 
     async def _delete_all_async(self) -> None:
         if self.namespace is None:
@@ -484,18 +483,28 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         db_namespace = self.namespace
         async with self._get_async_session() as session, session.begin():
             await session.execute(delete(self._model).where(self._model.namespace == db_namespace))
-            await session.commit()
 
     async def delete_all(self) -> None:
-        """Delete all values in the namespace. Handles both sync and async backends.
-
-        Args:
-            key: The key to delete.
-        """
+        """Delete all values in the namespace. Handles both sync and async backends."""
         if self._is_async:
             await self._delete_all_async()
         else:
             await async_(self._delete_all_sync)()
+
+    async def delete_expired(self) -> None:
+        """Delete expired values in this namespace using either a sync or async backend.
+
+        Values expiring at or before the current time are deleted. Values without an
+        expiration time and values in other namespaces are preserved. Call this method
+        periodically to reclaim storage; expired values are otherwise only hidden by reads.
+
+        Raises:
+            ImproperlyConfiguredException: If no namespace is configured.
+        """
+        if self._is_async:
+            await self._delete_expired_async()
+        else:
+            await async_(self._delete_expired_sync)()
 
     def _delete_expired_sync(self) -> None:
         if self.namespace is None:
@@ -516,21 +525,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             await session.execute(
                 delete(self._model).where(self._model.namespace == self.namespace, self._model.expires_at <= now)
             )
-
-    async def delete_expired(self) -> None:
-        """Delete expired values in this namespace using either a sync or async backend.
-
-        Values expiring at or before the current time are deleted. Values without an
-        expiration time and values in other namespaces are preserved. Call this method
-        periodically to reclaim storage; expired values are otherwise only hidden by reads.
-
-        Raises:
-            ImproperlyConfiguredException: If no namespace is configured.
-        """
-        if self._is_async:
-            await self._delete_expired_async()
-        else:
-            await async_(self._delete_expired_sync)()
 
     def _exists_sync(self, key: str) -> bool:
         db_key, db_namespace = self._make_key(key)

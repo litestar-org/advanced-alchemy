@@ -1322,81 +1322,49 @@ class MockTypeWithoutPythonType(TypeEngine[Any]):
         raise NotImplementedError("This type doesn't have a python_type")
 
 
-async def test_can_bind_as_array_empty_list() -> None:
-    """Test that empty list can bind as array."""
-    assert can_bind_as_array([]) is True
+@pytest.mark.parametrize(
+    ("values", "field_type", "expected"),
+    [
+        ([], None, True),
+        ([1, 2, 3], None, True),
+        (["a", "b", "c"], None, True),
+        ([True, False], None, True),
+        ([1.1, 2.2], None, True),
+        ([b"test", b"data"], None, True),
+        ([dt.date(2024, 1, 1)], None, True),
+        ([dt.datetime.now()], None, True),
+        ([dt.time(12, 30)], None, True),
+        ([dt.timedelta(days=1)], None, True),
+        ([decimal.Decimal("10.5")], None, True),
+        ([MockPostgreSQLRange(1, 10), MockPostgreSQLRange(20, 30)], None, False),
+        ([MockComplexType("test")], None, False),
+        ([1, "test", MockComplexType("complex")], None, False),
+        ([{"key": "value"}, [1, 2, 3], {"nested": {"data": True}}], None, False),
+        (["string", 42, {"unsafe": "dict"}], None, False),
+        ([1, None, 3], None, True),
+        ([None, None], None, True),
+        ([None, "string", None, 42], None, True),
+        ([1, 2, 3], Integer(), True),
+        (["a", "b"], String(), True),
+        (["not_an_int"], Integer(), False),
+        ([123], String(), False),
+        ([1, 2, 3], MockTypeWithoutPythonType(), False),
+        ([1, 2, 3], type("MockType", (), {})(), True),
+        ([{"complex": "object"}], object(), False),
+    ],
+)
+def test_can_bind_as_array_matrix(values: list[Any], field_type: Any, expected: bool) -> None:
+    """Verify can_bind_as_array classifies scalar, complex, None, and typed inputs accurately."""
+    assert can_bind_as_array(values, field_type) is expected
 
 
-async def test_can_bind_as_array_standard_python_types() -> None:
-    """Test that standard Python types can use ANY() operator."""
-    assert can_bind_as_array([1, 2, 3]) is True
-    assert can_bind_as_array(["a", "b", "c"]) is True
-    assert can_bind_as_array([True, False]) is True
-    assert can_bind_as_array([1.1, 2.2]) is True
-    assert can_bind_as_array([b"test", b"data"]) is True
-
-
-async def test_can_bind_as_array_safe_datetime_decimal_types() -> None:
-    """Test that datetime and decimal types can use ANY() operator."""
-    assert can_bind_as_array([dt.date(2024, 1, 1)]) is True
-    assert can_bind_as_array([dt.datetime.now()]) is True
-    assert can_bind_as_array([dt.time(12, 30)]) is True
-    assert can_bind_as_array([dt.timedelta(days=1)]) is True
-    assert can_bind_as_array([decimal.Decimal("10.5")]) is True
-
-
-async def test_can_bind_as_array_complex_types() -> None:
-    """Test that complex types must use IN() operator."""
-    ranges = [MockPostgreSQLRange(1, 10), MockPostgreSQLRange(20, 30)]
-    assert can_bind_as_array(ranges) is False
-
-    complex_types = [MockComplexType("test")]
-    assert can_bind_as_array(complex_types) is False
-
-
-async def test_can_bind_as_array_mixed_types_with_complex() -> None:
-    """Test that mixed types containing complex types use IN() operator."""
-    mixed_values = [1, "test", MockComplexType("complex")]
-    assert can_bind_as_array(mixed_values) is False
-
-
-async def test_can_bind_as_array_none_values_ignored() -> None:
-    """Test that None values are properly ignored."""
-    assert can_bind_as_array([1, None, 3]) is True
-    assert can_bind_as_array([None, None]) is True
-
-
-async def test_can_bind_as_array_sqlalchemy_type_matching() -> None:
-    """Test SQLAlchemy type introspection with matching types."""
-    assert can_bind_as_array([1, 2, 3], Integer()) is True
-    assert can_bind_as_array(["a", "b"], String()) is True
-
-
-async def test_can_bind_as_array_sqlalchemy_type_mismatched() -> None:
-    """Test SQLAlchemy type introspection with mismatched types."""
-    assert can_bind_as_array(["not_an_int"], Integer()) is False
-    assert can_bind_as_array([123], String()) is False
-
-
-async def test_can_bind_as_array_sqlalchemy_type_without_python_type() -> None:
-    """Test SQLAlchemy type that doesn't implement python_type."""
-    mock_type: MockTypeWithoutPythonType = MockTypeWithoutPythonType()
-    assert can_bind_as_array([1, 2, 3], mock_type) is False
-
-
-async def test_can_bind_as_array_sqlalchemy_type_with_none_python_type() -> None:
-    """Test SQLAlchemy type that has None as python_type."""
+def test_can_bind_as_array_none_python_type() -> None:
+    """Verify SQLAlchemy types with python_type=None fall back to inspecting runtime values."""
     mock_type = MagicMock()
     mock_type.python_type = None
-
     assert can_bind_as_array([1, 2, 3], mock_type) is True
     assert can_bind_as_array([MockComplexType("test")], mock_type) is False
-
-
-async def test_can_bind_as_array_missing_python_type_attribute() -> None:
-    """Test fallback when python_type attribute is missing from type."""
-    mock_type = type("MockType", (), {})()
-    assert can_bind_as_array([1, 2, 3], mock_type) is True
+    assert can_bind_as_array([{"complex": "object"}], mock_type) is False
 
 
 class MyModel(BaseModel):
@@ -1459,39 +1427,6 @@ def test_is_schema_or_dict() -> None:
     assert not is_schema_or_dict_with_field(msgspec_struct, "name2")
     assert is_schema_or_dict_without_field(pydantic_model, "name2")
     assert not is_schema_or_dict_without_field(msgspec_struct, "name")
-
-
-def test_can_bind_as_array_with_field_type() -> None:
-    """Test safe and mismatched types with field_type."""
-    mock_field_type = MagicMock()
-    mock_field_type.python_type = str
-    assert can_bind_as_array(["test", "another_string"], mock_field_type) is True
-    assert can_bind_as_array([1, 2, 3], mock_field_type) is False
-
-    mock_none_type = MagicMock()
-    mock_none_type.python_type = None
-    assert can_bind_as_array([{"complex": "object"}], mock_none_type) is False
-    assert can_bind_as_array([{"complex": "object"}], object()) is False
-
-
-def test_can_bind_as_array_without_field_type() -> None:
-    """Test safe, unsafe, mixed, and None values without field_type."""
-    safe_values = [
-        42,
-        3.14,
-        "string",
-        True,
-        b"bytes",
-        decimal.Decimal("10.5"),
-        dt.date.today(),
-        dt.datetime.now(),
-        dt.time(12, 30),
-        dt.timedelta(days=1),
-    ]
-    assert can_bind_as_array(safe_values) is True
-    assert can_bind_as_array([{"key": "value"}, [1, 2, 3], {"nested": {"data": True}}]) is False
-    assert can_bind_as_array(["string", 42, {"unsafe": "dict"}]) is False
-    assert can_bind_as_array([None, "string", None, 42]) is True
 
 
 def test_async_empty_values(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:

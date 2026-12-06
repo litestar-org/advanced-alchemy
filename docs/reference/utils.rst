@@ -61,10 +61,20 @@ Dependency & Filter Helpers
     :no-inherited-members:
     :show-inheritance:
 
+.. autodata:: advanced_alchemy.utils.dependencies.FilterOperator
+    :no-value:
+
+.. autoclass:: advanced_alchemy.utils.dependencies.FilterFieldSpec
+    :no-members:
+    :no-inherited-members:
+    :show-inheritance:
+
 .. autoclass:: advanced_alchemy.utils.dependencies.DependencyCache
     :members: add_dependencies, get_dependencies
     :no-inherited-members:
     :show-inheritance:
+
+.. autofunction:: advanced_alchemy.utils.dependencies.resolve_filter_fields
 
 .. autofunction:: advanced_alchemy.utils.dependencies.resolve_filter_aliases
 

@@ -2,7 +2,7 @@
 FastAPI File Storage and Multi-Binds
 ====================================
 
-This guide shows how to attach uploaded files to SQLAlchemy models in FastAPI and how to connect a single FastAPI app to more than one database.
+Attach uploaded files to SQLAlchemy models in FastAPI with ``StoredObject``, or connect a single FastAPI app to more than one database.
 
 Storing Uploaded Files
 ----------------------

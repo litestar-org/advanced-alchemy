@@ -8,7 +8,7 @@ Async Repositories
 ------------------
 
 .. autoclass:: advanced_alchemy.repository.SQLAlchemyAsyncRepository
-    :members: add, get, list, list_and_count, update, delete, count
+    :members: add, get, get_or_none, get_many, get_many_and_count, update, upsert_many, delete, delete_many, delete_where, count
     :no-inherited-members:
     :show-inheritance:
 

@@ -129,7 +129,6 @@ _CACHE_NAMESPACE = "advanced_alchemy.extensions.litestar.providers"
 _ASYNC_SERVICE_BASES: tuple[type[Any], ...] = (
     SQLAlchemyAsyncQueryService,
     SQLAlchemyAsyncRepositoryReadService,
-    SQLAlchemyAsyncRepositoryService,
 )
 """Service base classes that require an async dependency provider."""
 
@@ -561,30 +560,19 @@ def create_service_dependencies(
     """
     is_group = issubclass(service_class, ServiceGroup)
     is_async = _is_async_provider_target(service_class, config)
-    if is_group:
-        group_cls = cast("type[ServiceGroup]", service_class)
-        svc: Callable[..., Any] = create_service_provider(
-            group_cls,
+    svc = cast(
+        "Callable[..., Any]",
+        create_service_provider(
+            cast("Any", service_class),
             statement,
-            config,
+            cast("Any", config),
             error_messages,
             load,
             execution_options,
             uniquify,
             count_with_window_function,
-        )
-    else:
-        svc_cls = cast("type[SQLAlchemyAsyncRepositoryService[Any, Any]]", service_class)
-        svc = create_service_provider(
-            svc_cls,
-            statement,
-            cast("Optional[SQLAlchemyAsyncConfig]", config),
-            error_messages,
-            load,
-            execution_options,
-            uniquify,
-            count_with_window_function,
-        )
+        ),
+    )
     deps: dict[str, Provide] = {key: Provide(svc) if is_async else Provide(svc, sync_to_thread=False)}
     if not filters:
         return deps

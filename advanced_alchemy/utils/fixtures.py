@@ -39,7 +39,7 @@ __all__ = (
 FixtureFormat = Literal["json", "jsonl", "csv"]
 """Supported fixture file serialization format (``"json"``, ``"jsonl"``, or ``"csv"``)."""
 FixtureCompression = Literal["gzip", "zip"]
-"""Supported fixture archive compression format (``"gzip"``, ``"zip"``, or ``None``)."""
+"""Supported fixture archive compression format (``"gzip"`` or ``"zip"``)."""
 
 _FORMAT_PRIORITY: "tuple[FixtureFormat, ...]" = ("json", "jsonl", "csv")
 _COMPRESSION_SUFFIXES: "dict[FixtureCompression, str]" = {"gzip": ".gz", "zip": ".zip"}

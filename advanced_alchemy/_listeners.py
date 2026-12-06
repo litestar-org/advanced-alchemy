@@ -4,8 +4,8 @@
 import asyncio
 import datetime as dt
 import logging
-from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from advanced_alchemy.cache import CacheManager
 
 _active_file_operations: set[asyncio.Task[Any]] = set()
+_MAPPER_STORED_OBJECT_ATTRS_CACHE: "WeakKeyDictionary[Any, tuple[tuple[str, bool], ...]]" = WeakKeyDictionary()
 """Stores active file operations to prevent them from being garbage collected."""
 _active_cache_operations: set[asyncio.Task[Any]] = set()
 """Stores active cache invalidation operations to prevent them from being garbage collected."""
@@ -156,13 +157,12 @@ class FileObjectInspector:
         if not stored_attrs:
             return
 
-        for attr_name in stored_attrs:
+        for attr_name, is_multiple in stored_attrs:
             try:
                 attr_state = state.attrs[attr_name]
             except KeyError:
                 continue
 
-            is_multiple = getattr(mapper.column_attrs[attr_name].expression.type, "multiple", False)
             if not is_multiple:
                 FileObjectInspector.handle_single_attribute(attr_state, tracker)
             else:
@@ -284,8 +284,7 @@ class FileObjectInspector:
         tracker: FileObjectSessionTracker,
     ) -> None:
         """Process an instance that is being deleted from the session."""
-        for attr_name in _mapper_stored_object_attrs(mapper):
-            is_multiple = getattr(mapper.column_attrs[attr_name].expression.type, "multiple", False)
+        for attr_name, is_multiple in _mapper_stored_object_attrs(mapper):
             original_value: Any = getattr(instance, attr_name, None)
             if original_value is None:
                 continue
@@ -739,12 +738,18 @@ def _is_listener_enabled(session: Session, key: str) -> bool:
     return enable_listener
 
 
-@lru_cache(maxsize=256)
-def _mapper_stored_object_attrs(mapper: Any) -> "tuple[str, ...]":
-    """Return cached attribute names on ``mapper`` backed by :class:`StoredObject`."""
-    return tuple(
-        attr_name for attr_name, attr in mapper.column_attrs.items() if isinstance(attr.expression.type, StoredObject)
+def _mapper_stored_object_attrs(mapper: Any) -> "tuple[tuple[str, bool], ...]":
+    """Return cached ``(attr_name, is_multiple)`` pairs on ``mapper`` backed by :class:`StoredObject`."""
+    cached = _MAPPER_STORED_OBJECT_ATTRS_CACHE.get(mapper)
+    if cached is not None:
+        return cached
+    attrs = tuple(
+        (attr_name, bool(getattr(attr.expression.type, "multiple", False)))
+        for attr_name, attr in mapper.column_attrs.items()
+        if isinstance(attr.expression.type, StoredObject)
     )
+    _MAPPER_STORED_OBJECT_ATTRS_CACHE[mapper] = attrs
+    return attrs
 
 
 def _has_persistent_column_changes(

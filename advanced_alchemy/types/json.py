@@ -36,6 +36,7 @@ class ORA_JSONB(TypeDecorator[dict[str, Any]], SchemaType):  # noqa: N801
         *,
         name: Optional[str] = None,
         oracle_strict: bool = True,
+        **kwargs: Any,
     ) -> None:
         """Initialize JSON storage.
 
@@ -44,11 +45,12 @@ class ORA_JSONB(TypeDecorator[dict[str, Any]], SchemaType):  # noqa: N801
             use_blob: Store JSON in a BLOB even when native JSON is available.
             name: Optional schema type name.
             oracle_strict: Require strict JSON syntax for BLOB storage.
+            **kwargs: Additional keyword arguments forwarded to the underlying type.
         """
         self.name = name
         self.oracle_strict = oracle_strict
         self.use_blob = use_blob
-        super().__init__(length)
+        super().__init__(length, **kwargs)
 
     @property
     def python_type(self) -> type[dict[str, Any]]:

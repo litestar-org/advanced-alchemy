@@ -7,7 +7,7 @@ SQLModel Integration
 Defining and Querying a SQLModel Table
 --------------------------------------
 
-Mark your SQLModel class with ``table=True`` and point a repository at it just like any SQLAlchemy model:
+Mark your SQLModel class with ``table=True`` and point a repository at it like any SQLAlchemy model:
 
 .. code-block:: python
 

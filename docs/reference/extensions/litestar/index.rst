@@ -38,6 +38,11 @@ Dependency Injection & CLI Plugin Helpers
 
 .. autofunction:: advanced_alchemy.extensions.litestar.providers.create_service_provider
 
+.. autoclass:: advanced_alchemy.extensions.litestar.providers.DependencyDefaults
+    :no-members:
+    :no-inherited-members:
+    :show-inheritance:
+
 .. autoclass:: advanced_alchemy.extensions.litestar.providers.FilterConfig
     :no-members:
     :no-inherited-members:

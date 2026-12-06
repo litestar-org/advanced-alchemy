@@ -57,7 +57,7 @@ Queries on those engines are then traced. Which spans are recorded and exported 
 
 .. note::
 
-    Advanced Alchemy does not add an OpenTelemetry dependency, so installs and tests across Python 3.9--3.15 and SQLAlchemy 2.0/2.1 are unaffected. Each ``opentelemetry-instrumentation-sqlalchemy`` release enforces its own Python and SQLAlchemy version bounds; for example, 0.66b2 requires Python 3.10 or later and SQLAlchemy earlier than 2.1. On an unsupported SQLAlchemy version, ``instrument()`` logs a version conflict and skips tracing gracefully without breaking engine creation.
+    Advanced Alchemy does not require OpenTelemetry; install it only when tracing is enabled. Each ``opentelemetry-instrumentation-sqlalchemy`` release enforces its own Python and SQLAlchemy version bounds; for example, 0.66b2 requires Python 3.10 or later and SQLAlchemy earlier than 2.1. On an unsupported SQLAlchemy version, ``instrument()`` logs a version conflict and skips tracing without breaking engine creation.
 
 Engines Created Elsewhere
 -------------------------

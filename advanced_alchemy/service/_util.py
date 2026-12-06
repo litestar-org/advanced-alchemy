@@ -354,7 +354,7 @@ class ResultConverter:
             ImproperConfigurationError: If ``pagination_type`` does not match the pagination filter in ``filters``.
 
         Returns:
-            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class | dataclass
+            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`~advanced_alchemy.service.pagination.CursorPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class | dataclass
         """
         if filters is None:
             filters = []
@@ -592,7 +592,7 @@ def _unsupported_schema_type_error() -> AdvancedAlchemyError:
         The error naming the missing libraries, or the supported schema kinds when one is installed.
     """
     if not MSGSPEC_INSTALLED and not PYDANTIC_INSTALLED and not ATTRS_INSTALLED:
-        return AdvancedAlchemyError("Either Msgspec, Pydantic, or attrs must be installed to use schema conversion")
+        return AdvancedAlchemyError("Unsupported schema_type; pass a dataclass or install Msgspec, Pydantic, or attrs.")
     return AdvancedAlchemyError("`schema_type` should be a valid Pydantic, Msgspec, attrs, or dataclass schema")
 
 
