@@ -8,11 +8,14 @@ from starlette.responses import JSONResponse
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.adk._exceptions import StaleSessionError
+from advanced_alchemy.extensions.adk.artifacts import ADKAsyncArtifactService
+from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
 from advanced_alchemy.extensions.adk.plugins._config import ADKServiceConfig
+from advanced_alchemy.extensions.adk.service import ADKAsyncSessionService
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
-    from starlette.types import ASGIApp, ExceptionHandler, Receive, Scope, Send
+    from starlette.types import ExceptionHandler
 
     from advanced_alchemy.extensions.starlette.extension import AdvancedAlchemy
 
@@ -25,50 +28,92 @@ async def stale_session_exception_handler(_: Request, exc: StaleSessionError) ->
     )
 
 
-class ADKStarletteMiddleware:
-    """Attach ADK services to ``request.state`` from an Advanced Alchemy session."""
+class ADKStarletteExtension:
+    """Starlette helper that lazily creates request-scoped ADK services."""
 
     def __init__(
         self,
-        app: "ASGIApp",
-        *,
         config: ADKServiceConfig,
+        app: 'Optional["Starlette"]' = None,
+        *,
         alchemy: 'Optional["AdvancedAlchemy"]' = None,
         bind_key: Optional[str] = None,
         session_state_key: Optional[str] = None,
     ) -> None:
-        self.app = app
         self.config = config
         self.alchemy = alchemy
         self.bind_key = bind_key
         self.session_state_key = session_state_key
+        if app is not None:
+            self.init_app(app)
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
+    def init_app(self, app: "Starlette") -> None:
+        """Register ADK helpers and exception handling on a Starlette application."""
+        app.state.advanced_alchemy_adk = self
+        app.add_exception_handler(StaleSessionError, cast("ExceptionHandler", stale_session_exception_handler))
 
-        request = Request(scope)
-        session = self._get_async_session(request)
-        setattr(request.state, self.config.session_dependency_key, self.config.create_async_session_service(session))
-        if self.config.resolved_artifact_model is not None:
-            setattr(
-                request.state, self.config.artifact_dependency_key, self.config.create_async_artifact_service(session)
-            )
-        if self.config.memory_model is not None:
-            setattr(request.state, self.config.memory_dependency_key, self.config.create_async_memory_service(session))
-        await self.app(scope, receive, send)
+    def get_adk_session_service(
+        self,
+        request: Request,
+        bind_key: Optional[str] = None,
+    ) -> ADKAsyncSessionService:
+        """Return a request-cached async ADK session service."""
+        resolved_key = bind_key if bind_key is not None else self.bind_key
+        cache_key = self._cache_key(self.config.session_dependency_key, resolved_key)
+        cached = getattr(request.state, cache_key, None)
+        if isinstance(cached, ADKAsyncSessionService):
+            return cached
+        session = self._get_async_session(request, resolved_key)
+        service = self.config.create_async_session_service(session)
+        setattr(request.state, cache_key, service)
+        return service
 
-    def _get_async_session(self, request: Request) -> AsyncSession:
+    def get_adk_artifact_service(
+        self,
+        request: Request,
+        bind_key: Optional[str] = None,
+    ) -> ADKAsyncArtifactService:
+        """Return a request-cached async ADK artifact service."""
+        resolved_key = bind_key if bind_key is not None else self.bind_key
+        cache_key = self._cache_key(self.config.artifact_dependency_key, resolved_key)
+        cached = getattr(request.state, cache_key, None)
+        if isinstance(cached, ADKAsyncArtifactService):
+            return cached
+        session = self._get_async_session(request, resolved_key)
+        service = self.config.create_async_artifact_service(session)
+        setattr(request.state, cache_key, service)
+        return service
+
+    def get_adk_memory_service(
+        self,
+        request: Request,
+        bind_key: Optional[str] = None,
+    ) -> ADKAsyncMemoryService:
+        """Return a request-cached async ADK memory service."""
+        resolved_key = bind_key if bind_key is not None else self.bind_key
+        cache_key = self._cache_key(self.config.memory_dependency_key, resolved_key)
+        cached = getattr(request.state, cache_key, None)
+        if isinstance(cached, ADKAsyncMemoryService):
+            return cached
+        session = self._get_async_session(request, resolved_key)
+        service = self.config.create_async_memory_service(session)
+        setattr(request.state, cache_key, service)
+        return service
+
+    def _get_async_session(self, request: Request, bind_key: Optional[str]) -> AsyncSession:
         if self.session_state_key is not None:
             session = getattr(request.state, self.session_state_key, None)
             if isinstance(session, AsyncSession):
                 return session
         alchemy: Optional[AdvancedAlchemy] = self.alchemy or getattr(request.app.state, "advanced_alchemy", None)
         if alchemy is None:
-            msg = "Advanced Alchemy Starlette extension must be registered or passed to ADKStarletteMiddleware."
+            msg = "Advanced Alchemy Starlette extension must be registered or passed to ADKStarletteExtension."
             raise ImproperConfigurationError(msg)
-        return alchemy.get_async_session(request, self.bind_key)
+        return alchemy.get_async_session(request, bind_key)
+
+    @staticmethod
+    def _cache_key(dependency_key: str, bind_key: Optional[str]) -> str:
+        return f"{dependency_key}_{bind_key}" if bind_key is not None else dependency_key
 
 
 def setup_adk(
@@ -78,17 +123,15 @@ def setup_adk(
     alchemy: 'Optional["AdvancedAlchemy"]' = None,
     bind_key: Optional[str] = None,
     session_state_key: Optional[str] = None,
-) -> None:
-    """Register ADK middleware and exception handling on a Starlette app."""
-    app.state.advanced_alchemy_adk = config
-    app.add_exception_handler(StaleSessionError, cast("ExceptionHandler", stale_session_exception_handler))
-    app.add_middleware(
-        ADKStarletteMiddleware,
+) -> ADKStarletteExtension:
+    """Register ADK helpers and exception handling on a Starlette app."""
+    return ADKStarletteExtension(
         config=config,
+        app=app,
         alchemy=alchemy,
         bind_key=bind_key,
         session_state_key=session_state_key,
     )
 
 
-__all__ = ("ADKStarletteMiddleware", "setup_adk", "stale_session_exception_handler")
+__all__ = ("ADKStarletteExtension", "setup_adk", "stale_session_exception_handler")

@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 
 import pytest
 from sqlalchemy import create_engine, inspect
@@ -16,6 +16,8 @@ from tests.unit.test_extensions.test_adk.fixtures import (
 
 
 def test_adk_model_mixins_create_user_owned_tables_with_expected_columns() -> None:
+    from sqlalchemy import JSON
+
     from advanced_alchemy.types.datetime import DateTimeUTC
     from advanced_alchemy.types.file_object import StoredObject
 
@@ -42,7 +44,7 @@ def test_adk_model_mixins_create_user_owned_tables_with_expected_columns() -> No
     )
     assert "timestamp DESC" in str(CreateIndex(event_index).compile(dialect=create_engine("sqlite://").dialect))
 
-    assert SampleADKSession.__table__.c.state.type.python_type is dict
+    assert isinstance(SampleADKSession.__table__.c.state.type, JSON)
     assert SampleADKEvent.__table__.c.event_data.nullable is True
     assert isinstance(SampleADKSession.__table__.c.create_time.type, DateTimeUTC)
     assert SampleADKSession.__table__.c.create_time.type.fsp == 6
@@ -72,7 +74,7 @@ def test_session_update_marker_matches_upstream_microsecond_format() -> None:
         user_id="user",
         session_id="session",
         state={},
-        update_time=datetime.datetime(2026, 5, 24, 12, 30, 1, 123, tzinfo=datetime.timezone.utc),
+        update_time=dt.datetime(2026, 5, 24, 12, 30, 1, 123, tzinfo=dt.timezone.utc),
     )
 
     assert session.get_update_marker() == "2026-05-24T12:30:01.000123+00:00"
@@ -101,7 +103,7 @@ def test_model_helpers_round_trip_adk_session_and_event_when_extra_is_installed(
         user_id="user",
         session_id="session",
         state={},
-        update_time=datetime.datetime.fromtimestamp(123.5, tz=datetime.timezone.utc),
+        update_time=dt.datetime.fromtimestamp(123.5, tz=dt.timezone.utc),
     )
     round_tripped_session = stored_session.to_session(state={"key": "value"}, events=[round_tripped_event])
     assert round_tripped_session.id == "session"

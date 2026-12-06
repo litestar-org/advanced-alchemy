@@ -39,14 +39,14 @@ def _event(event_id: str, text: str, *, author: str = "user", timestamp: float =
     )
 
 
-def _vector_memory_model() -> type[Any]:
-    pgvector = pytest.importorskip("pgvector.sqlalchemy")
+def _vector_memory_model(dim: int = 3) -> type[Any]:
+    from advanced_alchemy.types import Vector
 
     mapper_registry = registry()
 
     @mapper_registry.mapped
     class VectorMemory:
-        __tablename__ = "test_adk_vector_memory_entries"
+        __tablename__ = f"test_adk_vector_memory_entries_{dim}"
 
         id: Mapped[int] = mapped_column(Integer, primary_key=True)
         memory_id: Mapped[str] = mapped_column(String(128))
@@ -59,7 +59,7 @@ def _vector_memory_model() -> type[Any]:
         content_json: Mapped[dict[str, Any]] = mapped_column(JsonB)
         content_text: Mapped[str] = mapped_column(Text)
         metadata_json: Mapped[dict[str, Any]] = mapped_column(JsonB)
-        embedding: Mapped[Optional[list[float]]] = mapped_column(pgvector.Vector(3), nullable=True)
+        embedding: Mapped[Optional[list[float]]] = mapped_column(Vector(dim), nullable=True)
 
     return VectorMemory
 
@@ -69,20 +69,23 @@ class _ScalarResult:
         return []
 
 
-class _PostgreSQLBind:
-    def __init__(self) -> None:
-        from sqlalchemy.dialects import postgresql
-
-        self.dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+class _DialectBind:
+    def __init__(self, dialect: Any) -> None:
+        self.dialect = dialect
 
 
 class _RecordingAsyncSession:
-    def __init__(self) -> None:
+    def __init__(self, dialect: Any = None) -> None:
+        if dialect is None:
+            from sqlalchemy.dialects import postgresql
+
+            dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+        self._bind = _DialectBind(dialect)
         self.added: list[Any] = []
         self.flushed = False
 
-    def get_bind(self) -> _PostgreSQLBind:
-        return _PostgreSQLBind()
+    def get_bind(self) -> _DialectBind:
+        return self._bind
 
     async def scalars(self, statement: object) -> _ScalarResult:
         return _ScalarResult()
@@ -195,12 +198,20 @@ async def test_memory_service_add_memory_direct_writes_are_searchable(
         assert response.memories[0].custom_metadata == {"kind": "manual"}
 
 
-def test_vector_memory_model_import_is_optional() -> None:
-    pytest.importorskip("pgvector")
-
+def test_vector_memory_model_uses_dialect_aware_vector_type() -> None:
     from advanced_alchemy.extensions.adk.memory.vector import ADKVectorMemoryModelMixin
+    from advanced_alchemy.types import Vector
 
     assert ADKVectorMemoryModelMixin.__abstract__ is True
+    assert ADKVectorMemoryModelMixin.__embedding_dimensions__ == 1536
+
+    class CustomDimMemory(ADKVectorMemoryModelMixin):
+        __tablename__ = "test_custom_dim_vector_memory"
+        __embedding_dimensions__ = 768
+
+    col_type = CustomDimMemory.__table__.c.embedding.type
+    assert isinstance(col_type, Vector)
+    assert col_type.dim == 768
 
 
 async def test_memory_service_auto_writes_embeddings_for_vector_memory_model() -> None:
@@ -237,28 +248,75 @@ async def test_memory_service_auto_writes_embeddings_for_vector_memory_model() -
     assert session.added[0].embedding == [0.1, 0.2, 0.3]
 
 
-async def test_memory_service_auto_prefers_vector_search_when_available() -> None:
+async def test_memory_service_auto_prefers_vector_search_across_supported_dialects() -> None:
+    from sqlalchemy.dialects import oracle, postgresql
+
+    from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
+
+    vector_model = cast("type[ADKMemoryModelMixin]", _vector_memory_model())
+
+    def embed_text(text: str) -> list[float]:
+        return [0.3, 0.2, 0.1]
+
+    pg_dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
+    pg_service = ADKAsyncMemoryService(
+        cast("AsyncSession", _RecordingAsyncSession(pg_dialect)),
+        memory_model=vector_model,
+        embedding_provider=embed_text,
+    )
+    pg_stmt = await pg_service._search_statement(app_name="app", user_id="user", query="billing")
+    pg_sql = str(pg_stmt.compile(dialect=pg_dialect))
+    assert "<=>" in pg_sql
+    assert "to_tsvector" not in pg_sql
+
+    oracle_dialect = oracle.dialect()  # type: ignore[no-untyped-call]
+    oracle_service = ADKAsyncMemoryService(
+        cast("AsyncSession", _RecordingAsyncSession(oracle_dialect)),
+        memory_model=vector_model,
+        embedding_provider=embed_text,
+    )
+    oracle_stmt = await oracle_service._search_statement(app_name="app", user_id="user", query="billing")
+    oracle_sql = str(oracle_stmt.compile(dialect=oracle_dialect))
+    assert "VECTOR_DISTANCE" in oracle_sql
+
+
+async def test_memory_service_postgresql_fts_compiles_with_expression_builders() -> None:
     from sqlalchemy.dialects import postgresql
 
     from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
 
-    session = _RecordingAsyncSession()
-    vector_model = cast("type[ADKMemoryModelMixin]", _vector_memory_model())
-    calls: list[str] = []
-
-    def embed_text(text: str) -> list[float]:
-        calls.append(text)
-        return [0.3, 0.2, 0.1]
-
+    pg_dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
     service = ADKAsyncMemoryService(
-        cast("AsyncSession", session),
-        memory_model=vector_model,
-        embedding_provider=embed_text,
+        cast("AsyncSession", _RecordingAsyncSession(pg_dialect)),
+        memory_model=SampleADKMemory,
     )
+    statement = await service._search_statement(app_name="app", user_id="user", query="billing plan")
+    compiled = str(statement.compile(dialect=pg_dialect))
 
-    statement = await service._search_statement(app_name="app", user_id="user", query="billing")
-    compiled = str(statement.compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    assert "to_tsvector" in compiled
+    assert "plainto_tsquery" in compiled
+    assert "@@" in compiled
+    assert "ts_rank" in compiled
+    assert compiled.upper().count("LIMIT") == 1
 
-    assert calls == ["billing"]
-    assert "<=>" in compiled
-    assert "to_tsvector" not in compiled
+
+async def test_memory_service_ilike_escapes_wildcards(
+    memory_session: async_sessionmaker[AsyncSession],
+) -> None:
+    from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
+
+    async with memory_session() as db_session:
+        service = ADKAsyncMemoryService(db_session, memory_model=SampleADKMemory)
+        await service.add_events_to_memory(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            events=[
+                _event("event-1", "Discount is 50% off"),
+                _event("event-2", "Regular price today"),
+            ],
+        )
+        await db_session.commit()
+
+        response = await service.search_memory(app_name="app", user_id="user", query="50%")
+        assert [memory.id for memory in response.memories] == ["event-1"]

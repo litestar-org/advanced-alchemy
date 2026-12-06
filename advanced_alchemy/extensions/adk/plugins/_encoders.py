@@ -4,12 +4,6 @@ from collections.abc import Callable
 from typing import Any
 
 
-def _dump_model(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json")
-    return value
-
-
 def get_adk_type_encoders() -> dict[type[Any], Callable[[Any], Any]]:
     """Return Litestar-compatible type encoders for ADK and GenAI models."""
     try:
@@ -24,6 +18,12 @@ def get_adk_type_encoders() -> dict[type[Any], Callable[[Any], Any]]:
         Part: _dump_model,
         Session: _dump_model,
     }
+
+
+def _dump_model(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return value
 
 
 __all__ = ("get_adk_type_encoders",)

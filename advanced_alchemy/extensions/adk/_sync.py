@@ -1,6 +1,6 @@
 """Sync Google ADK session service helpers for synchronous SQLAlchemy stacks."""
 
-import datetime
+import datetime as dt
 from typing import Any, Optional
 
 from google.adk.events.event import Event
@@ -34,11 +34,6 @@ class ADKSyncSessionService:
         self.app_state_model = model_config.app_state_model
         self.user_state_model = model_config.user_state_model
         self.artifact_model = model_config.artifact_model
-
-    @property
-    def _is_sqlite(self) -> bool:
-        bind = self.session.get_bind()
-        return bool(bind and bind.dialect.name == "sqlite")
 
     def create_session(
         self,
@@ -86,22 +81,16 @@ class ADKSyncSessionService:
         """Get a session by app, user, and session ID."""
         storage_session = self._get_storage_session(app_name, user_id, session_id)
         if storage_session is None:
-            existing = self.session.scalar(
-                select(self.session_model).where(self.session_model.session_id == session_id)
-            )
-            if existing is not None:
-                msg = f"Session {session_id!r} does not belong to app/user {app_name!r}/{user_id!r}"
-                raise PermissionError(msg)
             return None
 
-        app_state = self._get_or_create_app_state(app_name)
-        user_state = self._get_or_create_user_state(app_name, user_id)
+        app_state = self._get_app_state(app_name)
+        user_state = self._get_user_state(app_name, user_id)
         events = self._get_events(storage_session, config=config)
         return storage_session.to_session(
             state=merge_scoped_state(
                 storage_session.state,
-                app_state.state or {},
-                user_state.state or {},
+                app_state,
+                user_state,
             ),
             events=[event.to_event() for event in events],
             is_sqlite=self._is_sqlite,
@@ -116,9 +105,24 @@ class ADKSyncSessionService:
         )
         if user_id is not None:
             statement = statement.where(self.session_model.user_id == user_id)
+        storage_sessions = list(self.session.scalars(statement).all())
+        if not storage_sessions:
+            return ListSessionsResponse(sessions=[])
+
+        app_state = self._get_app_state(app_name)
+        user_ids = {storage_session.user_id for storage_session in storage_sessions}
+        user_states = self._get_user_states(app_name, user_ids)
         sessions = [
-            storage_session.to_session(state=storage_session.state, events=[], is_sqlite=self._is_sqlite)
-            for storage_session in self.session.scalars(statement).all()
+            storage_session.to_session(
+                state=merge_scoped_state(
+                    storage_session.state,
+                    app_state,
+                    user_states.get(storage_session.user_id, {}),
+                ),
+                events=[],
+                is_sqlite=self._is_sqlite,
+            )
+            for storage_session in storage_sessions
         ]
         return ListSessionsResponse(sessions=sessions)
 
@@ -160,7 +164,7 @@ class ADKSyncSessionService:
         if state_deltas["session"]:
             storage_session.state = {**(storage_session.state or {}), **state_deltas["session"]}
 
-        storage_session.update_time = datetime.datetime.fromtimestamp(event.timestamp, tz=datetime.timezone.utc)
+        storage_session.update_time = dt.datetime.fromtimestamp(event.timestamp, tz=dt.timezone.utc)
         self.session.add(self.event_model.from_event(session, event))
         self.session.flush()
 
@@ -169,6 +173,11 @@ class ADKSyncSessionService:
         self._update_session_state(session, event)
         session.events.append(event)
         return event
+
+    @property
+    def _is_sqlite(self) -> bool:
+        bind = self.session.get_bind()
+        return bool(bind and bind.dialect.name == "sqlite")
 
     def _get_storage_session(self, app_name: str, user_id: str, session_id: str) -> Optional[ADKSessionModelMixin]:
         statement = (
@@ -201,6 +210,28 @@ class ADKSyncSessionService:
         for artifact in artifacts.all():
             self.session.delete(artifact)
 
+    def _get_app_state(self, app_name: str) -> dict[str, Any]:
+        app_state = self.session.scalar(select(self.app_state_model).where(self.app_state_model.app_name == app_name))
+        return dict(app_state.state or {}) if app_state is not None else {}
+
+    def _get_user_state(self, app_name: str, user_id: str) -> dict[str, Any]:
+        user_state = self.session.scalar(
+            select(self.user_state_model)
+            .where(self.user_state_model.app_name == app_name)
+            .where(self.user_state_model.user_id == user_id),
+        )
+        return dict(user_state.state or {}) if user_state is not None else {}
+
+    def _get_user_states(self, app_name: str, user_ids: set[str]) -> dict[str, dict[str, Any]]:
+        if not user_ids:
+            return {}
+        result = self.session.scalars(
+            select(self.user_state_model)
+            .where(self.user_state_model.app_name == app_name)
+            .where(self.user_state_model.user_id.in_(user_ids)),
+        )
+        return {row.user_id: dict(row.state or {}) for row in result.all()}
+
     def _get_or_create_app_state(self, app_name: str) -> ADKAppStateModelMixin:
         app_state = self.session.scalar(select(self.app_state_model).where(self.app_state_model.app_name == app_name))
         if app_state is None:
@@ -224,18 +255,19 @@ class ADKSyncSessionService:
     def _get_events(
         self, storage_session: ADKSessionModelMixin, config: Optional[GetSessionConfig]
     ) -> list[ADKEventModelMixin]:
-        statement = self._event_statement(storage_session)
-        if config is not None and config.after_timestamp is not None:
-            after_timestamp = datetime.datetime.fromtimestamp(config.after_timestamp, tz=datetime.timezone.utc)
-            statement = statement.where(self.event_model.timestamp >= after_timestamp)
-        statement = statement.order_by(self.event_model.timestamp)
         if config is not None and config.num_recent_events == 0:
             return []
+        statement = self._event_statement(storage_session)
+        if config is not None and config.after_timestamp is not None:
+            after_timestamp = dt.datetime.fromtimestamp(config.after_timestamp, tz=dt.timezone.utc)
+            statement = statement.where(self.event_model.timestamp >= after_timestamp)
         if config is not None and config.num_recent_events is not None:
-            statement = statement.limit(config.num_recent_events)
+            statement = statement.order_by(self.event_model.timestamp.desc()).limit(config.num_recent_events)
+            return list(reversed(list(self.session.scalars(statement).all())))
+        statement = statement.order_by(self.event_model.timestamp)
         return list(self.session.scalars(statement).all())
 
-    def _event_statement(self, storage_session: ADKSessionModelMixin) -> Select[tuple[ADKEventModelMixin]]:
+    def _event_statement(self, storage_session: ADKSessionModelMixin) -> Select[Any]:
         return (
             select(self.event_model)
             .where(self.event_model.app_name == storage_session.app_name)

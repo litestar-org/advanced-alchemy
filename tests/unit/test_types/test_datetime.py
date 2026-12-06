@@ -107,3 +107,22 @@ def test_process_result_value() -> None:
     already_aware = dt.datetime(2026, 1, 1, 12, 0, 0, 654321, tzinfo=dt.timezone.utc)
     res2 = t.process_result_value(already_aware, dialect)
     assert res2 == already_aware
+
+
+def test_datetime_utc_fsp_compiles_to_mysql_datetime_precision() -> None:
+    from sqlalchemy import Column, MetaData, Table
+    from sqlalchemy.schema import CreateTable
+
+    metadata = MetaData()
+    table = Table("datetime_fsp_test", metadata, Column("created_at", DateTimeUTC(fsp=6)))
+
+    ddl = str(CreateTable(table).compile(dialect=_dialect(mysql)))
+
+    assert "created_at DATETIME(6)" in ddl
+    assert table.c.created_at.type.fsp == 6
+
+
+def test_datetime_utc_rejects_invalid_fsp() -> None:
+    for value in (-1, 7, "6"):
+        with pytest.raises(ValueError, match="fsp must be an integer between 0 and 6"):
+            DateTimeUTC(fsp=value)  # type: ignore[arg-type]

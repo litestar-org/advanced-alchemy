@@ -1,8 +1,8 @@
 """Model mixins for Google ADK persistence."""
 
-import datetime
+import datetime as dt
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from sqlalchemy import Index, Integer, String, Text, UniqueConstraint, desc, func
 from sqlalchemy.ext.mutable import MutableDict
@@ -26,11 +26,6 @@ class ADKSessionModelMixin(UUIDv7Base):
     """Mixin for Google ADK session storage."""
 
     __abstract__ = True
-
-    @staticmethod
-    def _create_session_lookup_index(*_: Any, **kwargs: Any) -> bool:
-        dialect_name = kwargs["dialect"].name if "dialect" in kwargs else ""
-        return dialect_name != "oracle"
 
     @declared_attr.directive
     @classmethod
@@ -67,11 +62,11 @@ class ADKSessionModelMixin(UUIDv7Base):
         return mapped_column(MutableDict.as_mutable(JsonB), default=dict)
 
     @declared_attr
-    def create_time(cls) -> Mapped[datetime.datetime]:
+    def create_time(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now())
 
     @declared_attr
-    def update_time(cls) -> Mapped[datetime.datetime]:
+    def update_time(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now(), onupdate=func.now())
 
     @property
@@ -82,14 +77,14 @@ class ADKSessionModelMixin(UUIDv7Base):
     def get_update_timestamp(self, is_sqlite: bool) -> float:
         """Return the update timestamp with SQLite's naive datetime quirk handled."""
         if is_sqlite:
-            return self.update_time.replace(tzinfo=datetime.timezone.utc).timestamp()
+            return self.update_time.replace(tzinfo=dt.timezone.utc).timestamp()
         return self.update_time.timestamp()
 
     def get_update_marker(self) -> str:
         """Return a stable revision marker for optimistic concurrency checks."""
         update_time = self.update_time
         if update_time.tzinfo is not None:
-            update_time = update_time.astimezone(datetime.timezone.utc)
+            update_time = update_time.astimezone(dt.timezone.utc)
         return update_time.isoformat(timespec="microseconds")
 
     def to_session(
@@ -111,6 +106,11 @@ class ADKSessionModelMixin(UUIDv7Base):
         )
         setattr(session, "_storage_update_marker", self.get_update_marker())
         return session
+
+    @staticmethod
+    def _create_session_lookup_index(*_: Any, **kwargs: Any) -> bool:
+        dialect_name = kwargs["dialect"].name if "dialect" in kwargs else ""
+        return dialect_name != "oracle"
 
 
 @declarative_mixin
@@ -135,7 +135,7 @@ class ADKEventModelMixin(UUIDv7Base):
                 cls.app_name,
                 cls.user_id,
                 cls.session_id,
-                desc(cls.timestamp),
+                cast("Any", desc(cls.timestamp)),
             ),
         )
 
@@ -160,7 +160,7 @@ class ADKEventModelMixin(UUIDv7Base):
         return mapped_column(String(DEFAULT_MAX_VARCHAR_LENGTH), nullable=False)
 
     @declared_attr
-    def timestamp(cls) -> Mapped[datetime.datetime]:
+    def timestamp(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now())
 
     @declared_attr
@@ -176,7 +176,7 @@ class ADKEventModelMixin(UUIDv7Base):
             session_id=session.id,
             app_name=session.app_name,
             user_id=session.user_id,
-            timestamp=datetime.datetime.fromtimestamp(event.timestamp, tz=datetime.timezone.utc),
+            timestamp=dt.datetime.fromtimestamp(event.timestamp, tz=dt.timezone.utc),
             event_data=event.model_dump(exclude_none=True, mode="json"),
         )
 
@@ -214,7 +214,7 @@ class ADKAppStateModelMixin(UUIDv7Base):
         return mapped_column(MutableDict.as_mutable(JsonB), default=dict)
 
     @declared_attr
-    def update_time(cls) -> Mapped[datetime.datetime]:
+    def update_time(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now(), onupdate=func.now())
 
 
@@ -242,7 +242,7 @@ class ADKUserStateModelMixin(UUIDv7Base):
         return mapped_column(MutableDict.as_mutable(JsonB), default=dict)
 
     @declared_attr
-    def update_time(cls) -> Mapped[datetime.datetime]:
+    def update_time(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now(), onupdate=func.now())
 
 
@@ -310,7 +310,7 @@ class ADKArtifactModelMixin(UUIDv7Base):
         return mapped_column(MutableDict.as_mutable(JsonB), default=dict)
 
     @declared_attr
-    def created_at(cls) -> Mapped[datetime.datetime]:
+    def created_at(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now())
 
 
@@ -325,7 +325,7 @@ class ADKMemoryModelMixin(UUIDv7Base):
     def __table_args__(cls) -> "TableArgsType":
         return (
             UniqueConstraint(cls.app_name, cls.user_id, cls.memory_id, name=f"uq_{cls.__tablename__}_memory_id"),
-            Index(f"ix_{cls.__tablename__}_app_user_ts", cls.app_name, cls.user_id, desc(cls.timestamp)),
+            Index(f"ix_{cls.__tablename__}_app_user_ts", cls.app_name, cls.user_id, cast("Any", desc(cls.timestamp))),
             Index(f"ix_{cls.__tablename__}_session", cls.session_id),
         )
 
@@ -354,7 +354,7 @@ class ADKMemoryModelMixin(UUIDv7Base):
         return mapped_column(String(DEFAULT_MAX_VARCHAR_LENGTH), nullable=True)
 
     @declared_attr
-    def timestamp(cls) -> Mapped[datetime.datetime]:
+    def timestamp(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6))
 
     @declared_attr
@@ -370,7 +370,7 @@ class ADKMemoryModelMixin(UUIDv7Base):
         return mapped_column(MutableDict.as_mutable(JsonB), default=dict)
 
     @declared_attr
-    def inserted_at(cls) -> Mapped[datetime.datetime]:
+    def inserted_at(cls) -> Mapped[dt.datetime]:
         return mapped_column(DateTimeUTC(fsp=6), default=func.now())
 
 

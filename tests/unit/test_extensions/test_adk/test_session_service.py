@@ -231,22 +231,77 @@ async def test_session_service_get_session_applies_event_config(
         assert loaded is not None
         assert [event.id for event in loaded.events] == ["event-1", "event-2"]
 
+        recent_only = await service.get_session(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            config=GetSessionConfig(num_recent_events=2),
+        )
 
-async def test_session_service_get_session_rejects_identity_mismatch(
+        assert recent_only is not None
+        assert [event.id for event in recent_only.events] == ["event-1", "event-2"]
+
+
+async def test_session_service_get_session_returns_none_for_other_tenants(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     from advanced_alchemy.extensions.adk import ADKAsyncSessionService
 
     async with session_factory() as db_session:
         service = ADKAsyncSessionService(db_session, model_config=SESSION_MODEL_CONFIG)
-        await service.create_session(app_name="app", user_id="user", session_id="session")
+        await service.create_session(app_name="app", user_id="user", session_id="shared-id", state={"tenant": "a"})
 
-        with pytest.raises(PermissionError, match="does not belong"):
-            await service.get_session(app_name="other", user_id="user", session_id="session")
+        assert await service.get_session(app_name="other", user_id="user", session_id="shared-id") is None
+
+        other = await service.create_session(
+            app_name="other",
+            user_id="user",
+            session_id="shared-id",
+            state={"tenant": "b"},
+        )
+        assert other.state == {"tenant": "b"}
+        loaded_a = await service.get_session(app_name="app", user_id="user", session_id="shared-id")
+        assert loaded_a is not None
+        assert loaded_a.state == {"tenant": "a"}
 
 
-def test_sync_session_service_create_get_and_delete(tmp_path: Path) -> None:
-    from advanced_alchemy.extensions.adk import ADKSyncSessionService
+async def test_session_service_get_session_is_read_only_and_list_merges_state(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from advanced_alchemy.extensions.adk import ADKAsyncSessionService
+
+    async with session_factory() as db_session:
+        service = ADKAsyncSessionService(db_session, model_config=SESSION_MODEL_CONFIG)
+        db_session.add(SampleADKSession(app_name="ro-app", user_id="ro-user", session_id="ro-session", state={"k": 1}))
+        await db_session.flush()
+
+        loaded = await service.get_session(app_name="ro-app", user_id="ro-user", session_id="ro-session")
+        assert loaded is not None
+        assert loaded.state == {"k": 1}
+        assert (
+            await db_session.scalars(select(SampleADKAppState).where(SampleADKAppState.app_name == "ro-app"))
+        ).all() == []
+        assert (
+            await db_session.scalars(select(SampleADKUserState).where(SampleADKUserState.app_name == "ro-app"))
+        ).all() == []
+
+        await service.create_session(
+            app_name="merged-app",
+            user_id="u1",
+            session_id="s1",
+            state={"app:env": "prod", "user:role": "admin", "turn": 1},
+        )
+        listed = await service.list_sessions(app_name="merged-app", user_id="u1")
+        assert len(listed.sessions) == 1
+        assert listed.sessions[0].state == {"app:env": "prod", "user:role": "admin", "turn": 1}
+
+
+def test_sync_session_service_full_lifecycle_and_event_config(tmp_path: Path) -> None:
+    from google.adk.events.event import Event
+    from google.adk.events.event_actions import EventActions
+    from google.adk.sessions.base_session_service import GetSessionConfig
+
+    from advanced_alchemy.extensions.adk import ADKSyncSessionService, StaleSessionError
 
     engine = create_engine(f"sqlite:///{tmp_path / 'adk-sync.db'}")
     metadata.create_all(engine)
@@ -258,15 +313,52 @@ def test_sync_session_service_create_get_and_delete(tmp_path: Path) -> None:
             app_name="app",
             user_id="user",
             session_id="sync-session",
-            state={"app:theme": "dark", "sync": True},
+            state={"app:theme": "dark", "user:name": "Ada", "sync": True},
         )
-
+        stale_copy = service.get_session(app_name="app", user_id="user", session_id="sync-session")
+        assert stale_copy is not None
         assert created.id == "sync-session"
-        assert created.state == {"app:theme": "dark", "sync": True}
+        assert created.state == {"app:theme": "dark", "user:name": "Ada", "sync": True}
 
-        loaded = service.get_session(app_name="app", user_id="user", session_id="sync-session")
-        assert loaded is not None
-        assert loaded.state == {"app:theme": "dark", "sync": True}
+        assert service.get_session(app_name="other", user_id="user", session_id="sync-session") is None
+
+        for index in range(3):
+            service.append_event(
+                created,
+                Event(
+                    id=f"sync-event-{index}",
+                    invocation_id=f"inv-{index}",
+                    author="agent",
+                    timestamp=200.0 + index,
+                    actions=EventActions(state_delta={"turn": index, "temp:skip": "ephemeral"}),
+                ),
+            )
+
+        with pytest.raises(StaleSessionError):
+            service.append_event(
+                stale_copy,
+                Event(
+                    id="stale-event",
+                    invocation_id="inv-stale",
+                    author="agent",
+                    timestamp=205.0,
+                    actions=EventActions(state_delta={"turn": 99}),
+                ),
+            )
+
+        recent = service.get_session(
+            app_name="app",
+            user_id="user",
+            session_id="sync-session",
+            config=GetSessionConfig(num_recent_events=2),
+        )
+        assert recent is not None
+        assert [event.id for event in recent.events] == ["sync-event-1", "sync-event-2"]
+        assert recent.state == {"app:theme": "dark", "user:name": "Ada", "sync": True, "turn": 2}
+
+        listed = service.list_sessions(app_name="app", user_id="user")
+        assert len(listed.sessions) == 1
+        assert listed.sessions[0].state == {"app:theme": "dark", "user:name": "Ada", "sync": True, "turn": 2}
 
         service.delete_session(app_name="app", user_id="user", session_id="sync-session")
         assert service.get_session(app_name="app", user_id="user", session_id="sync-session") is None

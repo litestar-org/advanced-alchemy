@@ -52,12 +52,14 @@ Then subclass ``ADKVectorMemoryModelMixin`` instead of ``ADKMemoryModelMixin``:
     class ADKVectorMemory(ADKVectorMemoryModelMixin):
         __tablename__ = "doc_adk_vector_memory_entries"
 
-The vector mixin adds an ``embedding`` column. The memory service automatically
+The vector mixin adds a dialect-aware ``embedding`` column backed by
+:class:`~advanced_alchemy.types.Vector` (configurable via
+``__embedding_dimensions__ = 1536``). The memory service automatically
 uses vector search when all vector components are available:
 
 - the configured memory model has an ``embedding`` column,
 - an ``embedding_provider`` is configured,
-- the database bind is PostgreSQL.
+- the database bind supports native vector search (PostgreSQL, CockroachDB, or Oracle 23ai).
 
 .. code-block:: python
 

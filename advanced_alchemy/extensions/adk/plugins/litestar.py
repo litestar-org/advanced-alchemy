@@ -16,7 +16,6 @@ from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
 from advanced_alchemy.extensions.adk.plugins._config import ADKServiceConfig
 from advanced_alchemy.extensions.adk.plugins._encoders import get_adk_type_encoders
 from advanced_alchemy.extensions.adk.service import ADKAsyncSessionService
-from advanced_alchemy.extensions.litestar.plugins import _slots_base
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
@@ -31,46 +30,15 @@ def stale_session_exception_handler(_: "Request[Any, Any, Any]", exc: StaleSessi
     )
 
 
-def _create_litestar_adk_provider(
-    config: ADKServiceConfig,
-    factory: Callable[[ADKServiceConfig, AsyncSession], Any],
-    *,
-    db_session_dependency_key: str,
-    return_annotation: Any,
-) -> Callable[..., Any]:
-    async def provide_adk_service(*args: Any, **kwargs: Any) -> Any:
-        db_session = cast("AsyncSession", args[0] if args else kwargs.get(db_session_dependency_key))
-        return factory(config, db_session)
-
-    session_param = inspect.Parameter(
-        name=db_session_dependency_key,
-        kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        default=Dependency(skip_validation=True),
-        annotation="AsyncSession",
-    )
-    provider_signature = inspect.Signature(parameters=[session_param], return_annotation=return_annotation)
-    provide_adk_service.__signature__ = provider_signature  # type: ignore[attr-defined]
-    provide_adk_service.__annotations__ = {
-        db_session_dependency_key: "AsyncSession",
-        "return": return_annotation,
-    }
-    return provide_adk_service
-
-
-def _session_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncSessionService:
-    return config.create_async_session_service(session)
-
-
-def _artifact_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncArtifactService:
-    return config.create_async_artifact_service(session)
-
-
-def _memory_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncMemoryService:
-    return config.create_async_memory_service(session)
-
-
-class ADKPlugin(InitPluginProtocol, _slots_base.SlotsBase):
+class ADKPlugin(InitPluginProtocol):
     """Litestar plugin that wires ADK services into Litestar dependency injection."""
+
+    __slots__ = (
+        "config",
+        "db_session_dependency_key",
+        "include_type_encoders",
+        "set_stale_session_exception_handler",
+    )
 
     def __init__(
         self,
@@ -138,6 +106,44 @@ class ADKPlugin(InitPluginProtocol, _slots_base.SlotsBase):
             },
         )
         return app_config
+
+
+def _create_litestar_adk_provider(
+    config: ADKServiceConfig,
+    factory: Callable[[ADKServiceConfig, AsyncSession], Any],
+    *,
+    db_session_dependency_key: str,
+    return_annotation: Any,
+) -> Callable[..., Any]:
+    async def provide_adk_service(*args: Any, **kwargs: Any) -> Any:
+        db_session = cast("AsyncSession", args[0] if args else kwargs.get(db_session_dependency_key))
+        return factory(config, db_session)
+
+    session_param = inspect.Parameter(
+        name=db_session_dependency_key,
+        kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        default=Dependency(skip_validation=True),
+        annotation="AsyncSession",
+    )
+    provider_signature = inspect.Signature(parameters=[session_param], return_annotation=return_annotation)
+    provide_adk_service.__signature__ = provider_signature  # type: ignore[attr-defined]
+    provide_adk_service.__annotations__ = {
+        db_session_dependency_key: "AsyncSession",
+        "return": return_annotation,
+    }
+    return provide_adk_service
+
+
+def _session_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncSessionService:
+    return config.create_async_session_service(session)
+
+
+def _artifact_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncArtifactService:
+    return config.create_async_artifact_service(session)
+
+
+def _memory_service_factory(config: ADKServiceConfig, session: AsyncSession) -> ADKAsyncMemoryService:
+    return config.create_async_memory_service(session)
 
 
 __all__ = ("ADKPlugin", "stale_session_exception_handler")

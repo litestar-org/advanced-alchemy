@@ -323,3 +323,51 @@ async def test_session_service_delete_session_removes_session_artifact_blobs(
 
         assert backend.fs == {}
         assert (await db_session.scalars(select(SampleADKArtifact))).all() == []
+
+
+async def test_artifact_service_round_trips_empty_text_and_binary_artifacts(
+    artifact_session: tuple[async_sessionmaker[AsyncSession], DictStorageBackend],
+) -> None:
+    from google.genai import types
+
+    from advanced_alchemy.extensions.adk.artifacts import ADKAsyncArtifactService
+
+    session_factory, backend = artifact_session
+    async with session_factory() as db_session:
+        service = ADKAsyncArtifactService(db_session, artifact_model=SampleADKArtifact, backend_key=backend.key)
+        await service.save_artifact(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            filename="empty.txt",
+            artifact=types.Part(text=""),
+        )
+        await service.save_artifact(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            filename="empty.bin",
+            artifact=types.Part(inline_data=types.Blob(data=b"", mime_type="application/octet-stream")),
+        )
+        await db_session.commit()
+        await _let_file_listener_run()
+
+        loaded_text = await service.load_artifact(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            filename="empty.txt",
+        )
+        loaded_bin = await service.load_artifact(
+            app_name="app",
+            user_id="user",
+            session_id="session",
+            filename="empty.bin",
+        )
+
+        assert loaded_text is not None
+        assert loaded_text.text == ""
+        assert loaded_bin is not None
+        assert loaded_bin.inline_data is not None
+        assert loaded_bin.inline_data.data == b""
+        assert loaded_bin.inline_data.mime_type == "application/octet-stream"

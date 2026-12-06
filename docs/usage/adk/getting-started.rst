@@ -14,6 +14,8 @@ columns, constraints, indexes, and naming conventions.
 
 .. code-block:: python
 
+    from typing import Optional
+
     from sqlalchemy import String
     from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,7 +33,7 @@ columns, constraints, indexes, and naming conventions.
     class ADKSession(ADKSessionModelMixin):
         __tablename__ = "adk_sessions"
 
-        tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+        tenant_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
 
     class ADKEvent(ADKEventModelMixin):

@@ -1,13 +1,13 @@
 """Async Google ADK artifact service implementation."""
 
-import datetime
+import datetime as dt
 from typing import Any, Optional, Union
 
 from google.adk.artifacts import artifact_util
 from google.adk.artifacts.base_artifact_service import ArtifactVersion, BaseArtifactService, ensure_part
 from google.adk.errors.input_validation_error import InputValidationError
 from google.genai import types
-from sqlalchemy import Select, distinct, func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from advanced_alchemy.extensions.adk.models import (
@@ -119,7 +119,8 @@ class ADKAsyncArtifactService(BaseArtifactService):
         if session_id is not None:
             storage_session_ids.append(session_id)
         statement = (
-            select(distinct(self.artifact_model.filename))
+            select(self.artifact_model.filename)
+            .distinct()
             .where(self.artifact_model.app_name == app_name)
             .where(self.artifact_model.user_id == user_id)
             .where(self.artifact_model.session_id.in_(storage_session_ids))
@@ -218,7 +219,7 @@ class ADKAsyncArtifactService(BaseArtifactService):
         filename: str,
         session_id: Optional[str] = None,
         version: Optional[int] = None,
-        expires_in: Optional[Union[int, datetime.timedelta]] = None,
+        expires_in: Optional[Union[int, dt.timedelta]] = None,
     ) -> Optional[str]:
         """Return a backend signed URL for an artifact blob when supported."""
         artifact = await self._get_artifact(
@@ -230,7 +231,7 @@ class ADKAsyncArtifactService(BaseArtifactService):
         )
         if artifact is None or artifact.blob is None:
             return None
-        expires_seconds = int(expires_in.total_seconds()) if isinstance(expires_in, datetime.timedelta) else expires_in
+        expires_seconds = int(expires_in.total_seconds()) if isinstance(expires_in, dt.timedelta) else expires_in
         return await artifact.blob.sign_async(expires_in=expires_seconds)
 
     async def _get_max_version(self, *, app_name: str, user_id: str, session_id: str, filename: str) -> Optional[int]:
@@ -283,8 +284,6 @@ class ADKAsyncArtifactService(BaseArtifactService):
         if artifact.blob is None:
             return None
         content = await artifact.blob.get_content_async()
-        if not content:
-            return None
         if artifact.artifact_kind == "text":
             return types.Part(text=content.decode("utf-8"))
         return types.Part(inline_data=types.Blob(data=content, mime_type=artifact.mime_type))
@@ -318,9 +317,9 @@ class ADKAsyncArtifactService(BaseArtifactService):
         )
 
     @staticmethod
-    def _timestamp(value: datetime.datetime) -> float:
+    def _timestamp(value: dt.datetime) -> float:
         if value.tzinfo is None:
-            value = value.replace(tzinfo=datetime.timezone.utc)
+            value = value.replace(tzinfo=dt.timezone.utc)
         return value.timestamp()
 
     @staticmethod
@@ -382,7 +381,7 @@ class ADKAsyncArtifactService(BaseArtifactService):
         user_id: str,
         session_id: str,
         filename: str,
-    ) -> Select[tuple[ADKArtifactModelMixin]]:
+    ) -> Select[Any]:
         return (
             select(self.artifact_model)
             .where(self.artifact_model.app_name == app_name)

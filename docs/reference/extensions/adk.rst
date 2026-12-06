@@ -5,6 +5,15 @@ ADK
 ``advanced_alchemy.extensions.adk`` re-exports the public ADK model mixins,
 service configuration, services, and exceptions documented below.
 
+Models
+------
+
+.. automodule:: advanced_alchemy.extensions.adk.models
+    :members:
+    :no-inherited-members:
+    :undoc-members:
+    :show-inheritance:
+
 Services
 --------
 
@@ -32,11 +41,23 @@ Memory
     :undoc-members:
     :show-inheritance:
 
+.. automodule:: advanced_alchemy.extensions.adk.memory.vector
+    :members:
+    :no-inherited-members:
+    :undoc-members:
+    :show-inheritance:
+
 Plugins
 -------
 
 ``advanced_alchemy.extensions.adk.plugins`` re-exports shared plugin
 configuration and exceptions. Framework-specific helpers are documented below.
+
+.. automodule:: advanced_alchemy.extensions.adk.plugins
+    :members: ADKServiceConfig
+    :no-inherited-members:
+    :undoc-members:
+    :show-inheritance:
 
 .. automodule:: advanced_alchemy.extensions.adk.plugins.litestar
     :members:

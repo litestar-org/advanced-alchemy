@@ -39,14 +39,6 @@ class ADKFlaskExtension:
         app.extensions["advanced_alchemy_adk"] = self
         app.register_error_handler(StaleSessionError, stale_session_exception_handler)
 
-    @staticmethod
-    def _alchemy_extension() -> "AdvancedAlchemy":
-        alchemy = current_app.extensions.get("advanced_alchemy")
-        if alchemy is None:
-            msg = "Advanced Alchemy Flask extension must be registered before ADK services can be created."
-            raise ImproperConfigurationError(msg)
-        return cast("AdvancedAlchemy", alchemy)
-
     def get_adk_session_service(
         self,
         bind_key: str = "default",
@@ -92,6 +84,14 @@ class ADKFlaskExtension:
         service = self.config.create_async_memory_service(db_session)
         setattr(g, cache_key, service)
         return service
+
+    @staticmethod
+    def _alchemy_extension() -> "AdvancedAlchemy":
+        alchemy = current_app.extensions.get("advanced_alchemy")
+        if alchemy is None:
+            msg = "Advanced Alchemy Flask extension must be registered before ADK services can be created."
+            raise ImproperConfigurationError(msg)
+        return cast("AdvancedAlchemy", alchemy)
 
 
 __all__ = ("ADKFlaskExtension", "stale_session_exception_handler")

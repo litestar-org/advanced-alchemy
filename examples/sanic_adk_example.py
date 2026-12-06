@@ -15,7 +15,7 @@ alchemy = AdvancedAlchemy(
     ),
     sanic_app=app,
 )
-ADKSanicExtension(
+adk = ADKSanicExtension(
     config=ADKServiceConfig(session_model_config=ADK_MODELS, memory_model=ExampleADKMemory),
     sanic_app=app,
     alchemy=alchemy,
@@ -24,7 +24,7 @@ ADKSanicExtension(
 
 @app.post("/sessions")
 async def create_session(request: Request) -> HTTPResponse:
-    service = request.ctx.adk_session_service
+    service = adk.get_adk_session_service(request)
     session = await service.create_session(
         app_name="adk-example",
         user_id="user-123",

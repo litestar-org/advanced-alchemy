@@ -1,7 +1,7 @@
 """FastAPI integration helpers for Google ADK persistence services."""
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional, cast
 
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
@@ -12,6 +12,10 @@ from advanced_alchemy.extensions.adk.artifacts import ADKAsyncArtifactService
 from advanced_alchemy.extensions.adk.memory import ADKAsyncMemoryService
 from advanced_alchemy.extensions.adk.plugins._config import ADKServiceConfig
 from advanced_alchemy.extensions.adk.service import ADKAsyncSessionService
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from starlette.types import ExceptionHandler
 
 
 async def stale_session_exception_handler(_: Request, exc: StaleSessionError) -> JSONResponse:
@@ -67,15 +71,15 @@ def create_adk_memory_dependency(
 class ADKFastAPI:
     """FastAPI helper that registers ADK exception handling and dependency factories."""
 
-    def __init__(self, config: ADKServiceConfig, app: Optional[object] = None) -> None:
+    def __init__(self, config: ADKServiceConfig, app: 'Optional["FastAPI"]' = None) -> None:
         self.config = config
         if app is not None:
             self.init_app(app)
 
-    def init_app(self, app: object) -> None:
+    def init_app(self, app: "FastAPI") -> None:
         """Register ADK state and exception handlers with a FastAPI app."""
-        app.state.advanced_alchemy_adk = self  # type: ignore[attr-defined]
-        app.add_exception_handler(StaleSessionError, stale_session_exception_handler)  # type: ignore[attr-defined]
+        app.state.advanced_alchemy_adk = self
+        app.add_exception_handler(StaleSessionError, cast("ExceptionHandler", stale_session_exception_handler))
 
     def provide_session_service(
         self, db_session_dependency: Callable[..., AsyncSession]
@@ -97,7 +101,7 @@ class ADKFastAPI:
         return create_adk_memory_dependency(self.config, db_session_dependency)
 
 
-def setup_adk(app: object, *, config: ADKServiceConfig) -> ADKFastAPI:
+def setup_adk(app: "FastAPI", *, config: ADKServiceConfig) -> ADKFastAPI:
     """Configure ADK support for a FastAPI app."""
     return ADKFastAPI(config, app=app)
 

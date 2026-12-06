@@ -4,7 +4,7 @@
 ADK Integration
 ================
 
-Advanced Alchemy now includes Google ADK 2.x persistence services for sessions,
+Advanced Alchemy includes Google ADK 2.x persistence services for sessions,
 artifacts, and memory. The integration follows the same model ownership pattern
 as the existing framework session extension: applications subclass mixins and
 keep control over table names, extra columns, and migrations.

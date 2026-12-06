@@ -1,6 +1,6 @@
 """Async Google ADK memory service implementation."""
 
-import datetime
+import datetime as dt
 import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, Optional, Union
@@ -11,7 +11,8 @@ from google.adk.memory.base_memory_service import BaseMemoryService, SearchMemor
 from google.adk.memory.memory_entry import MemoryEntry
 from google.adk.sessions.session import Session as ADKSessionModel
 from google.genai import types
-from sqlalchemy import Select, cast, func, literal, or_, select, text
+from sqlalchemy import Select, cast, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import REGCONFIG
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.types import String
 
@@ -20,6 +21,7 @@ from advanced_alchemy.extensions.adk.models import ADKMemoryModelMixin
 
 ADKMemoryEmbeddingProvider = Callable[[str], Union[Sequence[float], Awaitable[Sequence[float]]]]
 ADKVectorDistanceMetric = Literal["cosine", "l2", "inner_product"]
+_VECTOR_DIALECTS = frozenset({"postgresql", "cockroachdb", "oracle"})
 
 
 class ADKAsyncMemoryService(BaseMemoryService):
@@ -78,7 +80,7 @@ class ADKAsyncMemoryService(BaseMemoryService):
                 "session_id": session_id,
                 "event_id": event.id,
                 "author": event.author,
-                "timestamp": datetime.datetime.fromtimestamp(event.timestamp, tz=datetime.timezone.utc),
+                "timestamp": dt.datetime.fromtimestamp(event.timestamp, tz=dt.timezone.utc),
                 "content_json": event.content.model_dump(exclude_none=True, mode="json"),
                 "content_text": content_text,
                 "metadata_json": metadata,
@@ -147,7 +149,7 @@ class ADKAsyncMemoryService(BaseMemoryService):
         )
         return set(result.all())
 
-    async def _search_statement(self, *, app_name: str, user_id: str, query: str) -> Select[tuple[ADKMemoryModelMixin]]:
+    async def _search_statement(self, *, app_name: str, user_id: str, query: str) -> Select[Any]:
         statement = (
             select(self.memory_model)
             .where(self.memory_model.app_name == app_name)
@@ -158,32 +160,28 @@ class ADKAsyncMemoryService(BaseMemoryService):
         if vector_embedding is not None:
             return self._vector_search_statement(statement, vector_embedding)
         if self._should_use_fts():
-            rank = func.ts_rank(
-                func.to_tsvector(literal("english"), self.memory_model.content_text),
-                func.plainto_tsquery(literal("english"), query),
+            fts_config = cast(literal("english"), REGCONFIG)
+            tsvector = func.to_tsvector(fts_config, self.memory_model.content_text)
+            tsquery = func.plainto_tsquery(fts_config, query)
+            rank = func.ts_rank(tsvector, tsquery)
+            return statement.where(tsvector.op("@@")(tsquery)).order_by(
+                rank.desc(),
+                self.memory_model.timestamp.desc(),
             )
-            return (
-                statement.where(
-                    text("to_tsvector('english', content_text) @@ plainto_tsquery('english', :query)").bindparams(
-                        query=query,
-                    ),
-                )
-                .order_by(rank.desc(), self.memory_model.timestamp.desc())
-                .limit(self.max_results)
-            )
-        pattern = f"%{query}%"
+        escaped_query = self._escape_like_pattern(query)
+        pattern = f"%{escaped_query}%"
         return statement.where(
             or_(
-                self.memory_model.content_text.ilike(pattern),
-                cast(self.memory_model.content_json, String).ilike(pattern),
+                self.memory_model.content_text.ilike(pattern, escape="\\"),
+                cast(self.memory_model.content_json, String).ilike(pattern, escape="\\"),
             ),
         ).order_by(self.memory_model.timestamp.desc())
 
     def _vector_search_statement(
         self,
-        statement: Select[tuple[ADKMemoryModelMixin]],
+        statement: Select[Any],
         embedding: Sequence[float],
-    ) -> Select[tuple[ADKMemoryModelMixin]]:
+    ) -> Select[Any]:
         embedding_column = self._embedding_column()
         distance = self._vector_distance_expression(embedding_column, embedding)
         return statement.where(embedding_column.is_not(None)).order_by(distance, self.memory_model.timestamp.desc())
@@ -208,16 +206,16 @@ class ADKAsyncMemoryService(BaseMemoryService):
     def _should_use_vector(self) -> bool:
         has_vector_model = self._has_embedding_column()
         has_provider = self.embedding_provider is not None
-        is_postgresql = self._is_postgresql()
-        can_use_vector = has_vector_model and has_provider and is_postgresql
+        supports_vector = self._supports_vector_search()
+        can_use_vector = has_vector_model and has_provider and supports_vector
         if self.use_vector is True and not can_use_vector:
             missing: list[str] = []
             if not has_vector_model:
                 missing.append("memory model embedding column")
             if not has_provider:
                 missing.append("embedding provider")
-            if not is_postgresql:
-                missing.append("PostgreSQL database bind")
+            if not supports_vector:
+                missing.append("supported vector database bind (PostgreSQL, CockroachDB, or Oracle)")
             msg = f"Vector memory requires {', '.join(missing)}."
             raise ImproperConfigurationError(msg)
         if self.use_vector is False:
@@ -230,9 +228,17 @@ class ADKAsyncMemoryService(BaseMemoryService):
     def _embedding_column(self) -> Any:
         return type_cast("Any", self.memory_model).embedding
 
+    def _supports_vector_search(self) -> bool:
+        bind = self.session.get_bind()
+        return bool(bind and bind.dialect.name in _VECTOR_DIALECTS)
+
     def _is_postgresql(self) -> bool:
         bind = self.session.get_bind()
         return bool(bind and bind.dialect.name == "postgresql")
+
+    @staticmethod
+    def _escape_like_pattern(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     def _should_use_fts(self) -> bool:
         if self.use_fts is not None:
@@ -258,13 +264,13 @@ class ADKAsyncMemoryService(BaseMemoryService):
         return content.model_dump_json(exclude_none=True)
 
     @staticmethod
-    def _parse_memory_timestamp(timestamp: Optional[str]) -> datetime.datetime:
+    def _parse_memory_timestamp(timestamp: Optional[str]) -> dt.datetime:
         if timestamp is None:
-            return datetime.datetime.now(tz=datetime.timezone.utc)
+            return dt.datetime.now(tz=dt.timezone.utc)
         value = timestamp.removesuffix("Z")
-        parsed = datetime.datetime.fromisoformat(value)
+        parsed = dt.datetime.fromisoformat(value)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
         return parsed
 
     @staticmethod

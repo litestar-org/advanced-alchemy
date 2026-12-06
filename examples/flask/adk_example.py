@@ -26,7 +26,9 @@ adk = ADKFlaskExtension(
 @app.post("/sessions")
 def create_session() -> dict[str, Any]:
     service = adk.get_adk_session_service()
-    assert isinstance(service, ADKSyncSessionService)
+    if not isinstance(service, ADKSyncSessionService):
+        msg = "Expected synchronous ADK session service."
+        raise TypeError(msg)
     session = service.create_session(
         app_name="adk-example",
         user_id="user-123",

@@ -135,7 +135,7 @@ Starlette
         config=StarletteAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:"),
         app=starlette_app,
     )
-    setup_starlette_adk(
+    starlette_adk = setup_starlette_adk(
         starlette_app,
         config=ADKServiceConfig(session_model_config=adk_models),
         alchemy=starlette_alchemy,
@@ -143,7 +143,7 @@ Starlette
 
 
     async def starlette_handler(request: Request) -> JSONResponse:
-        service = request.state.adk_session_service
+        service = starlette_adk.get_adk_session_service(request)
         session = await service.create_session(app_name="support-bot", user_id="user-123")
         return JSONResponse({"id": session.id})
 
@@ -163,7 +163,7 @@ Sanic
         sqlalchemy_config=SanicAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:"),
         sanic_app=sanic_app,
     )
-    ADKSanicExtension(
+    sanic_adk = ADKSanicExtension(
         config=ADKServiceConfig(session_model_config=adk_models),
         sanic_app=sanic_app,
         alchemy=sanic_alchemy,
