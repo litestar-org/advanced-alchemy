@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,7 +35,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Sanic[Any, Any]:
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     monkeypatch.setattr(Extend, "_pre_registry", [])
     monkeypatch.setattr(Sanic, "test_mode", True)
-    Sanic._app_registry.clear()
+    monkeypatch.setattr(Sanic, "_app_registry", {})
     return Sanic("TestSanic")
 
 
@@ -179,9 +180,15 @@ def test_get_session_from_request_fallback_creates_real_session(alchemy: Advance
     """Verify AdvancedAlchemy.get_session creates a real session when request.ctx has none."""
     fake_request = SimpleNamespace(ctx=SimpleNamespace(), app=SimpleNamespace(ctx=SimpleNamespace()))
     session = alchemy.get_session(cast("Request", fake_request))
-    expected_type = AsyncSession if isinstance(config, SQLAlchemyAsyncConfig) else Session
-    assert isinstance(session, expected_type)
-    assert getattr(fake_request.ctx, config.session_key) is session
+    try:
+        expected_type = AsyncSession if isinstance(config, SQLAlchemyAsyncConfig) else Session
+        assert isinstance(session, expected_type)
+        assert getattr(fake_request.ctx, config.session_key) is session
+    finally:
+        if isinstance(session, AsyncSession):
+            asyncio.run(session.close())
+        else:
+            session.close()
 
 
 def test_async_autocommit_and_rollback(app: Sanic[Any, Any], tmp_path: Path) -> None:
