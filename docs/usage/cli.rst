@@ -75,6 +75,24 @@ Your config target can be a ``SQLAlchemyAsyncConfig``, ``SQLAlchemySyncConfig``,
         connection_string="sqlite:///:memory:",
     )
 
+Environment Variable & ``pyproject.toml`` Settings
+--------------------------------------------------
+
+``SQLAlchemyAsyncConfig`` and ``SQLAlchemySyncConfig`` resolve unset scalar, engine, and Alembic settings automatically with strict precedence: explicit constructor arguments, then ``ADVANCED_ALCHEMY_*`` environment variables (for example ``ADVANCED_ALCHEMY_CONNECTION_STRING``, ``ADVANCED_ALCHEMY_ECHO``, ``ADVANCED_ALCHEMY_POOL_SIZE``, ``ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION``), then ``[tool.advanced-alchemy]`` (including nested ``.engine_config`` and ``.alembic_config`` tables) in ``pyproject.toml``, then defaults:
+
+.. code-block:: toml
+
+    [tool.advanced-alchemy]
+    connection_string = "postgresql+asyncpg://user:pass@localhost/app"
+    create_all = false
+
+    [tool.advanced-alchemy.engine_config]
+    pool_size = 10
+    pool_pre_ping = true
+
+    [tool.advanced-alchemy.alembic_config]
+    script_location = "migrations"
+
 Common Flags
 ------------
 

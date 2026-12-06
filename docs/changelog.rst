@@ -5,6 +5,19 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: support environment variable and pyproject.toml configuration
+        :type: feature
+        :pr: 907
+        :issue: 373
+
+        Resolves unset scalar, engine, and Alembic settings on
+        :class:`~advanced_alchemy.config.SQLAlchemyAsyncConfig` and
+        :class:`~advanced_alchemy.config.SQLAlchemySyncConfig` from
+        ``ADVANCED_ALCHEMY_*`` environment variables and ``[tool.advanced-alchemy]``
+        tables in ``pyproject.toml`` (also accepting ``[tool.advanced_alchemy]`` and
+        ``[tool.alchemy]``), while preserving explicit constructor arguments and
+        redacting ``pagination_cursor_secret`` from ``repr()``.
+
     .. change:: add AuditColumnsIndexed mixin with indexed audit timestamps
         :type: feature
         :pr: 906

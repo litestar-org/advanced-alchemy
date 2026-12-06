@@ -1,3 +1,5 @@
+import copy
+import os
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,14 @@ from advanced_alchemy.config import (
     SQLAlchemySyncConfig,
 )
 from advanced_alchemy.exceptions import ImproperConfigurationError
+
+
+@pytest.fixture(autouse=True)
+def _clear_advanced_alchemy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear ambient ADVANCED_ALCHEMY_* environment variables for test isolation."""
+    for key in list(os.environ):
+        if key.startswith("ADVANCED_ALCHEMY_"):
+            monkeypatch.delenv(key, raising=False)
 
 
 def test_defaults_without_env_or_pyproject(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,12 +39,17 @@ def test_defaults_without_env_or_pyproject(tmp_path: Path, monkeypatch: pytest.M
     assert config.alembic_config.version_table_name == "alembic_versions"
 
 
-def test_pyproject_config_resolution_and_parent_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify [tool.advanced-alchemy] resolution including parent directory traversal."""
+@pytest.mark.parametrize("table_name", ["advanced-alchemy", "advanced_alchemy", "alchemy"])
+def test_pyproject_config_resolution_and_parent_discovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    table_name: str,
+) -> None:
+    """Verify [tool.advanced-alchemy] (and aliases) resolution including parent traversal."""
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
-        """
-[tool.advanced-alchemy]
+        f"""
+[tool.{table_name}]
 config = "myapp.config:alchemy_config"
 connection_string = "sqlite+aiosqlite:///pyproject.db"
 bind_key = "primary"
@@ -42,17 +57,16 @@ create_all = true
 enable_touch_updated_timestamp_listener = false
 enable_file_object_listener = false
 file_object_raise_on_error = false
-pagination_cursor_secret = "toml-secret"
 pagination_cursor_ttl = 120.5
 pagination_cursor_encrypted = true
 
-[tool.advanced-alchemy.engine_config]
+[tool.{table_name}.engine_config]
 echo = "debug"
 pool_size = 15
 max_overflow = 5
 pool_pre_ping = true
 
-[tool.advanced-alchemy.alembic_config]
+[tool.{table_name}.alembic_config]
 script_location = "db/migrations"
 version_table_name = "custom_alembic_versions"
 compare_type = true
@@ -70,7 +84,6 @@ compare_type = true
     assert config.enable_touch_updated_timestamp_listener is False
     assert config.enable_file_object_listener is False
     assert config.file_object_raise_on_error is False
-    assert config.pagination_cursor_secret == "toml-secret"
     assert config.pagination_cursor_ttl == 120.5
     assert config.pagination_cursor_encrypted is True
     assert config.engine_config.echo == "debug"
@@ -137,6 +150,52 @@ version_table_name = "toml_versions"
     assert explicit.alembic_config.version_table_name == "env_versions"
 
 
+def test_shared_alembic_config_preserves_explicit_fields_across_configs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reusing one AlembicAsyncConfig across two configs does not lose explicit fields."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", "env_migrations")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", "env_versions")
+
+    shared_alembic = AlembicAsyncConfig(script_location="custom_migrations")
+    c1 = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///one.db", alembic_config=shared_alembic)
+    c2 = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///two.db", alembic_config=shared_alembic)
+
+    assert c1.alembic_config.script_location == "custom_migrations"
+    assert c2.alembic_config.script_location == "custom_migrations"
+    assert c1.alembic_config.version_table_name == "env_versions"
+    assert c2.alembic_config.version_table_name == "env_versions"
+    assert "_explicit_fields" not in shared_alembic.__dict__
+    assert "_explicit_fields" not in copy.copy(c1).__dict__
+
+
+def test_empty_env_vars_fall_through_and_cursor_secret_stays_redacted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Empty env strings are ignored and pagination_cursor_secret is redacted and not eagerly copied from env."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.advanced-alchemy]\nconnection_string = "sqlite:///fallback.db"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ADVANCED_ALCHEMY_CONNECTION_STRING", "")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET", "env-cursor-secret")
+
+    cfg = SQLAlchemySyncConfig()
+    assert cfg.connection_string == "sqlite:///fallback.db"
+    assert cfg.pagination_cursor_secret is None
+
+    explicit_secret_cfg = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        pagination_cursor_secret="super-cursor-secret",
+    )
+    assert "super-cursor-secret" not in repr(explicit_secret_cfg)
+
+
 def test_engine_instance_and_routing_config_do_not_conflict_with_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,7 +212,7 @@ def test_engine_instance_and_routing_config_do_not_conflict_with_env(
     finally:
         engine.dispose()
 
-    routing = RoutingConfig(primary_connection_string="sqlite+aiosqlite:///primary.db")
+    routing = RoutingConfig(engines={"default": ["sqlite+aiosqlite:///primary.db"]})
     config_with_routing = SQLAlchemyAsyncConfig(routing_config=routing)
     assert config_with_routing.connection_string == "sqlite+aiosqlite:///primary.db"
 
@@ -173,6 +232,10 @@ def test_invalid_toml_raises_improper_configuration_error(tmp_path: Path, monkey
         ("ADVANCED_ALCHEMY_CREATE_ALL", "maybe"),
         ("ADVANCED_ALCHEMY_POOL_SIZE", "not-an-int"),
         ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "not-a-float"),
+        ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "nan"),
+        ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "inf"),
+        ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "-5"),
+        ("ADVANCED_ALCHEMY_PAGINATION_CURSOR_TTL", "0"),
         ("ADVANCED_ALCHEMY_ECHO", "verbose"),
     ],
 )
