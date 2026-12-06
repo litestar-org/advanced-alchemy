@@ -73,11 +73,16 @@ def test_postgresql_column_types_compile() -> None:
         Column("created_at", DateTimeUTC(fsp=6), nullable=False),
         Column("embedding", Vector(3), nullable=False),
     )
+    import importlib.util
+
     ddl = str(CreateTable(table).compile(dialect=dialect))
     assert "id UUID NOT NULL" in ddl
     assert "payload JSONB NOT NULL" in ddl
     assert "created_at TIMESTAMP WITH TIME ZONE NOT NULL" in ddl
-    assert "embedding VECTOR(3) NOT NULL" in ddl or "embedding JSON NOT NULL" in ddl
+    if importlib.util.find_spec("pgvector") is not None:
+        assert "embedding VECTOR(3) NOT NULL" in ddl
+    else:
+        assert "embedding JSON NOT NULL" in ddl
 
 
 def test_sqlite_column_types_compile() -> None:
