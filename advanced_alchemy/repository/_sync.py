@@ -57,6 +57,7 @@ from advanced_alchemy.exceptions import (
     wrap_sqlalchemy_exception,
 )
 from advanced_alchemy.filters import StatementFilter, StatementTypeT
+from advanced_alchemy.filters._base import can_bind_as_array
 from advanced_alchemy.operations import (
     OnConflictUpsert,
     UpsertStrategy,
@@ -1057,7 +1058,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             self.model_type,
             id_attribute if id_attribute is not None else self.id_attribute,
         )
-        if self._prefer_any and not self._type_must_use_in_instead_of_any(item_ids, id_attr.type):
+        if self._prefer_any and can_bind_as_array(item_ids, id_attr.type):
             chunk_size = len(item_ids) + 1
         chunk_size = self._get_insertmanyvalues_max_parameters(chunk_size)
         supports_returning = self._supports_delete_returning(loader_options)
@@ -1252,7 +1253,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             )
             effective_chunk_size = (
                 len(item_ids) + 1
-                if self._prefer_any and not self._type_must_use_in_instead_of_any(item_ids, id_attr.type)
+                if self._prefer_any and can_bind_as_array(item_ids, id_attr.type)
                 else self._get_insertmanyvalues_max_parameters(chunk_size)
             )
             for idx in range(0, len(item_ids), effective_chunk_size):
@@ -1384,7 +1385,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             statement = statement.execution_options(**execution_options)
         if supports_returning and statement_type != "select":
             statement = cast("ReturningDelete[tuple[ModelT]]", statement.returning(model_type))  # type: ignore[union-attr,assignment]  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType,reportAttributeAccessIssue,reportUnknownVariableType]
-        use_in = not self._prefer_any or self._type_must_use_in_instead_of_any(id_chunk, id_attribute.type)
+        use_in = not self._prefer_any or not can_bind_as_array(id_chunk, id_attribute.type)
         if use_in:
             return statement.where(id_attribute.in_(id_chunk))  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
         return statement.where(any_(id_chunk) == id_attribute)  # type: ignore[arg-type]

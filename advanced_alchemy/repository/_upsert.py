@@ -123,18 +123,6 @@ class _UpsertPlanningMixin(Generic[ModelT]):
     _prefer_any: bool = False
     _dialect: Dialect
 
-    def _type_must_use_in_instead_of_any(self, matched_values: Sequence[Any], field_type: Any = None) -> bool:
-        """Determine if ``field.in_()`` should be used instead of ``any_()`` for compatibility.
-
-        Args:
-            matched_values: Values to be used in the filter.
-            field_type: Optional SQLAlchemy TypeEngine from the column.
-
-        Returns:
-            bool: ``True`` if ``field.in_()`` should be used instead of ``any_()``.
-        """
-        return not can_bind_as_array(matched_values, field_type)
-
     def _get_insertmanyvalues_max_parameters(self, chunk_size: Optional[int] = None) -> int:
         if chunk_size is not None:
             if chunk_size < 1:
@@ -163,7 +151,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         ]
         if len(match_columns) == 1:
             match_values = [row[match_fields[0]] for row in row_chunk]
-            use_in = not self._prefer_any or self._type_must_use_in_instead_of_any(match_values, match_columns[0].type)
+            use_in = not self._prefer_any or not can_bind_as_array(match_values, match_columns[0].type)
             return match_columns[0].in_(match_values) if use_in else any_(match_values) == match_columns[0]  # type: ignore[arg-type]
         if self._dialect.name != "mssql":
             match_values = [tuple(row[field_name] for field_name in match_fields) for row in row_chunk]
@@ -237,21 +225,23 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             return None
         protected_columns = set(strategy.conflict_columns)
         protected_columns.update(column.key for column in table.primary_key.columns)
-        update_column_sets: list[set[str]] = []
-        for datum in data:
+        candidate_columns = [column for column in table.columns if column.key not in protected_columns]
+        first_state = inspect(data[0])
+        first_update_column_set = {
+            column.key
+            for column in candidate_columns
+            if has_upsert_update_intent(data[0], first_state, column.key) or column.onupdate is not None
+        }
+        for datum in data[1:]:
             instance_state = inspect(datum)
-            update_column_sets.append(
-                {
-                    column.key
-                    for column in table.columns
-                    if column.key not in protected_columns
-                    and (has_upsert_update_intent(datum, instance_state, column.key) or column.onupdate is not None)
-                }
-            )
-        first_update_column_set = update_column_sets[0]
-        if any(update_column_set != first_update_column_set for update_column_set in update_column_sets[1:]):
-            return None
-        return [column.key for column in table.columns if column.key in first_update_column_set]
+            current_update_column_set = {
+                column.key
+                for column in candidate_columns
+                if has_upsert_update_intent(datum, instance_state, column.key) or column.onupdate is not None
+            }
+            if current_update_column_set != first_update_column_set:
+                return None
+        return [column.key for column in candidate_columns if column.key in first_update_column_set]
 
     def _rows_require_fallback_upsert(
         self,
@@ -262,23 +252,24 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         """Detect row shapes whose portable semantics require the ORM fallback."""
         if not input_rows:
             return False
-        first_row_columns = set(input_rows[0])
-        if any(set(row) != first_row_columns for row in input_rows[1:]):
-            return True
-        if any(field not in row or row[field] is None for row in input_rows for field in match_fields):
+        first_keys = input_rows[0].keys()
+        if (
+            any(row.keys() != first_keys for row in input_rows[1:])
+            or any(field not in first_keys for field in match_fields)
+            or any(row[field] is None for row in input_rows for field in match_fields)
+        ):
             return True
         if strategy.kind not in {"merge", "insert_or_update"}:
             return False
         table = cast("Table", self.model_type.__table__)
-        primary_key_columns = {column.key for column in table.primary_key.columns}
-        if any(not primary_key_columns.issubset(row.keys()) for row in input_rows):
+        if not {column.key for column in table.primary_key.columns}.issubset(first_keys):
             return True
         sql_default_columns = {
             column.key
             for column in table.columns
             if bool(column.default is not None and column.default.is_clause_element)
         }
-        return any(not sql_default_columns.issubset(row.keys()) for row in input_rows)
+        return not sql_default_columns.issubset(first_keys)
 
     @classmethod
     def _prepare_upsert_column_value(
@@ -321,9 +312,8 @@ class _UpsertPlanningMixin(Generic[ModelT]):
 
     def _extract_upsert_row(self, instance: ModelT) -> dict[str, Any]:
         """Convert a model instance to a row dict suitable for native upsert execution."""
-        model_values = model_to_dict(instance)
+        prepared_row = model_to_dict(instance)
         table = cast("Table", self.model_type.__table__)
-        prepared_row = dict(model_values)
         instance_state = inspect(instance)
         for column in table.columns:
             has_update_intent = has_upsert_update_intent(instance, instance_state, column.key)

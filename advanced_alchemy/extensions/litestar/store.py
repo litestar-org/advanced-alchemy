@@ -506,7 +506,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             session.execute(
                 delete(self._model).where(self._model.namespace == self.namespace, self._model.expires_at <= now)
             )
-            session.commit()
 
     async def _delete_expired_async(self) -> None:
         if self.namespace is None:
@@ -517,7 +516,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             await session.execute(
                 delete(self._model).where(self._model.namespace == self.namespace, self._model.expires_at <= now)
             )
-            await session.commit()
 
     async def delete_expired(self) -> None:
         """Delete expired values in this namespace using either a sync or async backend.

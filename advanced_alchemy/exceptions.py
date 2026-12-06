@@ -402,11 +402,49 @@ class ErrorMessages(TypedDict, total=False):
     """Error message or callable when no matching row is found."""
 
 
-def _get_error_message(error_messages: ErrorMessages, key: str, exc: Exception) -> str:
-    template: Union[str, Callable[[Exception], str]] = error_messages.get(key, f"{key} error: {exc}")  # type: ignore[assignment]
-    if callable(template):  # pyright: ignore[reportUnknownArgumentType]
-        template = template(exc)  # pyright: ignore[reportUnknownVariableType]
-    return template  # pyright: ignore[reportUnknownVariableType]
+@contextmanager
+def wrap_sqlalchemy_exception(
+    error_messages: Optional[ErrorMessages] = None,
+    dialect_name: Optional[str] = None,
+    wrap_exceptions: bool = True,
+) -> Generator[None, None, None]:
+    """Do something within context to raise a ``RepositoryError`` chained
+    from an original ``SQLAlchemyError``.
+
+        >>> try:
+        ...     with wrap_sqlalchemy_exception():
+        ...         raise SQLAlchemyError("Original Exception")
+        ... except RepositoryError as exc:
+        ...     print(
+        ...         f"caught repository exception from {type(exc.__context__)}"
+        ...     )
+        caught repository exception from <class 'sqlalchemy.exc.SQLAlchemyError'>
+
+    Args:
+        error_messages: Error messages to use for the exception.
+        dialect_name: The name of the dialect to use for the exception.
+        wrap_exceptions: Wrap SQLAlchemy exceptions in a ``RepositoryError``.  When set to ``False``, the original exception will be raised.
+
+    Raises:
+        NotFoundError: Raised when no rows matched the specified data.
+        MultipleResultsFound: Raised when multiple rows matched the specified data.
+        IntegrityError: Raised when an integrity error occurs.
+        InvalidRequestError: Raised when an invalid request was made to SQLAlchemy.
+        RepositoryError: Raised for other SQLAlchemy errors, including statement, operational,
+            programming, data and interface errors.
+        AttributeError: Raised when an attribute error occurs during processing.
+        SQLAlchemyError: Raised for general SQLAlchemy errors.
+        StatementError: Raised when there is an issue processing the statement.
+        MultipleResultsFoundError: Raised when multiple rows matched the specified data.
+
+    """
+    try:
+        yield
+
+    except (NotFoundError, SQLAlchemyError, AttributeError) as exc:
+        if wrap_exceptions is False:
+            raise
+        raise _translate_repository_exception(exc, error_messages, dialect_name) from exc
 
 
 _INTEGRITY_ERROR_CLASSES: dict[str, type[IntegrityError]] = {
@@ -414,6 +452,13 @@ _INTEGRITY_ERROR_CLASSES: dict[str, type[IntegrityError]] = {
     "check_constraint": IntegrityError,
     "foreign_key": ForeignKeyError,
 }
+
+
+def _get_error_message(error_messages: ErrorMessages, key: str, exc: Exception) -> str:
+    template: Union[str, Callable[[Exception], str]] = error_messages.get(key, f"{key} error: {exc}")  # type: ignore[assignment]
+    if callable(template):  # pyright: ignore[reportUnknownArgumentType]
+        template = template(exc)  # pyright: ignore[reportUnknownVariableType]
+    return template  # pyright: ignore[reportUnknownVariableType]
 
 
 def _get_spanner_error_key(orig: BaseException) -> Optional[str]:
@@ -532,12 +577,12 @@ def _get_error_key_by_code(orig: Optional[BaseException], dialect_name: str) -> 
 
 
 def _translate_repository_exception(
-    exc: Exception,
+    exc: Union[NotFoundError, SQLAlchemyError, AttributeError],
     error_messages: Optional[ErrorMessages],
     dialect_name: Optional[str],
-) -> Optional[Exception]:
+) -> Exception:
     """Translate a SQLAlchemy or repository exception into an Advanced Alchemy error."""
-    translated: Optional[Exception] = None
+    translated: Exception
     if isinstance(exc, NotFoundError):
         msg = (
             _get_error_message(error_messages=error_messages, key="not_found", exc=exc)
@@ -563,13 +608,6 @@ def _translate_repository_exception(
             else cast("str", getattr(exc.orig, "detail", "There was an issue processing the statement."))
         )
         translated = RepositoryError(detail=msg)
-    elif isinstance(exc, SQLAlchemyError):
-        msg = (
-            _get_error_message(error_messages=error_messages, key="other", exc=exc)
-            if error_messages is not None
-            else f"An exception occurred: {exc}"
-        )
-        translated = RepositoryError(detail=msg)
     elif isinstance(exc, AttributeError):
         msg = (
             _get_error_message(error_messages=error_messages, key="other", exc=exc)
@@ -577,59 +615,11 @@ def _translate_repository_exception(
             else f"An attribute error occurred during processing: {exc}"
         )
         translated = RepositoryError(detail=msg)
+    else:
+        msg = (
+            _get_error_message(error_messages=error_messages, key="other", exc=exc)
+            if error_messages is not None
+            else f"An exception occurred: {exc}"
+        )
+        translated = RepositoryError(detail=msg)
     return translated
-
-
-@contextmanager
-def wrap_sqlalchemy_exception(
-    error_messages: Optional[ErrorMessages] = None,
-    dialect_name: Optional[str] = None,
-    wrap_exceptions: bool = True,
-) -> Generator[None, None, None]:
-    """Do something within context to raise a ``RepositoryError`` chained
-    from an original ``SQLAlchemyError``.
-
-        >>> try:
-        ...     with wrap_sqlalchemy_exception():
-        ...         raise SQLAlchemyError("Original Exception")
-        ... except RepositoryError as exc:
-        ...     print(
-        ...         f"caught repository exception from {type(exc.__context__)}"
-        ...     )
-        caught repository exception from <class 'sqlalchemy.exc.SQLAlchemyError'>
-
-    Args:
-        error_messages: Error messages to use for the exception.
-        dialect_name: The name of the dialect to use for the exception.
-        wrap_exceptions: Wrap SQLAlchemy exceptions in a ``RepositoryError``.  When set to ``False``, the original exception will be raised.
-
-    Raises:
-        NotFoundError: Raised when no rows matched the specified data.
-        MultipleResultsFound: Raised when multiple rows matched the specified data.
-        IntegrityError: Raised when an integrity error occurs.
-        InvalidRequestError: Raised when an invalid request was made to SQLAlchemy.
-        RepositoryError: Raised for other SQLAlchemy errors, including statement, operational,
-            programming, data and interface errors.
-        AttributeError: Raised when an attribute error occurs during processing.
-        SQLAlchemyError: Raised for general SQLAlchemy errors.
-        StatementError: Raised when there is an issue processing the statement.
-        MultipleResultsFoundError: Raised when multiple rows matched the specified data.
-
-    """
-    try:
-        yield
-
-    except (
-        NotFoundError,
-        MultipleResultsFound,
-        SQLAlchemyIntegrityError,
-        SQLAlchemyInvalidRequestError,
-        StatementError,
-        SQLAlchemyError,
-        AttributeError,
-    ) as exc:
-        if wrap_exceptions is False:
-            raise
-        if (translated := _translate_repository_exception(exc, error_messages, dialect_name)) is not None:
-            raise translated from exc
-        raise

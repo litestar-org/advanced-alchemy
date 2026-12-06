@@ -19,6 +19,7 @@ import secrets
 import time
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Final, Optional, Union, cast
 from uuid import UUID
 
@@ -181,12 +182,7 @@ def encode_cursor(
         ValueError: The secret, TTL, or resulting token is invalid.
     """
     ttl_seconds = normalize_cursor_ttl(ttl)
-    if secret is not None and not secret:
-        msg = "secret must not be empty"
-        raise ValueError(msg)
-    if encrypted and not secret:
-        msg = "secret must not be empty when encrypted=True"
-        raise ValueError(msg)
+    _validate_cursor_secret(secret, encrypted=encrypted)
 
     payload: dict[str, Any] = {
         _PAYLOAD_VERSION_KEY: 1,
@@ -248,12 +244,7 @@ def decode_cursor(
         ValueError: The secret or TTL configuration is invalid.
     """
     ttl_seconds = normalize_cursor_ttl(ttl)
-    if secret is not None and not secret:
-        msg = "secret must not be empty"
-        raise ValueError(msg)
-    if encrypted and not secret:
-        msg = "secret must not be empty when encrypted=True"
-        raise ValueError(msg)
+    _validate_cursor_secret(secret, encrypted=encrypted)
     if not isinstance(token, str) or not token or len(token) > CURSOR_TOKEN_MAX_LENGTH:
         raise InvalidCursorError(_MALFORMED)
 
@@ -307,22 +298,39 @@ def _encode_value(value: Any) -> "list[Any]":
             return ["i", result]
         if value_type in _ENCODERS:
             tag, encoder = _ENCODERS[value_type]
-            encoded = encoder(value)
-            if tag in {"f", "d", "td"}:
-                _DECODERS[tag](encoded)
-            return [tag, encoded]
+            if tag == "f" and not math.isfinite(value):
+                msg = "Non-finite cursor float"
+                raise ValueError(msg)
+            if tag == "d" and (not value.is_finite() or abs(value.adjusted()) > _DECIMAL_MAX_EXPONENT):
+                msg = "Out-of-range cursor decimal"
+                raise ValueError(msg)
+            if tag == "td" and abs(value.days) > _TIMEDELTA_MAX_DAYS:
+                msg = "Out-of-range cursor timedelta"
+                raise ValueError(msg)
+            return [tag, encoder(value)]
     msg = f"Cannot encode cursor value of type {type(value).__name__}; register it with register_cursor_type()"
     raise ImproperConfigurationError(msg)
+
+
+def _validate_cursor_secret(secret: Optional[bytes], *, encrypted: bool) -> None:
+    if secret is not None and not secret:
+        msg = "secret must not be empty"
+        raise ValueError(msg)
+    if encrypted and not secret:
+        msg = "secret must not be empty when encrypted=True"
+        raise ValueError(msg)
 
 
 def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
+@lru_cache(maxsize=16)
 def _derive_signing_key(secret: bytes) -> bytes:
     return hmac.new(secret, _SIGNING_KEY_INFO, hashlib.sha256).digest()
 
 
+@lru_cache(maxsize=16)
 def _derive_encryption_key(secret: bytes) -> bytes:
     return hmac.new(secret, _ENCRYPTION_KEY_INFO, hashlib.sha256).digest()
 
