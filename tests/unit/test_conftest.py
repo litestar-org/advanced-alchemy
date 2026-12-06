@@ -389,3 +389,26 @@ def test_root_pytest_collection_modifyitems_syncs_node_id() -> None:
     item: Any = FakeItem("tests/integration/test_a.py::test_x[pg]", "tests/integration/test_a.py::test_x[pg]@pg_1")
     pytest_collection_modifyitems([item])
     assert item.nodeid == "tests/integration/test_a.py::test_x[pg]@pg_1"
+
+
+@pytest.mark.parametrize(
+    ("dialect_name", "expected"),
+    [
+        ("spanner", False),
+        ("spanner+spanner", False),
+        ("sqlite", False),
+        ("duckdb", False),
+        ("postgresql", True),
+        ("oracle", True),
+    ],
+)
+def test_supports_savepoints_matches_dialect_prefixes(dialect_name: str, expected: bool) -> None:
+    """``supports_savepoints`` recognizes ``spanner+spanner`` as well as ``spanner``."""
+    from sqlalchemy.engine import Dialect, Engine
+
+    from tests.integration.repository_fixtures import supports_savepoints
+
+    engine = MagicMock(spec=Engine)
+    engine.dialect = MagicMock(spec=Dialect)
+    engine.dialect.name = dialect_name
+    assert supports_savepoints(engine) is expected
