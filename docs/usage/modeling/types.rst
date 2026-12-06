@@ -22,7 +22,7 @@ Common Column Types at a Glance
    * - ``JsonB``
      - Compiles to binary JSON on PostgreSQL, CockroachDB (``JSONB``), and Oracle (``ORA_JSONB``), and standard ``JSON`` on other dialects.
    * - ``Vector(dim=...)``
-     - Stores float vector embeddings using native vector columns on PostgreSQL (``pgvector``), CockroachDB, and Oracle 23ai+, with ``JSON`` array storage on SQLite, DuckDB, and other dialects.
+     - Stores float vector embeddings using native vector columns on PostgreSQL (``pgvector``), CockroachDB, Oracle 23ai+, and DuckDB (``FLOAT[N]`` / ``FLOAT[]``) with dialect-aware distance comparators (``cosine_distance``, ``l2_distance``, ``max_inner_product``, and ``l1_distance`` where supported), falling back to ``JSON`` array storage on SQLite and other dialects.
 
 Oracle JSON storage
 -------------------
