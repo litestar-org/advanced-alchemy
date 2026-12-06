@@ -4,16 +4,20 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import uuid
 from collections.abc import Generator, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import click
 import pytest
 from click.testing import CliRunner
+from sqlalchemy import String, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from advanced_alchemy.alembic.commands import AlembicCommandConfig
 from advanced_alchemy.cli import (
@@ -1137,3 +1141,326 @@ def test_cli_invalid_pyproject_value_error_exits_cleanly(
     result = cli_runner.invoke(cli, ["show-config"])
     assert result.exit_code == 1
     assert "Error loading config" in result.output
+
+
+def _make_fake_console(captured: dict[str, Any]) -> type[Any]:
+    class _FakeConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            captured["locals"] = locals
+
+        def interact(self, banner: str = "") -> None:
+            captured["banner"] = banner
+
+    return _FakeConsole
+
+
+def test_shell_command_registered_on_cli_and_litestar_group() -> None:
+    """Verify the shell command is registered on both standalone and Litestar CLI groups."""
+    from advanced_alchemy.extensions.litestar.cli import database_group
+
+    alchemy_cli = add_migration_commands()
+    assert "shell" in alchemy_cli.commands
+    assert "shell" in database_group.commands
+
+
+def test_shell_sync_config_discovers_models_and_runs_plain_repl(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify shell discovers models and populates sync config helpers with --plain."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    mod_name = f"{MODULE_PREFIX}sync_shell_{uuid.uuid4().hex[:8]}"
+    module_file = tmp_path / f"{mod_name}.py"
+    module_file.write_text(
+        """
+from sqlalchemy import String
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from advanced_alchemy.config import SQLAlchemySyncConfig
+
+
+class SyncShellBase(DeclarativeBase):
+    pass
+
+
+class SyncWidget(SyncShellBase):
+    __tablename__ = "sync_widget"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(50))
+
+
+alchemy_config = SQLAlchemySyncConfig(
+    connection_string="sqlite:///:memory:",
+    metadata=SyncShellBase.metadata,
+)
+""".strip(),
+        encoding="utf-8",
+    )
+
+    captured: dict[str, Any] = {}
+    cli = add_migration_commands()
+    try:
+        with patch("code.InteractiveConsole", _make_fake_console(captured)):
+            result = cli_runner.invoke(cli, ["--config", f"{mod_name}:alchemy_config", "shell", "--plain"])
+
+        assert result.exit_code == 0, result.output
+        ns = captured["locals"]
+        assert isinstance(ns["config"], SQLAlchemySyncConfig)
+        assert isinstance(ns["engine"], Engine)
+        assert callable(ns["session_maker"])
+        assert callable(ns["get_session"])
+        assert ns["select"] is select
+        assert "SyncWidget" in ns
+        assert ns["SyncWidget"].__tablename__ == "sync_widget"
+        assert "SyncWidget" in captured["banner"]
+    finally:
+        sys.modules.pop(mod_name, None)
+
+
+def test_shell_async_config_discovers_models_and_selects_bind_key(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify shell works with SQLAlchemyAsyncConfig and --bind-key selection."""
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    mod_name = f"{MODULE_PREFIX}async_shell_{uuid.uuid4().hex[:8]}"
+    module_file = tmp_path / f"{mod_name}.py"
+    module_file.write_text(
+        """
+from sqlalchemy import String
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+
+class AsyncShellBase(DeclarativeBase):
+    pass
+
+
+class AsyncOrder(AsyncShellBase):
+    __tablename__ = "async_order"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(20))
+
+
+primary_config = SQLAlchemyAsyncConfig(
+    connection_string="sqlite+aiosqlite:///:memory:",
+    bind_key="primary",
+)
+analytics_config = SQLAlchemyAsyncConfig(
+    connection_string="sqlite+aiosqlite:///:memory:",
+    bind_key="analytics",
+    metadata=AsyncShellBase.metadata,
+)
+configs = [primary_config, analytics_config]
+""".strip(),
+        encoding="utf-8",
+    )
+
+    captured: dict[str, Any] = {}
+    cli = add_migration_commands()
+    try:
+        with patch("code.InteractiveConsole", _make_fake_console(captured)):
+            result = cli_runner.invoke(
+                cli,
+                ["--config", f"{mod_name}:configs", "shell", "--bind-key", "analytics", "--plain"],
+            )
+
+        assert result.exit_code == 0, result.output
+        ns = captured["locals"]
+        assert isinstance(ns["config"], SQLAlchemyAsyncConfig)
+        assert ns["config"].bind_key == "analytics"
+        assert isinstance(ns["engine"], AsyncEngine)
+        assert "AsyncOrder" in ns
+        assert "bind: analytics" in captured["banner"]
+    finally:
+        sys.modules.pop(mod_name, None)
+
+
+def test_shell_uses_ipython_when_available_and_plain_overrides(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify IPython is used when installed unless --plain is specified."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    class LocalBase(DeclarativeBase):
+        pass
+
+    class LocalItem(LocalBase):
+        __tablename__ = "local_item_shell_test"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        label: Mapped[str] = mapped_column(String(40))
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", metadata=LocalBase.metadata)
+    fake_ipython = types.ModuleType("IPython")
+    start_ipython_mock = MagicMock()
+    setattr(fake_ipython, "start_ipython", start_ipython_mock)
+    monkeypatch.setitem(sys.modules, "IPython", fake_ipython)
+
+    cli = add_migration_commands()
+    result = cli_runner.invoke(cli, ["shell"], obj={"configs": [config]})
+    assert result.exit_code == 0, result.output
+    start_ipython_mock.assert_called_once()
+    call_kwargs = start_ipython_mock.call_args.kwargs
+    assert call_kwargs["argv"] == []
+    assert call_kwargs["user_ns"]["LocalItem"] is LocalItem
+    assert call_kwargs["user_ns"]["select"] is select
+
+    start_ipython_mock.reset_mock()
+    captured: dict[str, Any] = {}
+    with patch("code.InteractiveConsole", _make_fake_console(captured)):
+        result_plain = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result_plain.exit_code == 0, result_plain.output
+    start_ipython_mock.assert_not_called()
+    assert captured["locals"]["LocalItem"] is LocalItem
+
+
+def test_shell_falls_back_to_interactive_console_when_ipython_missing(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify shell falls back cleanly to code.InteractiveConsole if IPython is not installed."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    monkeypatch.setitem(sys.modules, "IPython", None)
+    captured: dict[str, Any] = {}
+    cli = add_migration_commands()
+
+    with patch("code.InteractiveConsole", _make_fake_console(captured)):
+        result = cli_runner.invoke(cli, ["shell"], obj={"configs": [config]})
+
+    assert result.exit_code == 0, result.output
+    assert captured["locals"]["config"] is config
+
+
+def test_shell_discovers_schema_qualified_models_and_isolates_binds(cli_runner: CliRunner) -> None:
+    """Verify schema-qualified models are discovered without leaking same-named tables from other binds."""
+    from advanced_alchemy.base import metadata_registry
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    class BillingBase(DeclarativeBase):
+        pass
+
+    class BillingInvoice(BillingBase):
+        __tablename__ = "invoice"
+        __table_args__ = {"schema": "billing"}
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class OtherBindBase(DeclarativeBase):
+        pass
+
+    class OtherInvoice(OtherBindBase):
+        __tablename__ = "invoice"
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", metadata=BillingBase.metadata)
+    captured: dict[str, Any] = {}
+    cli = add_migration_commands()
+
+    with patch("code.InteractiveConsole", _make_fake_console(captured)):
+        result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result.exit_code == 0, result.output
+    assert captured["locals"]["BillingInvoice"] is BillingInvoice
+    assert "OtherInvoice" not in captured["locals"]
+
+    unregistered_key = f"unregistered_bind_{uuid.uuid4().hex[:8]}"
+    bare_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", metadata=BillingBase.metadata)
+    bare_config.metadata = None
+    bare_config.bind_key = unregistered_key
+    captured_bare: dict[str, Any] = {}
+    with patch("code.InteractiveConsole", _make_fake_console(captured_bare)):
+        bare_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [bare_config]})
+
+    assert bare_result.exit_code == 0, bare_result.output
+    assert unregistered_key not in metadata_registry
+
+
+def test_shell_disposes_routing_session_maker_pools_on_exit(cli_runner: CliRunner) -> None:
+    """Verify both sync and async routing session maker pools are disposed when the shell exits."""
+    from advanced_alchemy.config import RoutingConfig, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
+    from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
+
+    sync_config = SQLAlchemySyncConfig(
+        routing_config=RoutingConfig(
+            engines={
+                "default": ["sqlite:///:memory:"],
+                "read": ["sqlite:///:memory:"],
+            }
+        )
+    )
+    async_config = SQLAlchemyAsyncConfig(
+        routing_config=RoutingConfig(
+            engines={
+                "default": ["sqlite+aiosqlite:///:memory:"],
+                "read": ["sqlite+aiosqlite:///:memory:"],
+            }
+        )
+    )
+    cli = add_migration_commands()
+
+    sync_captured: dict[str, Any] = {}
+    with (
+        patch.object(
+            RoutingSyncSessionMaker, "close_all", wraps=RoutingSyncSessionMaker.close_all, autospec=True
+        ) as sync_close,
+        patch("code.InteractiveConsole", _make_fake_console(sync_captured)),
+    ):
+        sync_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [sync_config]})
+
+    assert sync_result.exit_code == 0, sync_result.output
+    assert isinstance(sync_captured["locals"]["session_maker"], RoutingSyncSessionMaker)
+    sync_close.assert_called_once()
+
+    async_captured: dict[str, Any] = {}
+    async_close_calls: list[RoutingAsyncSessionMaker] = []
+    original_async_close = RoutingAsyncSessionMaker.close_all
+
+    async def _tracked_async_close(self: RoutingAsyncSessionMaker) -> None:
+        async_close_calls.append(self)
+        await original_async_close(self)
+
+    with (
+        patch.object(RoutingAsyncSessionMaker, "close_all", _tracked_async_close),
+        patch("code.InteractiveConsole", _make_fake_console(async_captured)),
+    ):
+        async_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [async_config]})
+
+    assert async_result.exit_code == 0, async_result.output
+    assert isinstance(async_captured["locals"]["session_maker"], RoutingAsyncSessionMaker)
+    assert async_close_calls == [async_captured["locals"]["session_maker"]]
+
+
+def test_shell_disposes_engine_when_session_maker_creation_fails(cli_runner: CliRunner) -> None:
+    """Verify engine is disposed even if create_session_maker() raises before launch."""
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    dispose_calls = 0
+    original_dispose = AsyncEngine.dispose
+
+    async def _tracked_dispose(self: AsyncEngine, close: bool = True) -> None:
+        nonlocal dispose_calls
+        dispose_calls += 1
+        await original_dispose(self, close=close)
+
+    def _boom() -> Any:
+        msg = "session maker init failed"
+        raise RuntimeError(msg)
+
+    cli = add_migration_commands()
+    with (
+        patch.object(AsyncEngine, "dispose", _tracked_dispose),
+        patch.object(config, "create_session_maker", _boom),
+    ):
+        result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result.exit_code != 0
+    assert dispose_calls == 1

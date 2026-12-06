@@ -136,4 +136,17 @@ Rows are streamed from the database in batches, so a large table never has to fi
 
 Running the command again replaces every existing file for each exported table, including leftover shards from an earlier run. Load the files back with the helpers in :doc:`database_seeding`.
 
+Interactive Database Shell
+--------------------------
+
+Launch a Python REPL pre-loaded with your database helpers and mapped models:
+
+.. code-block:: bash
+
+    alchemy shell
+    alchemy shell --bind-key analytics
+    alchemy shell --plain
+
+The shell namespace exposes ``config``, ``engine``, ``session_maker``, ``get_session``, ``select``, and every mapped model whose table belongs to the selected configuration's metadata. When ``IPython`` is installed it starts automatically; pass ``--plain`` to use Python's standard :class:`code.InteractiveConsole` instead. Engine pools (including read/write routing pools) are disposed automatically when you exit.
+
 See :doc:`/reference/cli` for every command flag.

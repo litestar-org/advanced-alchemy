@@ -932,19 +932,39 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
         from sqlalchemy.engine import Engine
         from sqlalchemy.ext.asyncio import AsyncEngine
 
+        from advanced_alchemy.routing import (
+            RoutingAsyncSessionMaker,
+            RoutingSyncSessionMaker,
+            dispose_session_maker_async,
+            dispose_session_maker_sync,
+        )
+
         ctx = cast("click.Context", click.get_current_context())
         config = get_config_by_bind_key(ctx, bind_key)
-        namespace, model_names = _build_shell_namespace(config)
-        banner = _format_shell_banner(config, model_names)
-        engine = namespace["engine"]
+        engine: Any = None
+        session_maker: Any = None
 
         try:
+            engine = config.get_engine()
+            session_maker = config.create_session_maker()
+            namespace, model_names = _build_shell_namespace(
+                config,
+                engine=engine,
+                session_maker=session_maker,
+            )
+            banner = _format_shell_banner(config, model_names)
             _launch_shell(namespace=namespace, banner=banner, plain=plain)
         finally:
-            if isinstance(engine, AsyncEngine):
-                engine.sync_engine.dispose()
-            elif isinstance(engine, Engine):
-                engine.dispose()
+            try:
+                if isinstance(session_maker, RoutingAsyncSessionMaker):
+                    _run_coroutine_sync(dispose_session_maker_async(session_maker))
+                elif isinstance(session_maker, RoutingSyncSessionMaker):
+                    dispose_session_maker_sync(session_maker)
+            finally:
+                if isinstance(engine, AsyncEngine):
+                    _run_coroutine_sync(engine.dispose())
+                elif isinstance(engine, Engine):
+                    engine.dispose()
 
     return database_group
 
@@ -1337,28 +1357,35 @@ def _discover_shell_models(
 
     from advanced_alchemy.base import metadata_registry, orm_registry
 
-    target_metadatas = {metadata_registry.get(config.bind_key)}
+    target_metadatas: set[Any] = set()
     if config.metadata is not None:
         target_metadatas.add(config.metadata)
+    else:
+        lookup_key = None if config.bind_key == "default" else config.bind_key
+        if lookup_key in metadata_registry:
+            target_metadatas.add(metadata_registry[lookup_key])
 
-    target_tables: set[str] = set()
-    for metadata in target_metadatas:
-        target_tables.update(metadata.tables.keys())
+    if not target_metadatas:
+        return {}
 
     registries: list[Any] = [orm_registry]
-    for active_registry in getattr(mapperlib, "_mapper_registries", ()):
+    all_registries = getattr(mapperlib, "_all_registries", None)
+    raw_registries: Any = all_registries() if callable(all_registries) else getattr(mapperlib, "_mapper_registries", ())
+    for active_registry in list(raw_registries):
         if active_registry not in registries:
             registries.append(active_registry)
 
     discovered: dict[str, type[Any]] = {}
     for registry in registries:
         registry_metadata = getattr(registry, "metadata", None)
-        matches_metadata = registry_metadata in target_metadatas
-        for mapper in getattr(registry, "mappers", ()):
+        for mapper in list(getattr(registry, "mappers", ())):
             model_cls = mapper.class_
             table = getattr(model_cls, "__table__", None)
-            table_name = getattr(table, "name", None)
-            if matches_metadata or (table_name is not None and table_name in target_tables):
+            table_metadata = getattr(table, "metadata", None)
+            if table_metadata is not None:
+                if table_metadata in target_metadatas:
+                    discovered[model_cls.__name__] = model_cls
+            elif registry_metadata in target_metadatas:
                 discovered[model_cls.__name__] = model_cls
 
     return dict(sorted(discovered.items()))
@@ -1366,6 +1393,9 @@ def _discover_shell_models(
 
 def _build_shell_namespace(
     config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+    *,
+    engine: Any = None,
+    session_maker: Any = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Build the interactive shell namespace and return ``(namespace, model_names)``."""
     from sqlalchemy import select
@@ -1373,8 +1403,8 @@ def _build_shell_namespace(
     models = _discover_shell_models(config)
     namespace: dict[str, Any] = {
         "config": config,
-        "engine": config.get_engine(),
-        "session_maker": config.create_session_maker(),
+        "engine": config.get_engine() if engine is None else engine,
+        "session_maker": config.create_session_maker() if session_maker is None else session_maker,
         "get_session": config.get_session,
         "select": select,
     }
@@ -1407,7 +1437,9 @@ def _launch_shell(*, namespace: dict[str, Any], banner: str, plain: bool = False
         else:
             start_ipython = getattr(ipython_mod, "start_ipython", None)
             if callable(start_ipython):
-                _ConsoleProxy().print(banner)
+                from rich import get_console
+
+                get_console().print(banner, markup=False)
                 start_ipython(argv=[], user_ns=namespace)
                 return
 
