@@ -342,8 +342,24 @@ def test_vector_duckdb_l1_distance_raises() -> None:
         str(column.l1_distance([1.0, 2.0, 3.0]).compile(dialect=dialect))
 
 
+@pytest.mark.parametrize("bad_dim", [0, -1, True, False])
+def test_vector_rejects_non_positive_or_bool_dim(bad_dim: Any) -> None:
+    """Vector validates that dim is None or a positive integer."""
+    with pytest.raises(ValueError, match="positive integer"):
+        Vector(bad_dim)
+
+
+def test_vector_duckdb_unbounded_distance_compiles_list_functions() -> None:
+    """Unbounded Vector() uses DuckDB list_* distance functions for FLOAT[] columns."""
+    dialect = _duckdb_dialect()
+    column: Column[list[float]] = Column("embedding", Vector())
+    assert "list_cosine_distance(" in str(column.cosine_distance([1.0, 0.0]).compile(dialect=dialect))
+    assert "list_distance(" in str(column.l2_distance([1.0, 0.0]).compile(dialect=dialect))
+    assert "list_negative_inner_product(" in str(column.max_inner_product([1.0, 0.0]).compile(dialect=dialect))
+
+
 def test_vector_duckdb_round_trip_and_distance_ordering() -> None:
-    """End-to-end: DuckDB ``FLOAT[3]`` round-trip and native distance ordering."""
+    """End-to-end: DuckDB ``FLOAT[3]`` and unbounded ``FLOAT[]`` round-trip and native distance ordering."""
     pytest.importorskip("duckdb")
     pytest.importorskip("duckdb_engine")
 
@@ -354,44 +370,100 @@ def test_vector_duckdb_round_trip_and_distance_ordering() -> None:
         __tablename__ = "duckdb_vector_unit_model"
         id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
         embedding: Mapped[list[float]] = mapped_column(Vector(3))
+        unbounded: Mapped[Optional[list[float]]] = mapped_column(Vector(), nullable=True)
 
     engine = create_engine("duckdb:///:memory:")
     _Base.metadata.create_all(engine)
     table = cast(Table, _DuckDBVectorModel.__table__)
     query_vec = [1.0, 0.0, 0.0]
 
-    with engine.begin() as conn:
-        conn.execute(
-            insert(table),
-            [
-                {"id": 1, "embedding": [0.0, 1.0, 0.0]},
-                {"id": 2, "embedding": [1.0, 0.0, 0.0]},
-                {"id": 3, "embedding": [0.9, 0.1, 0.0]},
-            ],
-        )
-        row: Optional[Any] = conn.execute(select(table.c.embedding).where(table.c.id == 2)).first()
-        assert row is not None
-        assert isinstance(row[0], list)
-        assert row[0] == [1.0, 0.0, 0.0]
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                insert(table),
+                [
+                    {"id": 1, "embedding": [0.0, 1.0, 0.0], "unbounded": [0.0, 1.0, 0.0]},
+                    {"id": 2, "embedding": [1.0, 0.0, 0.0], "unbounded": [1.0, 0.0, 0.0]},
+                    {"id": 3, "embedding": [0.9, 0.1, 0.0], "unbounded": [0.9, 0.1, 0.0]},
+                    {"id": 4, "embedding": [0.0, 0.0, 1.0], "unbounded": None},
+                ],
+            )
+            row: Optional[Any] = conn.execute(
+                select(table.c.embedding, table.c.unbounded).where(table.c.id == 2)
+            ).first()
+            assert row is not None
+            assert isinstance(row[0], list)
+            assert row[0] == [1.0, 0.0, 0.0]
+            assert row[1] == [1.0, 0.0, 0.0]
 
-        cosine_ids = (
-            conn.execute(select(table.c.id).order_by(_DuckDBVectorModel.embedding.cosine_distance(query_vec)))
-            .scalars()
-            .all()
-        )
-        assert cosine_ids == [2, 3, 1]
+            null_row: Optional[Any] = conn.execute(select(table.c.unbounded).where(table.c.id == 4)).first()
+            assert null_row is not None
+            assert null_row[0] is None
 
-        l2_ids = (
-            conn.execute(select(table.c.id).order_by(_DuckDBVectorModel.embedding.l2_distance(query_vec)))
-            .scalars()
-            .all()
-        )
-        assert l2_ids == [2, 3, 1]
+            cosine_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.cosine_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert cosine_ids == [2, 3, 1]
 
-        inner_ids = (
-            conn.execute(select(table.c.id).order_by(_DuckDBVectorModel.embedding.max_inner_product(query_vec)))
-            .scalars()
-            .all()
-        )
-        assert inner_ids == [2, 3, 1]
-    engine.dispose()
+            l2_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.l2_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert l2_ids == [2, 3, 1]
+
+            inner_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.max_inner_product(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert inner_ids == [2, 3, 1]
+
+            unbounded_cosine_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.cosine_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_cosine_ids == [2, 3, 1]
+
+            unbounded_l2_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.l2_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_l2_ids == [2, 3, 1]
+
+            unbounded_inner_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.max_inner_product(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_inner_ids == [2, 3, 1]
+    finally:
+        engine.dispose()

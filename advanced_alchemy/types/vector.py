@@ -40,6 +40,11 @@ _DUCKDB_FUNCTIONS = {
     "l2": "array_distance",
     "inner_product": "array_negative_inner_product",
 }
+_DUCKDB_LIST_FUNCTIONS = {
+    "cosine": "list_cosine_distance",
+    "l2": "list_distance",
+    "inner_product": "list_negative_inner_product",
+}
 
 
 class Vector(TypeDecorator[list[float]]):
@@ -56,17 +61,17 @@ class Vector(TypeDecorator[list[float]]):
     impl = JSON
     cache_ok = True
 
-    @property
-    def python_type(self) -> type[list[float]]:
-        return list
-
     def __init__(self, dim: Optional[int] = None, *, storage_format: str = "FLOAT32") -> None:
+        if dim is not None and (isinstance(dim, bool) or dim <= 0):
+            msg = f"Vector dimension must be a positive integer or None, got {dim!r}"
+            raise ValueError(msg)
         super().__init__()
         self.dim = dim
         self.storage_format = storage_format
 
-    def __repr__(self) -> str:
-        return f"{type(self).__name__}(dim={self.dim!r}, storage_format={self.storage_format!r})"
+    @property
+    def python_type(self) -> type[list[float]]:
+        return list
 
     def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
         if dialect.name == "oracle":
@@ -90,6 +95,9 @@ class Vector(TypeDecorator[list[float]]):
         if hasattr(value, "tolist"):
             return list(value.tolist())
         return list(value)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(dim={self.dim!r}, storage_format={self.storage_format!r})"
 
     class Comparator(TypeDecorator.Comparator[list[float]]):
         """Dialect-aware vector distance operators for similarity search.
@@ -191,7 +199,11 @@ def compile_vector_distance_oracle(element: _VectorDistance, compiler: "SQLCompi
 
 @compiles(_VectorDistance, "duckdb")
 def compile_vector_distance_duckdb(element: _VectorDistance, compiler: "SQLCompiler", **kw: Any) -> str:
-    func_name = _DUCKDB_FUNCTIONS.get(element.metric)
+    dim = getattr(element.left.type, "dim", None)
+    if dim is None:
+        dim = getattr(element.right.type, "dim", None)
+    functions = _DUCKDB_LIST_FUNCTIONS if dim is None else _DUCKDB_FUNCTIONS
+    func_name = functions.get(element.metric)
     if func_name is None:
         msg = (
             f"DuckDB does not provide a native {element.metric!r} vector distance function. "
