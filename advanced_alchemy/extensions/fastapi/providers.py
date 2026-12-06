@@ -29,7 +29,7 @@ from sqlalchemy import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from advanced_alchemy.exceptions import ImproperConfigurationError, InvalidCursorError
+from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.fastapi.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.extensions.fastapi.extension import AdvancedAlchemy
 from advanced_alchemy.filters import (
@@ -68,9 +68,14 @@ from advanced_alchemy.utils.dependencies import (
     FilterFieldSpec,
     FilterFieldsSpec,
     FilterOperator,
+    aggregate_filter_values,
     build_order_by_filters,
+    create_cursor_filter_provider,
     create_field_filter_provider,
+    create_filterset_dependency,
+    create_single_param_filter_provider,
     filter_cache_key,
+    filter_field_group_slug,
     filter_parameter_type,
     group_filter_fields,
     normalize_choice_field_types,
@@ -520,68 +525,23 @@ def provide_service(  # noqa: C901, PLR0915
     )
 
 
+def _fastapi_query_param(alias: str, **kwargs: Any) -> Any:
+    return Query(alias=alias, **kwargs)
+
+
 def _create_filterset_dependency(
     filterset_type: type[FilterSet[Any]], dep_defaults: DependencyDefaults
 ) -> Callable[..., list[FilterSet[Any]]]:
-    config = filterset_type.filter_config()
-    _, max_pagination_size = resolve_pagination_bounds(config)
-    standard_config = dict(config)
-    standard_config.pop("filter_fields", None)
-    prefix = getattr(dep_defaults, "prefix", None)
-    aliases = resolve_filter_aliases(
-        cast("FilterConfig", standard_config), prefix=prefix, model=filterset_type.model_type
+    return create_filterset_dependency(
+        filterset_type,
+        prefix=getattr(dep_defaults, "prefix", None),
+        query_param_factory=_fastapi_query_param,
+        request_annotation=Request,
+        cursor_defaults_getter=_cursor_defaults,
+        error_factory=lambda exc: RequestValidationError(
+            errors=[{"loc": ["query"], "msg": str(exc), "type": "value_error"}]
+        ),
     )
-    parameters: list[inspect.Parameter] = []
-    annotations: dict[str, Any] = {}
-    entries: list[tuple[str, Any, Any]] = []
-    for spec in filterset_type.parameter_specs():
-        alias = f"{prefix.rstrip('_')}_{spec.param_name}" if prefix else spec.param_name
-        entries.append((spec.param_name, filter_parameter_type(spec), Query(alias=alias)))
-    pagination_type = config.get("pagination_type")
-    if pagination_type:
-        entries.extend(
-            [
-                ("cursor", Optional[str], Query(alias=aliases.get("cursor", "cursor")))
-                if pagination_type == "cursor"
-                else ("page", Optional[int], Query(alias=aliases.get("current_page", "currentPage"), ge=1)),
-                (
-                    "pageSize",
-                    Optional[int],
-                    Query(alias=aliases.get("page_size", "pageSize"), ge=1, le=max_pagination_size),
-                ),
-            ]
-        )
-    if config.get("sort_fields") or config.get("sort_field"):
-        entries.extend(
-            [
-                ("orderBy", Optional[list[str]], Query(alias=aliases.get("order_by", "orderBy"))),
-                ("sortOrder", Optional[Literal["asc", "desc"]], Query(alias=aliases.get("sort_order", "sortOrder"))),
-            ]
-        )
-    if config.get("search"):
-        entries.append(("searchString", Optional[str], Query(alias=aliases.get("search_string", "searchString"))))
-    for name, annotation, query_param in entries:
-        annotated = cast("Any", Annotated)[annotation, query_param]
-        annotations[name] = annotated
-        parameters.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=annotated, default=None))
-    annotations["request"] = Request
-    parameters.append(inspect.Parameter("request", inspect.Parameter.KEYWORD_ONLY, annotation=Request))
-
-    def provide_filterset(*, request: Request, **kwargs: Any) -> list[FilterSet[Any]]:
-        try:
-            instance = filterset_type(
-                cursor_defaults=_cursor_defaults(request),
-                require_cursor_secret=True,
-                **{key: value for key, value in kwargs.items() if value is not None},
-            )
-            return [instance]  # noqa: TRY300
-        except (ValueError, TypeError) as exc:
-            raise RequestValidationError(errors=[{"loc": ["query"], "msg": str(exc), "type": "value_error"}]) from exc
-
-    provide_filterset.__name__ = f"provide_{filterset_type.__name__}"
-    provide_filterset.__annotations__ = {**annotations, "return": list[FilterSet[Any]]}
-    provide_filterset.__signature__ = inspect.Signature(parameters, return_annotation=list[FilterSet[Any]])  # type: ignore[attr-defined]
-    return provide_filterset
 
 
 @overload
@@ -683,26 +643,13 @@ def _build_collection_filter_provider(
     filter_type: Any = cast("Any", filter_cls)[item_type]
     return_annotation: Any = cast("Any", Optional)[filter_type]
 
-    def provide_filter(*args: Any, **kwargs: Any) -> Optional[_CollectionFilterType]:
-        values = args[0] if args else kwargs.get(param_name)
-        return filter_cls(field_name=field_name, values=values) if values else None
-
-    provide_filter.__name__ = provider_name
-    provide_filter.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-        parameters=[
-            inspect.Parameter(
-                name=param_name,
-                kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                default=None,
-                annotation=query_annotation,
-            )
-        ],
+    provide_filter = create_single_param_filter_provider(
+        param_name=param_name,
+        query_annotation=query_annotation,
         return_annotation=return_annotation,
+        builder=lambda values: filter_cls(field_name=field_name, values=values) if values else None,
+        provider_name=provider_name,
     )
-    provide_filter.__annotations__ = {
-        param_name: query_annotation,
-        "return": return_annotation,
-    }
     return cast("Any", Annotated)[return_annotation, Depends(provide_filter)]
 
 
@@ -715,72 +662,21 @@ def _create_cursor_filter_provider(
     repeatable_order: bool,
 ) -> Callable[..., CursorFilter]:
     """Build the cursor pagination dependency; ordering parameters appear only when sorting is configured."""
-    cursor_alias = alias_for("cursor")
-    size_alias = alias_for("page_size")
-    cursor_query = Query(alias=cursor_alias, description="Token from a previous page's cursor.")
-    size_query = Query(ge=1, le=max_size, alias=size_alias, description="Number of items per page.")
-
-    def build(
-        request: Request,
-        cursor: Optional[str],
-        page_size: int,
-        order_by: Union[str, list[str], None],
-        sort_order: Optional[SortOrder],
-    ) -> CursorFilter:
-        try:
-            return settings.build(
-                cursor=cursor,
-                page_size=page_size,
-                order_by=order_by,
-                sort_order=sort_order,
-                defaults=_cursor_defaults(request),
-                require_secret=True,
-            )
-        except InvalidCursorError as exc:
-            raise RequestValidationError(
-                errors=[{"loc": ["query", cursor_alias], "msg": str(exc), "type": "value_error"}]
-            ) from exc
-        except ValueError as exc:
-            order_alias = alias_for("order_by")
-            raise RequestValidationError(
-                errors=[{"loc": ["query", order_alias], "msg": str(exc), "type": "value_error"}]
-            ) from exc
-
-    def provide_cursor_pagination(
-        request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
-        page_size: Annotated[int, size_query] = default_size,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, None, None)
-
-    if not settings.allowed_fields:
-        return provide_cursor_pagination
-
-    order_query = Query(
-        alias=alias_for("order_by"),
-        description=f"Sort fields (prefix '-' for descending). Allowed: {', '.join(sorted(settings.allowed_fields))}",
+    return create_cursor_filter_provider(
+        settings,
+        alias_for,
+        default_size,
+        max_size,
+        repeatable_order=repeatable_order,
+        query_param_factory=_fastapi_query_param,
+        request_annotation=Request,
+        cursor_defaults_getter=_cursor_defaults,
+        error_factory=lambda exc, field_alias: RequestValidationError(
+            errors=[{"loc": ["query", field_alias], "msg": str(exc), "type": "value_error"}]
+        ),
+        sort_order_param_kwargs={"description": "Sort order ('asc' or 'desc')."},
+        size_param_description="Number of items per page.",
     )
-    sort_order_query = Query(alias=alias_for("sort_order"), description="Sort order ('asc' or 'desc').")
-
-    def provide_cursor_pagination_ordered(
-        request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
-        page_size: Annotated[int, size_query] = default_size,
-        order_by: Annotated[Optional[str], order_query] = None,
-        sort_order: Annotated[Optional[SortOrder], sort_order_query] = None,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, order_by, sort_order)
-
-    def provide_cursor_pagination_multi_ordered(
-        request: Request,
-        cursor: Annotated[Optional[str], cursor_query] = None,
-        page_size: Annotated[int, size_query] = default_size,
-        order_by: Annotated[Optional[list[str]], order_query] = None,
-        sort_order: Annotated[Optional[SortOrder], sort_order_query] = None,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, order_by, sort_order)
-
-    return provide_cursor_pagination_multi_ordered if repeatable_order else provide_cursor_pagination_ordered
 
 
 def _cursor_defaults(request: Request) -> Optional[CursorDefaults]:
@@ -1235,10 +1131,7 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
             ]
 
         for rel_path, local_field, group_specs in group_filter_fields(field_specs):
-            # Length-prefix each hop so underscores cannot merge distinct paths.
-            group_slug = (
-                "rel_" + "_".join(f"{len(part)}_{part}" for part in rel_path) if rel_path else f"col_{local_field}"
-            )
+            group_slug = filter_field_group_slug(rel_path, local_field)
             field_provider = create_field_filter_provider(
                 group_specs,
                 rel_path=rel_path,
@@ -1271,16 +1164,4 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
 
 
 def _aggregate_filter_function(**kwargs: Any) -> list[FilterTypes]:
-    filters: list[FilterTypes] = []
-    for filter_value in kwargs.values():
-        if filter_value is None:
-            continue
-        if isinstance(filter_value, list):
-            filters.extend(cast("list[FilterTypes]", filter_value))
-        elif isinstance(filter_value, SearchFilter) and filter_value.value is None:  # pyright: ignore # noqa: SIM114
-            continue  # type: ignore
-        elif isinstance(filter_value, OrderByFilter) and filter_value.field_name is None:  # pyright: ignore
-            continue  # type: ignore
-        else:
-            filters.append(cast("FilterTypes", filter_value))
-    return filters
+    return cast("list[FilterTypes]", aggregate_filter_values(kwargs.values()))
