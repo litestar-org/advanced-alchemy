@@ -184,13 +184,13 @@ def test_config_repr_redacts_connection_string_passwords() -> None:
     from advanced_alchemy.config.routing import EngineConfig as RoutingEngineConfig
 
     cfg = SQLAlchemyAsyncConfig(
-        connection_string="postgresql+asyncpg://appuser:topsecretpw@db.example.com:5432/appdb",
+        connection_string="postgresql+asyncpg://appuser:topsecretpw@db-host:5432/appdb",
         pagination_cursor_secret="cursor-topsecret",
     )
     rendered = repr(cfg)
     assert "topsecretpw" not in rendered
     assert "cursor-topsecret" not in rendered
-    assert "db.example.com" in rendered
+    assert "postgresql+asyncpg://appuser:***@db-host:5432/appdb" in rendered
 
     routing = RoutingConfig(
         engines={
