@@ -111,7 +111,7 @@ def test_bool_repr_and_alembic_rendering() -> None:
 
 
 def test_bool_and_custom_decorator_filter_field_resolution() -> None:
-    from sqlalchemy import Column, Integer, String, TypeDecorator
+    from sqlalchemy import Integer, String, TypeDecorator
     from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
     from advanced_alchemy.utils.dependencies import resolve_filter_fields
@@ -131,7 +131,7 @@ def test_bool_and_custom_decorator_filter_field_resolution() -> None:
         __tablename__ = "flag_filter_resolution"
         id: Mapped[int] = mapped_column(Integer, primary_key=True)
         active: Mapped[bool] = mapped_column(Bool(), nullable=False)
-        custom_flag = Column(_CustomImplInstanceType(), nullable=False)
+        custom_flag: Mapped[bool] = mapped_column(_CustomImplInstanceType(), nullable=False)
 
     specs = {spec.field_path: spec for spec in resolve_filter_fields(("active", "custom_flag"), _FlagModel)}
     assert specs["active"].value_type is bool

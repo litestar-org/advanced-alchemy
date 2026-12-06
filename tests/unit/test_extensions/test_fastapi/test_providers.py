@@ -1897,21 +1897,20 @@ def test_provide_sync_service_closes_and_clears_state_when_commit_fails() -> Non
     assert not hasattr(request.state, f"{session_key}_generator_managed")
 
 
-def test_provide_service_forwards_config_to_service_group() -> None:
+def test_provide_service_forwards_config_to_service_group(monkeypatch: pytest.MonkeyPatch) -> None:
     """provide_service forwards the FastAPI extension config into ServiceGroup.new."""
-    from contextlib import contextmanager
-
     seen: dict[str, Any] = {}
 
     class _ConfigCapturingGroup(ServiceGroup):
         articles: _FastAPISyncReadService
 
-        @classmethod
-        @contextmanager
-        def new(cls, session: Any = None, **kwargs: Any) -> Generator[Any, None, None]:
-            seen["config"] = kwargs.get("config")
-            with super().new(session=session, **kwargs) as group:
-                yield group
+    original_new = ServiceGroup.new
+
+    def _wrapped_new(cls: type[Any], *args: Any, **kwargs: Any) -> Any:
+        seen["config"] = kwargs.get("config")
+        return original_new.__func__(cls, *args, **kwargs)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(_ConfigCapturingGroup, "new", classmethod(_wrapped_new))
 
     config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
     alchemy = AdvancedAlchemy(config=config, app=FastAPI())
