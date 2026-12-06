@@ -5,6 +5,18 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: fix Sanic session lifecycle, commit error handling, and request cleanup
+        :type: bugfix
+        :pr: 901
+        :issue: 887
+
+        Stores a real ``AsyncSession`` or ``Session`` lazily on ``request.ctx`` instead
+        of eagerly storing an un-entered session context manager, propagates autocommit
+        failures as 500 error responses (with rollback and ``ERROR`` logging) rather
+        than returning silent 2xx responses, and registers ``http.lifecycle.complete``
+        cleanup so streaming, WebSocket, and disconnected requests close any opened
+        session.
+
     .. change:: let ExistsFilter propagate clause construction errors
         :type: bugfix
         :pr: 900

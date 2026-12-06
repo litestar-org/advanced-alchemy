@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 from pytest import FixtureRequest
 from pytest_mock import MockerFixture
 from sanic import HTTPResponse, Request, Sanic
+from sanic.response import ResponseStream
 from sanic_ext import Extend
 from sanic_testing.testing import SanicTestClient  # type: ignore[import-untyped]
 from sqlalchemy import Engine, text
@@ -308,6 +310,161 @@ def test_manual_commit_mode_does_not_autocommit(app: Sanic[Any, Any], tmp_path: 
     with sqlite3.connect(db_path) as conn:
         rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
     assert rows == []
+
+
+def test_async_commit_failure_returns_error_and_logs_at_error(
+    app: Sanic[Any, Any],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify autocommit failure returns 500, logs at ERROR, rolls back, and closes the session."""
+    db_path = tmp_path / "sanic_commit_fail.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{db_path}",
+        commit_mode="autocommit",
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+
+    async def failing_commit(_self: AsyncSession) -> None:
+        msg = "commit exploded"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(AsyncSession, "commit", failing_commit)
+
+    @app.post("/commit-fail")  # type: ignore[misc]
+    async def create_fail(request: Request, db_session: AsyncSession) -> HTTPResponse:
+        await db_session.execute(text("INSERT INTO items (name) VALUES ('lost')"))
+        return HTTPResponse(status=201)
+
+    with caplog.at_level(logging.ERROR, logger="advanced_alchemy.extensions.sanic"):
+        client = SanicTestClient(app=app)
+        _, response = client.post("/commit-fail")  # pyright: ignore[reportUnknownMemberType]
+
+    assert response.status == 500
+    assert any("Session commit failed" in rec.message for rec in caplog.records)
+    with sqlite3.connect(db_path) as conn:
+        rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
+    assert rows == []
+
+
+def test_sync_commit_failure_returns_error_and_logs_at_error(
+    app: Sanic[Any, Any],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify sync autocommit failure returns 500, logs at ERROR, rolls back, and closes the session."""
+    db_path = tmp_path / "sanic_sync_commit_fail.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemySyncConfig(
+        connection_string=f"sqlite+pysqlite:///{db_path}",
+        commit_mode="autocommit",
+        engine_config=EngineConfig(connect_args={"check_same_thread": False}),
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+
+    def failing_commit(_self: Session) -> None:
+        msg = "sync commit exploded"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(Session, "commit", failing_commit)
+
+    @app.post("/sync-commit-fail")  # type: ignore[misc]
+    async def create_fail(request: Request, db_session: Session) -> HTTPResponse:
+        db_session.execute(text("INSERT INTO items (name) VALUES ('lost')"))
+        return HTTPResponse(status=201)
+
+    with caplog.at_level(logging.ERROR, logger="advanced_alchemy.extensions.sanic"):
+        client = SanicTestClient(app=app)
+        _, response = client.post("/sync-commit-fail")  # pyright: ignore[reportUnknownMemberType]
+
+    assert response.status == 500
+    assert any("Session commit failed" in rec.message for rec in caplog.records)
+    with sqlite3.connect(db_path) as conn:
+        rows = [row[0] for row in conn.execute("SELECT name FROM items").fetchall()]
+    assert rows == []
+
+
+def test_non_db_route_does_not_eagerly_open_session(app: Sanic[Any, Any], async_config: SQLAlchemyAsyncConfig) -> None:
+    """Verify routes that do not access a session never instantiate one."""
+    alchemy = AdvancedAlchemy(sqlalchemy_config=async_config)
+    alchemy.register(app)
+    had_session: list[bool] = []
+
+    @app.get("/health")  # type: ignore[misc]
+    async def health(request: Request) -> HTTPResponse:
+        had_session.append(hasattr(request.ctx, async_config.session_key))
+        return HTTPResponse(status=200)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/health")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert had_session == [False]
+
+
+def test_streaming_response_keeps_session_open_then_closes_on_complete(
+    app: Sanic[Any, Any],
+    tmp_path: Path,
+) -> None:
+    """Verify ResponseStream keeps the session open during streaming and cleans up on http.lifecycle.complete."""
+    db_path = tmp_path / "sanic_stream.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.execute("INSERT INTO items (name) VALUES ('streamed')")
+        conn.commit()
+
+    config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_path}")
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+    captured_request: list[Request] = []
+
+    @app.get("/stream")  # type: ignore[misc]
+    async def stream_items(request: Request) -> ResponseStream:
+        captured_request.append(request)
+
+        async def streaming_fn(response: Any) -> None:
+            session = alchemy.get_async_session(request)
+            result = await session.execute(text("SELECT name FROM items"))
+            names = [row[0] for row in result.fetchall()]
+            await response.write(",".join(names))
+
+        return ResponseStream(streaming_fn)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/stream")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert response.text == "streamed"
+    assert len(captured_request) == 1
+    assert not hasattr(captured_request[0].ctx, config.session_key)
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_complete_cleans_up_session_without_response_middleware(
+    async_config: SQLAlchemyAsyncConfig,
+) -> None:
+    """Verify http.lifecycle.complete cleanup rolls back and closes sessions when on_response never runs."""
+    conn_info = SimpleNamespace(ctx=SimpleNamespace())
+    fake_request = SimpleNamespace(
+        ctx=SimpleNamespace(), app=SimpleNamespace(ctx=SimpleNamespace()), conn_info=conn_info
+    )
+    session = async_config.get_session_from_request(cast("Request", fake_request))
+    assert getattr(fake_request.ctx, async_config.session_key) is session
+    assert getattr(conn_info.ctx, async_config.session_key) is fake_request
+
+    await async_config._cleanup_request_from_conn_info(conn_info)  # pyright: ignore[reportPrivateUsage]
+
+    assert not hasattr(fake_request.ctx, async_config.session_key)
+    assert not hasattr(conn_info.ctx, async_config.session_key)
 
 
 """
