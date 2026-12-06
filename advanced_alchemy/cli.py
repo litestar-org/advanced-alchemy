@@ -916,6 +916,41 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
 
         return run(_dump_tables)
 
+    @database_group.command(
+        name="shell",
+        help="Launch an interactive Python shell with database models and session helpers.",
+    )
+    @config_option
+    @validate_config_option
+    @bind_key_option
+    @option(
+        "--plain",
+        is_flag=True,
+        default=False,
+        help="Use the standard Python REPL instead of IPython.",
+    )
+    def database_shell(  # pyright: ignore[reportUnusedFunction]
+        bind_key: Optional[str],
+        plain: bool,
+    ) -> None:
+        """Launch an interactive Python shell pre-populated with SQLAlchemy helpers and models."""
+        from sqlalchemy.engine import Engine
+        from sqlalchemy.ext.asyncio import AsyncEngine
+
+        ctx = cast("click.Context", click.get_current_context())
+        config = get_config_by_bind_key(ctx, bind_key)
+        namespace, model_names = _build_shell_namespace(config)
+        banner = _format_shell_banner(config, model_names)
+        engine = namespace["engine"]
+
+        try:
+            _launch_shell(namespace=namespace, banner=banner, plain=plain)
+        finally:
+            if isinstance(engine, AsyncEngine):
+                engine.sync_engine.dispose()
+            elif isinstance(engine, Engine):
+                engine.dispose()
+
     return database_group
 
 
@@ -1304,3 +1339,90 @@ def _validate_config_option(click_mod: Any) -> Callable[[Any], Any]:
             callback=_callback,
         ),
     )
+
+
+def _discover_shell_models(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+) -> dict[str, type[Any]]:
+    """Discover mapped SQLAlchemy models associated with ``config``."""
+    from sqlalchemy.orm import mapperlib
+
+    from advanced_alchemy.base import metadata_registry, orm_registry
+
+    target_metadatas = {metadata_registry.get(config.bind_key)}
+    if config.metadata is not None:
+        target_metadatas.add(config.metadata)
+
+    target_tables: set[str] = set()
+    for metadata in target_metadatas:
+        target_tables.update(metadata.tables.keys())
+
+    registries: list[Any] = [orm_registry]
+    for active_registry in getattr(mapperlib, "_mapper_registries", ()):
+        if active_registry not in registries:
+            registries.append(active_registry)
+
+    discovered: dict[str, type[Any]] = {}
+    for registry in registries:
+        registry_metadata = getattr(registry, "metadata", None)
+        matches_metadata = registry_metadata in target_metadatas
+        for mapper in getattr(registry, "mappers", ()):
+            model_cls = mapper.class_
+            table = getattr(model_cls, "__table__", None)
+            table_name = getattr(table, "name", None)
+            if matches_metadata or (table_name is not None and table_name in target_tables):
+                discovered[model_cls.__name__] = model_cls
+
+    return dict(sorted(discovered.items()))
+
+
+def _build_shell_namespace(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+) -> tuple[dict[str, Any], list[str]]:
+    """Build the interactive shell namespace and return ``(namespace, model_names)``."""
+    from sqlalchemy import select
+
+    models = _discover_shell_models(config)
+    namespace: dict[str, Any] = {
+        "config": config,
+        "engine": config.get_engine(),
+        "session_maker": config.create_session_maker(),
+        "get_session": config.get_session,
+        "select": select,
+    }
+    for model_name, model_cls in models.items():
+        namespace.setdefault(model_name, model_cls)
+    return namespace, list(models.keys())
+
+
+def _format_shell_banner(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+    model_names: list[str],
+) -> str:
+    """Format the startup banner displayed when entering the interactive shell."""
+    bind_label = config.bind_key or "default"
+    models_summary = ", ".join(model_names) if model_names else "(none discovered)"
+    return (
+        f"Advanced Alchemy interactive shell (bind: {bind_label})\n"
+        "Available helpers: config, engine, session_maker, get_session, select\n"
+        f"Discovered models: {models_summary}"
+    )
+
+
+def _launch_shell(*, namespace: dict[str, Any], banner: str, plain: bool = False) -> None:
+    """Launch IPython if installed and ``plain`` is False, else fall back to ``code.InteractiveConsole``."""
+    if not plain:
+        try:
+            ipython_mod = import_module("IPython")
+        except ImportError:
+            pass
+        else:
+            start_ipython = getattr(ipython_mod, "start_ipython", None)
+            if callable(start_ipython):
+                _ConsoleProxy().print(banner)
+                start_ipython(argv=[], user_ns=namespace)
+                return
+
+    import code
+
+    code.InteractiveConsole(locals=namespace).interact(banner=banner)
