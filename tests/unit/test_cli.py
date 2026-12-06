@@ -1464,3 +1464,108 @@ def test_shell_disposes_engine_when_session_maker_creation_fails(cli_runner: Cli
 
     assert result.exit_code != 0
     assert dispose_calls == 1
+
+
+def test_shell_import_option_discovers_unimported_models(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify --import loads model modules not imported by the config module."""
+    monkeypatch.syspath_prepend(str(tmp_path))
+    uid = uuid.uuid4().hex[:8]
+    base_mod = f"{MODULE_PREFIX}shell_base_{uid}"
+    cfg_mod = f"{MODULE_PREFIX}shell_cfg_{uid}"
+    models_mod = f"{MODULE_PREFIX}shell_models_{uid}"
+
+    (tmp_path / f"{base_mod}.py").write_text(
+        "from sqlalchemy.orm import DeclarativeBase\nclass ShellBase(DeclarativeBase):\n    pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{cfg_mod}.py").write_text(
+        f"from advanced_alchemy.config import SQLAlchemySyncConfig\n"
+        f"from {base_mod} import ShellBase\n"
+        f"alchemy_config = SQLAlchemySyncConfig(connection_string='sqlite:///:memory:', metadata=ShellBase.metadata)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{models_mod}.py").write_text(
+        f"from sqlalchemy import String\n"
+        f"from sqlalchemy.orm import Mapped, mapped_column\n"
+        f"from {base_mod} import ShellBase\n"
+        f"class LazyShellItem(ShellBase):\n"
+        f"    __tablename__ = 'lazy_shell_item'\n"
+        f"    id: Mapped[int] = mapped_column(primary_key=True)\n"
+        f"    title: Mapped[str] = mapped_column(String(50))\n",
+        encoding="utf-8",
+    )
+
+    captured_without: dict[str, Any] = {}
+    captured_with: dict[str, Any] = {}
+    cli = add_migration_commands()
+    try:
+        with patch("code.InteractiveConsole", _make_fake_console(captured_without)):
+            res_without = cli_runner.invoke(cli, ["--config", f"{cfg_mod}:alchemy_config", "shell", "--plain"])
+        assert res_without.exit_code == 0, res_without.output
+        assert "LazyShellItem" not in captured_without["locals"]
+        assert "--import" in captured_without["banner"]
+
+        with patch("code.InteractiveConsole", _make_fake_console(captured_with)):
+            res_with = cli_runner.invoke(
+                cli,
+                ["--config", f"{cfg_mod}:alchemy_config", "shell", "--plain", "--import", models_mod],
+            )
+        assert res_with.exit_code == 0, res_with.output
+        assert "LazyShellItem" in captured_with["locals"]
+        assert "LazyShellItem" in captured_with["banner"]
+
+        res_bad = cli_runner.invoke(
+            cli,
+            ["--config", f"{cfg_mod}:alchemy_config", "shell", "--plain", "-i", "nonexistent_shell_mod_xyz"],
+        )
+        assert res_bad.exit_code == 1
+        assert "Error importing module" in res_bad.output
+    finally:
+        for mod in (models_mod, cfg_mod, base_mod):
+            sys.modules.pop(mod, None)
+
+
+def test_shell_async_file_config_uses_null_pool_and_supports_run_and_multi_loop(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """Verify non-memory async configs use NullPool and support both run() and repeated asyncio.run() calls."""
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.pool import NullPool
+
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    db_file = tmp_path / "shell_async.db"
+    config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_file}")
+    results: list[Any] = []
+
+    class _RunningConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            self._locals = locals
+
+        def interact(self, banner: str = "") -> None:
+            assert "run" in self._locals
+            assert "run" in banner
+            assert isinstance(self._locals["engine"].sync_engine.pool, NullPool)
+
+            async def _ping() -> int:
+                async with self._locals["get_session"]() as session:
+                    return int((await session.execute(text("SELECT 1"))).scalar_one())
+
+            results.append(self._locals["run"](_ping()))
+            results.append(self._locals["run"](_ping()))
+            results.append(asyncio.run(_ping()))
+            results.append(asyncio.run(_ping()))
+
+    cli = add_migration_commands()
+    with patch("code.InteractiveConsole", _RunningConsole):
+        result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result.exit_code == 0, result.output
+    assert results == [1, 1, 1, 1]
