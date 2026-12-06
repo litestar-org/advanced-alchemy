@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import enum
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 import pytest
 from sqlalchemy import Column, ColumnElement, ForeignKey, Integer, String, Table, create_engine, func, select
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.dialects.postgresql.base import PGDialect
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, with_loader_criteria
+from sqlalchemy.sql.elements import False_, True_
 
 from advanced_alchemy.filters import (
     ComparisonFilter,
+    ExistsFilter,
     InCollectionFilter,
     MultiFilter,
+    NotExistsFilter,
     NotInCollectionFilter,
     NotInSearchFilter,
     OrderByFilter,
@@ -817,3 +821,50 @@ def test_multi_filter_in_memory_applies_validated_filters() -> None:
     )
     matched = InMemoryFilterEvaluator.filter_multi(posts, multi)
     assert [p.title for p in matched] == ["Ada Post"]
+
+
+@pytest.mark.parametrize("filter_cls", [ExistsFilter, NotExistsFilter])
+def test_exists_filter_propagates_missing_table_error(
+    filter_cls: type[Union[ExistsFilter, NotExistsFilter]],
+) -> None:
+    """Ensure ExistsFilter and NotExistsFilter raise when the model lacks __table__."""
+
+    class ModelWithoutTable:
+        pass
+
+    statement_filter = filter_cls(values=[UnitPost.author_id == UnitAuthor.id])
+    with pytest.raises(AttributeError):
+        statement_filter.get_exists_clause(ModelWithoutTable)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("filter_cls", [ExistsFilter, NotExistsFilter])
+def test_exists_filter_propagates_invalid_table_error(
+    filter_cls: type[Union[ExistsFilter, NotExistsFilter]],
+) -> None:
+    """Ensure ExistsFilter and NotExistsFilter raise when model.__table__ cannot be correlated."""
+
+    class ModelWithInvalidTable:
+        __table__ = "not_a_table"
+
+    statement_filter = filter_cls(values=[UnitPost.author_id == UnitAuthor.id])
+    with pytest.raises(ArgumentError):
+        statement_filter.get_exists_clause(ModelWithInvalidTable)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("filter_cls", [ExistsFilter, NotExistsFilter])
+def test_exists_filter_propagates_invalid_condition_error(
+    filter_cls: type[Union[ExistsFilter, NotExistsFilter]],
+) -> None:
+    """Ensure ExistsFilter and NotExistsFilter raise on non-SQLAlchemy condition values."""
+    statement_filter = filter_cls(values=[object()])  # type: ignore[list-item]
+    with pytest.raises(ArgumentError):
+        statement_filter.append_to_statement(select(UnitAuthor), UnitAuthor)
+
+
+def test_exists_filter_empty_values_returns_constant_boolean() -> None:
+    """Ensure empty values return false() for ExistsFilter and true() for NotExistsFilter."""
+    exists_clause = ExistsFilter(values=[]).get_exists_clause(UnitAuthor)
+    not_exists_clause = NotExistsFilter(values=[]).get_exists_clause(UnitAuthor)
+
+    assert isinstance(exists_clause, False_)
+    assert isinstance(not_exists_clause, True_)

@@ -1014,13 +1014,9 @@ class ExistsFilter(StatementFilter):
             return false()
 
         combined_conditions = self._get_combined_conditions()
-
-        try:
-            subquery = select(1).where(combined_conditions)
-            correlated_subquery = subquery.correlate(model.__table__)
-            return exists(correlated_subquery)
-        except Exception:  # noqa: BLE001
-            return false()
+        subquery = select(1).where(combined_conditions)
+        correlated_subquery = subquery.correlate(model.__table__)
+        return exists(correlated_subquery)
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
         """Append EXISTS condition to the statement.
