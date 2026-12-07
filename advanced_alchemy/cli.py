@@ -28,7 +28,11 @@ __all__ = (
     "resolve_config_sync",
 )
 
-_PYPROJECT_TOOL_SECTIONS = ("advanced-alchemy", "advanced_alchemy", "alchemy")
+from advanced_alchemy.config.common import (
+    _PYPROJECT_TOOL_SECTIONS,  # pyright: ignore[reportPrivateUsage]
+    _find_pyproject_toml,  # pyright: ignore[reportPrivateUsage]
+    _load_toml_file,  # pyright: ignore[reportPrivateUsage]
+)
 
 
 def discover_config_from_pyproject() -> Optional[str]:
@@ -56,16 +60,7 @@ def find_pyproject_toml() -> Optional[Path]:
     Returns:
         Path to ``pyproject.toml``, or ``None`` if not found.
     """
-    current = Path.cwd()
-    while True:
-        pyproject = current / "pyproject.toml"
-        if pyproject.exists():
-            return pyproject
-        if (current / ".git").exists():
-            return None
-        if current == current.parent:
-            return None
-        current = current.parent
+    return _find_pyproject_toml()
 
 
 def parse_pyproject_config(pyproject_path: Path) -> Optional[str]:
@@ -86,7 +81,7 @@ def parse_pyproject_config(pyproject_path: Path) -> Optional[str]:
             ``config`` value is not a string or list of strings.
     """
     try:
-        data = _load_toml(pyproject_path)
+        data = _load_toml_file(pyproject_path)
     except Exception as e:
         msg = f"Failed to parse {pyproject_path}: {e}"
         raise ValueError(msg) from e
@@ -933,13 +928,6 @@ class _ConsoleProxy:
         from rich import get_console
 
         get_console().print(*args, **kwargs)
-
-
-def _load_toml(pyproject_path: Path) -> dict[str, Any]:
-    """Load TOML data from ``pyproject_path`` using ``tomllib`` or ``tomli``."""
-    toml_mod = import_module("tomllib" if sys.version_info >= (3, 11) else "tomli")
-    with pyproject_path.open("rb") as f:
-        return cast("dict[str, Any]", toml_mod.load(f))
 
 
 def _normalize_config_path(config_path: str) -> str:

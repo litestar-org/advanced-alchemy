@@ -75,6 +75,30 @@ Your config target can be a ``SQLAlchemyAsyncConfig``, ``SQLAlchemySyncConfig``,
         connection_string="sqlite:///:memory:",
     )
 
+Environment Variable and pyproject.toml Settings
+------------------------------------------------
+
+Opt in to external configuration with :meth:`~advanced_alchemy.config.SQLAlchemyAsyncConfig.from_env` or :meth:`~advanced_alchemy.config.SQLAlchemyAsyncConfig.from_pyproject` (also available on :class:`~advanced_alchemy.config.SQLAlchemySyncConfig`). Explicit keyword arguments take precedence over ``ADVANCED_ALCHEMY_*`` environment variables (for example ``ADVANCED_ALCHEMY_CONNECTION_STRING``, ``ADVANCED_ALCHEMY_ECHO``, ``ADVANCED_ALCHEMY_POOL_SIZE``, ``ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION``), which take precedence over ``[tool.advanced-alchemy]`` in ``pyproject.toml``. Keep credentials in environment variables rather than ``pyproject.toml``:
+
+.. code-block:: toml
+
+    [tool.advanced-alchemy]
+    create_all = false
+
+    [tool.advanced-alchemy.engine_config]
+    pool_size = 10
+    pool_pre_ping = true
+
+    [tool.advanced-alchemy.alembic_config]
+    script_location = "migrations"
+
+.. code-block:: python
+
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    # Reads ADVANCED_ALCHEMY_CONNECTION_STRING and other env vars over pyproject.toml defaults
+    alchemy_config = SQLAlchemyAsyncConfig.from_pyproject()
+
 Common Flags
 ------------
 
