@@ -304,3 +304,38 @@ pool_size = true
 
     with pytest.raises(ImproperConfigurationError, match="Invalid integer value"):
         SQLAlchemyAsyncConfig.from_pyproject()
+
+
+def test_from_pyproject_missing_tomli_raises_missing_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify missing tomli raises MissingDependencyError when reading pyproject.toml."""
+    from advanced_alchemy.config import common as config_common
+    from advanced_alchemy.exceptions import MissingDependencyError
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text("[tool.advanced-alchemy]\ncreate_all = true\n", encoding="utf-8")
+
+    def _raise_import_error(_path: Path) -> dict[str, object]:
+        msg = "No module named 'tomli'"
+        raise ModuleNotFoundError(msg)
+
+    monkeypatch.setattr(config_common, "_load_toml_file", _raise_import_error)
+    with pytest.raises(MissingDependencyError, match="tomli"):
+        SQLAlchemyAsyncConfig.from_pyproject(pyproject)
+
+
+def test_non_weakrefable_alembic_config_does_not_leak_explicit_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify GenericAlembicConfig skips _EXPLICIT_FIELDS when weakref.finalize raises TypeError."""
+    from advanced_alchemy.config import common as config_common
+    from advanced_alchemy.config.common import GenericAlembicConfig
+
+    def _reject_weakref(*_args: object, **_kwargs: object) -> None:
+        msg = "cannot create weak reference"
+        raise TypeError(msg)
+
+    monkeypatch.setattr(config_common, "finalize", _reject_weakref)
+    before = len(config_common._EXPLICIT_FIELDS)  # pyright: ignore[reportPrivateUsage]
+    instance = GenericAlembicConfig(script_location="custom_migrations")
+    assert id(instance) not in config_common._EXPLICIT_FIELDS  # pyright: ignore[reportPrivateUsage]
+    assert len(config_common._EXPLICIT_FIELDS) == before  # pyright: ignore[reportPrivateUsage]

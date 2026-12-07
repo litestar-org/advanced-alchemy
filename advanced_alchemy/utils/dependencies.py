@@ -5,6 +5,7 @@ These primitives are framework-agnostic and reused by framework
 """
 
 import datetime as dt
+import inspect as py_inspect
 import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -974,8 +975,6 @@ def create_field_filter_provider(
     escape_wildcards: bool = False,
 ) -> Callable[..., Any]:
     """Construct a signatured dependency callable for a local or relationship field filter group."""
-    import inspect
-
     return_annotation: Any = Optional[RelationshipFilter] if rel_path else Optional[list[StatementFilter]]
 
     def provide_field_filters(**kwargs: Any) -> Any:
@@ -987,15 +986,15 @@ def create_field_filter_provider(
             escape_wildcards=escape_wildcards,
         )
 
-    parameters: list[inspect.Parameter] = []
+    parameters: list[py_inspect.Parameter] = []
     annotations: dict[str, Any] = {"return": return_annotation}
     for spec in specs:
         alias = alias_for(spec.param_name)
         annotation = annotation_factory(spec, alias)
         parameters.append(
-            inspect.Parameter(
+            py_inspect.Parameter(
                 name=spec.param_name,
-                kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                kind=py_inspect.Parameter.POSITIONAL_OR_KEYWORD,
                 default=None,
                 annotation=annotation,
             )
@@ -1003,7 +1002,7 @@ def create_field_filter_provider(
         annotations[spec.param_name] = annotation
 
     provide_field_filters.__name__ = name
-    provide_field_filters.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
+    provide_field_filters.__signature__ = py_inspect.Signature(  # type: ignore[attr-defined]
         parameters=parameters,
         return_annotation=return_annotation,
     )
@@ -1237,29 +1236,8 @@ async def finalize_sync_session_async(
     run_sync: Callable[[Callable[[], Any]], Awaitable[Any]],
     close: bool = True,
 ) -> None:
-    """Finalize a sync session off the event loop via ``run_sync``."""
-    try:
-        if should_commit:
-            try:
-                await run_sync(session.commit)
-            except Exception:
-                logger.exception("Session commit failed during response handling")
-                try:
-                    await run_sync(session.rollback)
-                except Exception:
-                    logger.debug("Session rollback failed after commit error", exc_info=True)
-                raise
-        else:
-            try:
-                await run_sync(session.rollback)
-            except Exception:
-                logger.debug("Session rollback failed during cleanup", exc_info=True)
-    finally:
-        if close:
-            try:
-                await run_sync(session.close)
-            except Exception:
-                logger.debug("Session close failed during cleanup", exc_info=True)
+    """Finalize a sync session off the event loop via a single ``run_sync`` hop."""
+    await run_sync(lambda: finalize_sync_session(session, should_commit=should_commit, logger=logger, close=close))
 
 
 def filter_field_group_slug(rel_path: tuple[str, ...], local_field: str) -> str:
@@ -1293,7 +1271,6 @@ def create_single_param_filter_provider(
     provider_name: str,
 ) -> Callable[..., Any]:
     """Construct a signatured single-parameter filter dependency callable."""
-    import inspect as py_inspect
 
     def provide_filter(*args: Any, **kwargs: Any) -> Any:
         raw_value = args[0] if args else kwargs.get(param_name)
@@ -1328,8 +1305,6 @@ def create_filterset_dependency(
     error_factory: Callable[[Exception], Exception],
 ) -> Callable[..., list[FilterSet[Any]]]:
     """Build a framework-agnostic signatured ``FilterSet`` dependency callable."""
-    import inspect as py_inspect
-
     config = filterset_type.filter_config()
     _, max_pagination_size = resolve_pagination_bounds(config)
     standard_config = dict(config)
@@ -1413,8 +1388,6 @@ def create_cursor_filter_provider(
     size_param_description: Optional[str] = None,
 ) -> Callable[..., CursorFilter]:
     """Build a framework-agnostic signatured cursor pagination dependency callable."""
-    import inspect as py_inspect
-
     cursor_alias = alias_for("cursor")
     size_alias = alias_for("page_size")
     cursor_param = query_param_factory(cursor_alias, description="Token from a previous page's cursor.")

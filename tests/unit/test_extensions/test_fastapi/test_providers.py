@@ -35,7 +35,6 @@ from advanced_alchemy.extensions.fastapi.providers import (
     _clear_request_state,  # pyright: ignore[reportPrivateUsage]
     _create_filter_aggregate_function_fastapi,  # pyright: ignore[reportPrivateUsage]
     _is_async_service_target,  # pyright: ignore[reportPrivateUsage]
-    _should_commit_for_status,  # pyright: ignore[reportPrivateUsage]
     dep_cache,  # Import the global cache instance
     provide_filters,
     provide_service,
@@ -63,7 +62,7 @@ from advanced_alchemy.service import (
     SQLAlchemySyncQueryService,
     SQLAlchemySyncRepositoryReadService,
 )
-from advanced_alchemy.utils.dependencies import filter_cache_key, resolve_filter_aliases
+from advanced_alchemy.utils.dependencies import filter_cache_key, resolve_filter_aliases, should_commit_for_status
 from advanced_alchemy.utils.singleton import SingletonMeta
 
 if sys.version_info >= (3, 11):
@@ -1210,7 +1209,7 @@ class _FastAPIUndeterminedGroup(ServiceGroup):
 )
 def test_should_commit_for_status_modes(status_code: int, commit_mode: str, expected: bool) -> None:
     """Verify FastAPI auto-commit status code policy across all commit modes."""
-    assert _should_commit_for_status(status_code, commit_mode) is expected
+    assert should_commit_for_status(commit_mode, status_code) is expected
 
 
 def test_clear_request_state_removes_present_key_safely() -> None:

@@ -1,7 +1,7 @@
 """Unit tests for the encrypted column types and their optional-dependency facade."""
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Union
+from typing import Any, Union
 
 import pytest
 from sqlalchemy import Column, Integer, MetaData, Table, column, literal, select
@@ -390,19 +390,114 @@ def test_mount_vault_thread_safety(monkeypatch: pytest.MonkeyPatch) -> None:
     assert results == [f"value-{i}" for i in range(32)]
 
 
-def test_pgcrypto_dynamic_key_disables_statement_cache() -> None:
-    """Lazy or callable keys with server-side PGCryptoBackend must opt out of statement caching."""
-    from advanced_alchemy.types.encrypted_string import PGCryptoBackend
+def test_pgcrypto_statement_cache_safety_and_custom_backend_opt_out() -> None:
+    """Built-in PGCryptoBackend caches parameterized SQL without storing keys; custom server-side backends opt out."""
+    import base64
+
+    from sqlalchemy import create_engine, event, insert, update
+    from sqlalchemy.pool import StaticPool
+
+    from advanced_alchemy.types.encrypted_string import (
+        DEFAULT_ENCRYPTION_KEY_ENV,
+        EncryptionBackend,
+        PGCryptoBackend,
+        _PGCryptoKeyParam,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    class CustomServerBackend(EncryptionBackend):
+        def mount_vault(self, key: Any) -> None:
+            self.key = key
+
+        def init_engine(self, key: Any) -> None:
+            self.key = key
+
+        def encrypt(self, value: Any) -> str:
+            return str(value)
+
+        def decrypt(self, value: Any) -> str:
+            return str(value)
+
+        def bind_expression(self, bindvalue: Any) -> Any:
+            return bindvalue
+
+    class SubclassPGCrypto(PGCryptoBackend):
+        pass
 
     lazy_pg = EncryptedString(backend=PGCryptoBackend)
     callable_pg = EncryptedString(key=lambda: "dynamic-key", backend=PGCryptoBackend)
-    static_pg = EncryptedString(key="static-key", backend=PGCryptoBackend)
+    static_pg = EncryptedString(key="static-secret-pg", backend=PGCryptoBackend)
+    static_fernet = EncryptedString(key="static-secret-fernet")
     lazy_fernet = EncryptedString()
+    custom_lazy = EncryptedString(backend=CustomServerBackend)
+    subclass_lazy = EncryptedString(backend=SubclassPGCrypto)
+    detached_pg = EncryptedString(backend=PGCryptoBackend)
+    assert isinstance(detached_pg.backend, PGCryptoBackend)
+    detached_pg.backend.set_key_resolver(None)
 
-    assert lazy_pg._static_cache_key is NO_CACHE
-    assert callable_pg._static_cache_key is NO_CACHE
+    assert lazy_pg._static_cache_key is not NO_CACHE
+    assert callable_pg._static_cache_key is not NO_CACHE
     assert static_pg._static_cache_key is not NO_CACHE
     assert lazy_fernet._static_cache_key is not NO_CACHE
+    assert custom_lazy._static_cache_key is NO_CACHE
+    assert subclass_lazy._static_cache_key is NO_CACHE
+    assert detached_pg._static_cache_key is NO_CACHE
+    assert "static-secret-pg" not in repr(static_pg._static_cache_key)
+    assert "static-secret-fernet" not in repr(static_fernet._static_cache_key)
+    assert f"key_env={DEFAULT_ENCRYPTION_KEY_ENV!r}" in repr(EncryptedString(key_env=DEFAULT_ENCRYPTION_KEY_ENV))
+
+    param_a = _PGCryptoKeyParam(lazy_pg._resolve_pgcrypto_passphrase)  # pyright: ignore[reportPrivateUsage]
+    param_b = _PGCryptoKeyParam(callable_pg._resolve_pgcrypto_passphrase)  # pyright: ignore[reportPrivateUsage]
+    assert param_a._static_cache_key != param_b._static_cache_key
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+
+    @event.listens_for(engine, "connect")
+    def _register_pgcrypto_stubs(dbapi_conn: Any, _: Any) -> None:
+        dbapi_conn.create_function("pgp_sym_encrypt", 2, lambda val, k: f"ENC[{k}]:{val}")
+        dbapi_conn.create_function("armor", 1, lambda val: val)
+        dbapi_conn.create_function("dearmor", 1, lambda val: val)
+        dbapi_conn.create_function("pgp_sym_decrypt", 2, lambda val, k: f"DEC[{k}]({val})")
+
+    active_key = ["rot-key-1"]
+    metadata = MetaData()
+    tbl = Table(
+        "pgcrypto_cache_test",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("secret", EncryptedString(key=lambda: active_key[0], backend=PGCryptoBackend)),
+    )
+    metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.execute(insert(tbl).values(id=1, secret="alpha"))
+        ins_cache_size = len(engine._compiled_cache)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage,reportArgumentType]
+        active_key[0] = "rot-key-2"
+        conn.execute(insert(tbl).values(id=2, secret="beta"))
+        assert len(engine._compiled_cache) == ins_cache_size  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage,reportArgumentType]
+        active_key[0] = "rot-key-3"
+        conn.execute(update(tbl).where(tbl.c.id == 1).values(secret="gamma"))
+        first_rows = conn.execute(select(tbl.c.id, tbl.c.secret).order_by(tbl.c.id)).all()
+        sel_cache_size = len(engine._compiled_cache)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage,reportArgumentType]
+        active_key[0] = "rot-key-4"
+        second_rows = conn.execute(select(tbl.c.id, tbl.c.secret).order_by(tbl.c.id)).all()
+        assert len(engine._compiled_cache) == sel_cache_size  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage,reportArgumentType]
+
+    def _b64(value: str) -> str:
+        return base64.urlsafe_b64encode(value.encode()).decode("ascii")
+
+    assert first_rows == [
+        (1, f"DEC[{_b64('rot-key-3')}](ENC[{_b64('rot-key-3')}]:gamma)"),
+        (2, f"DEC[{_b64('rot-key-3')}](ENC[{_b64('rot-key-2')}]:beta)"),
+    ]
+    assert second_rows == [
+        (1, f"DEC[{_b64('rot-key-4')}](ENC[{_b64('rot-key-3')}]:gamma)"),
+        (2, f"DEC[{_b64('rot-key-4')}](ENC[{_b64('rot-key-2')}]:beta)"),
+    ]
+    for cache_key, compiled in engine._compiled_cache.items():  # type: ignore[union-attr]  # pyright: ignore[reportPrivateUsage,reportOptionalMemberAccess]
+        blob = repr(cache_key) + repr(str(compiled)) + repr(compiled.params) + repr(compiled.binds)
+        for secret in ("rot-key-1", "rot-key-2", "rot-key-3", "rot-key-4"):
+            assert secret not in blob
+            assert _b64(secret) not in blob
 
 
 def test_client_side_compile_does_not_mount_vault(recwarn: pytest.WarningsRecorder) -> None:

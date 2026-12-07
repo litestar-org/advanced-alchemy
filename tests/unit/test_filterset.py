@@ -557,19 +557,21 @@ def test_scalar_count_has_no_inferred_loader_options(filterset_int_session: Sess
         event.remove(engine, "before_execute", record)
 
 
-def test_wrong_model_is_rejected_for_sql_and_mock(filterset_int_session: Session) -> None:
+@pytest.mark.parametrize("repo_kind", ["sql", "mock"])
+def test_wrong_model_is_rejected_for_sql_and_mock(filterset_int_session: Session, repo_kind: str) -> None:
     class Wrong(FilterSet[_IntOrder]):
         filter_fields = {"price": {"ge"}}
 
     class MockRepository(SQLAlchemySyncMockRepository[_IntCustomer]):
         pass
 
-    for repo in (
-        _IntCustomerRepository(session=filterset_int_session),
-        MockRepository(session=MagicMock(spec=Session)),
-    ):
-        with pytest.raises(ValueError, match="model does not match"):
-            repo.get_many(Wrong(price__ge=10))
+    repo: Any = (
+        _IntCustomerRepository(session=filterset_int_session)
+        if repo_kind == "sql"
+        else MockRepository(session=MagicMock(spec=Session))
+    )
+    with pytest.raises(ValueError, match="model does not match"):
+        repo.get_many(Wrong(price__ge=10))
 
 
 def test_mssql_composite_paging_keeps_user_order_first() -> None:

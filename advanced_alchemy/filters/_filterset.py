@@ -58,6 +58,7 @@ _STANDARD_PARAMETERS = {
     "search_string",
 }
 _PARAMETER_SPECS_CACHE: "WeakKeyDictionary[type[Any], tuple[FilterFieldSpec, ...]]" = WeakKeyDictionary()
+_ACCEPTED_PARAMS_CACHE: "WeakKeyDictionary[type[Any], frozenset[str]]" = WeakKeyDictionary()
 _CUSTOM_HOOKS_CACHE: "WeakKeyDictionary[type[Any], Mapping[str, Any]]" = WeakKeyDictionary()
 _CURSOR_SETTINGS_CACHE: "WeakKeyDictionary[type[Any], CursorSettings]" = WeakKeyDictionary()
 _RESOLVED_PATH_CACHE: "WeakKeyDictionary[type[Any], dict[str, str]]" = WeakKeyDictionary()
@@ -95,8 +96,12 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         require_cursor_secret: bool = False,
         **values: Any,
     ) -> None:
-        specs = self.parameter_specs()
-        accepted = {s.param_name for s in specs} | _STANDARD_PARAMETERS
+        cls = type(self)
+        specs = cls.parameter_specs()
+        accepted = _ACCEPTED_PARAMS_CACHE.get(cls)
+        if accepted is None:
+            accepted = frozenset(s.param_name for s in specs) | _STANDARD_PARAMETERS
+            _ACCEPTED_PARAMS_CACHE[cls] = accepted
         unknown = values.keys() - accepted
         if unknown:
             msg = f"Unknown filter parameters: {', '.join(sorted(unknown))}"
@@ -175,6 +180,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             cls._cursor_settings()
         result = tuple(specs)
         _PARAMETER_SPECS_CACHE[cls] = result
+        _ACCEPTED_PARAMS_CACHE[cls] = frozenset(s.param_name for s in result) | _STANDARD_PARAMETERS
         return result
 
     def to_statement_filters(self) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
@@ -540,8 +546,6 @@ def _resolved_path(model: type[Any], path: str) -> str:
             msg = f"Unknown field {part!r} in {path!r}"
             raise ImproperConfigurationError(msg)
     result = ".".join(resolved)
-    if model_cache is None:
-        model_cache = {}
-        _RESOLVED_PATH_CACHE[model] = model_cache
+    model_cache = _RESOLVED_PATH_CACHE.setdefault(model, {})
     model_cache[path] = result
     return result

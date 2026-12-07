@@ -67,7 +67,7 @@ class EngineConfig(_EngineConfig):
     """For dialects that support the JSON datatype, this is a Python callable that will render a given object as JSON."""
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """Flask-specific synchronous SQLAlchemy configuration.
 
@@ -156,7 +156,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 echo(" * Created target metadata.")
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """Flask-specific asynchronous SQLAlchemy configuration.
 

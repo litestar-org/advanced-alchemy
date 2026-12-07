@@ -148,6 +148,39 @@ Launch a Python REPL pre-loaded with your database helpers and mapped models:
     alchemy shell --import myapp.models
     alchemy shell --plain
 
-The shell namespace exposes ``config``, ``engine``, ``session_maker``, ``get_session``, ``select``, and every mapped model whose table belongs to the selected configuration's metadata (plus a ``run(coro)`` helper on a persistent event loop for async configs). Pass ``--import`` / ``-i`` (repeatable) to import model modules that are not imported by your config module. When ``IPython`` is installed it starts automatically; pass ``--plain`` to use Python's standard :class:`code.InteractiveConsole` instead. Non-memory async configs use ``NullPool`` and engine pools (including read/write routing pools) are disposed automatically when you exit.
+``IPython`` is optional and used automatically when installed; without it (or with ``--plain``), ``alchemy shell`` falls back to :class:`code.InteractiveConsole`. Install the ``shell`` extra to include ``IPython`` alongside the CLI dependencies:
+
+.. tab-set::
+    :sync-group: pkg
+
+    .. tab-item:: uv
+        :sync: uv
+
+        .. code-block:: bash
+
+            uv add "advanced-alchemy[shell]"
+
+    .. tab-item:: pip
+        :sync: pip
+
+        .. code-block:: bash
+
+            pip install "advanced-alchemy[shell]"
+
+    .. tab-item:: pdm
+        :sync: pdm
+
+        .. code-block:: bash
+
+            pdm add "advanced-alchemy[shell]"
+
+    .. tab-item:: poetry
+        :sync: poetry
+
+        .. code-block:: bash
+
+            poetry add "advanced-alchemy[shell]"
+
+The shell namespace exposes ``config``, ``engine``, ``session_maker``, ``get_session``, ``select``, and every mapped model whose table belongs to the selected configuration's metadata (plus ``run(coro)`` on a persistent event loop for async configs). Pass ``--import`` / ``-i`` (repeatable) to import model modules outside your config module. Non-memory async configs use ``NullPool`` and engine pools (including read/write routing pools) are disposed on exit. Inside IPython, async configs support both ``run(coro)`` and native top-level ``await``. For synchronous ``%sql`` / ``%%sql`` magics, ``jupysql`` can be installed separately (sync SQLAlchemy 2.0 engines only).
 
 See :doc:`/reference/cli` for every command flag.

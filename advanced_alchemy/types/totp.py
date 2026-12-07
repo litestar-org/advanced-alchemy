@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
 
 from advanced_alchemy.exceptions import MissingDependencyError
 from advanced_alchemy.types.encrypted_string import (
-    DEFAULT_ENCRYPTION_KEY_ENV,
     EncryptedString,
     EncryptionBackend,
     FernetBackend,
@@ -222,6 +221,6 @@ class TOTPSecret(EncryptedString):
             f"issuer={self.issuer!r}",
             f"length={self.length}",
         ]
-        if self.key_env != DEFAULT_ENCRYPTION_KEY_ENV:
+        if self._explicit_key_env:
             parts.append(f"key_env={self.key_env!r}")
         return f"{type(self).__name__}({', '.join(parts)})"

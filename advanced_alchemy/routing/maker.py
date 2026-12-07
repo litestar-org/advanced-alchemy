@@ -122,14 +122,11 @@ class RoutingSyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("bind", None)
-        maker_kwargs.pop("binds", None)
-        maker_kwargs.pop("class_", None)
-        self._session_maker.configure(**maker_kwargs)
+        kwargs.pop("class_", None)
+        self._session_config.update(kwargs)
+        kwargs.pop("bind", None)
+        kwargs.pop("binds", None)
+        self._session_maker.configure(**kwargs)
 
     @property
     def session_maker(self) -> sessionmaker[RoutingSyncSession]:
@@ -320,9 +317,8 @@ class RoutingAsyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
+        kwargs.pop("class_", None)
+        self._session_config.update(kwargs)
 
     @property
     def primary_engine(self) -> AsyncEngine:

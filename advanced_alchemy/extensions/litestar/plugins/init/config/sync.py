@@ -144,7 +144,7 @@ def autocommit_handler_maker(
 autocommit_before_send_handler = autocommit_handler_maker()
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """Litestar Sync SQLAlchemy Configuration."""
 

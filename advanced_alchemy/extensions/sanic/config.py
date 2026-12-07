@@ -56,22 +56,6 @@ def _echo(message: str) -> None:  # pragma: no cover
         echo(message)
 
 
-def _make_unique_context_key(app: "Sanic[Any, Any]", key: str) -> str:  # pragma: no cover
-    """Generates a unique context key for the Sanic application.
-
-    Ensures that the key does not already exist in the application's state
-    and reserves it immediately so multiple configs on the same app do not collide.
-
-    Args:
-        app (sanic.Sanic): The Sanic application instance.
-        key (str): The base key name.
-
-    Returns:
-        str: A unique key name.
-    """
-    return claim_unique_attr_key(app.ctx, key)
-
-
 def serializer(value: Any) -> str:
     """Serialize JSON field values.
 
@@ -105,7 +89,7 @@ class EngineConfig(_EngineConfig):
     By default, By default, the built-in serializer is used."""
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """SQLAlchemy Async config for Sanic."""
 
@@ -164,10 +148,10 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         self._app = app
         self.bind_key = self.bind_key or "default"
         _ = self.create_session_maker()
-        self.session_key = _make_unique_context_key(app, f"advanced_alchemy_async_session_{self.session_key}")
-        self.engine_key = _make_unique_context_key(app, f"advanced_alchemy_async_engine_{self.engine_key}")
-        self.session_maker_key = _make_unique_context_key(
-            app, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
+        self.session_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_async_session_{self.session_key}")
+        self.engine_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_async_engine_{self.engine_key}")
+        self.session_maker_key = claim_unique_attr_key(
+            app.ctx, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
         )
         self.startup(bootstrap)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
 
@@ -214,17 +198,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         async def on_response(request: Request, response: BaseHTTPResponse) -> Optional[HTTPResponse]:  # pyright: ignore[reportUnusedFunction]
             raw_response: Any = response
             if isinstance(raw_response, ResponseStream):
-                original_streaming_fn = raw_response.streaming_fn
-                if original_streaming_fn is not None:
-
-                    async def wrapped_streaming_fn(stream_response: Any) -> None:
-                        try:
-                            await original_streaming_fn(stream_response)
-                        finally:
-                            await self._cleanup_request_session(request)
-
-                    raw_response.streaming_fn = wrapped_streaming_fn
-                return None
+                return await self._handle_streaming_response(request, raw_response)
             session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
             if session is not None:
                 try:
@@ -292,20 +266,36 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
             await self._cleanup_request_from_conn_info(conn_info)
 
+    async def _handle_streaming_response(self, request: "Request", raw_response: Any) -> Optional[HTTPResponse]:
+        session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
+        if session is not None:
+            should_commit = should_commit_for_status(self.commit_mode, raw_response.status)
+            try:
+                await finalize_async_session(session, should_commit=should_commit, logger=logger, close=False)
+            except Exception as exc:  # noqa: BLE001
+                await self._cleanup_request_session(request)
+                return cast(
+                    "HTTPResponse",
+                    self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
+                )
+        original_streaming_fn = raw_response.streaming_fn
+        if original_streaming_fn is not None:
+
+            async def wrapped_streaming_fn(stream_response: Any) -> None:
+                try:
+                    await original_streaming_fn(stream_response)
+                finally:
+                    await self._cleanup_request_session(request)
+
+            raw_response.streaming_fn = wrapped_streaming_fn
+        return None
+
     async def _cleanup_request_session(self, request: "Request") -> None:
         session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
-        if session is None:
-            self._clear_request_session(request)
-            return
         try:
-            await session.rollback()
-        except Exception:
-            logger.debug("Session rollback failed during lifecycle cleanup", exc_info=True)
+            if session is not None:
+                await finalize_async_session(session, should_commit=False, logger=logger)
         finally:
-            try:
-                await session.close()
-            except Exception:
-                logger.debug("Session close failed during lifecycle cleanup", exc_info=True)
             self._clear_request_session(request)
 
     async def _cleanup_request_from_conn_info(self, conn_info: Any) -> None:
@@ -388,7 +378,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             delattr(self.app.ctx, self.session_maker_key)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """SQLAlchemy Sync config for Starlette."""
 
@@ -445,10 +435,10 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         self._app = app
         self.bind_key = self.bind_key or "default"
         _ = self.create_session_maker()
-        self.session_key = _make_unique_context_key(app, f"advanced_alchemy_sync_session_{self.session_key}")
-        self.engine_key = _make_unique_context_key(app, f"advanced_alchemy_sync_engine_{self.engine_key}")
-        self.session_maker_key = _make_unique_context_key(
-            app, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
+        self.session_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_sync_session_{self.session_key}")
+        self.engine_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_sync_engine_{self.engine_key}")
+        self.session_maker_key = claim_unique_attr_key(
+            app.ctx, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
         )
         self.startup(bootstrap)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
 
@@ -489,17 +479,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         async def on_response(request: Request, response: BaseHTTPResponse) -> Optional[HTTPResponse]:  # pyright: ignore[reportUnusedFunction]
             raw_response: Any = response
             if isinstance(raw_response, ResponseStream):
-                original_streaming_fn = raw_response.streaming_fn
-                if original_streaming_fn is not None:
-
-                    async def wrapped_streaming_fn(stream_response: Any) -> None:
-                        try:
-                            await original_streaming_fn(stream_response)
-                        finally:
-                            await self._cleanup_request_session(request)
-
-                    raw_response.streaming_fn = wrapped_streaming_fn
-                return None
+                return await self._handle_streaming_response(request, raw_response)
             session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
             if session is not None:
                 try:
@@ -573,21 +553,49 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
             await self._cleanup_request_from_conn_info(conn_info)
 
+    async def _handle_streaming_response(self, request: "Request", raw_response: Any) -> Optional[HTTPResponse]:
+        session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
+        if session is not None:
+            loop = asyncio.get_event_loop()
+            should_commit = should_commit_for_status(self.commit_mode, raw_response.status)
+            try:
+                await finalize_sync_session_async(
+                    session,
+                    should_commit=should_commit,
+                    logger=logger,
+                    run_sync=lambda fn: loop.run_in_executor(None, fn),
+                    close=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                await self._cleanup_request_session(request)
+                return cast(
+                    "HTTPResponse",
+                    self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
+                )
+        original_streaming_fn = raw_response.streaming_fn
+        if original_streaming_fn is not None:
+
+            async def wrapped_streaming_fn(stream_response: Any) -> None:
+                try:
+                    await original_streaming_fn(stream_response)
+                finally:
+                    await self._cleanup_request_session(request)
+
+            raw_response.streaming_fn = wrapped_streaming_fn
+        return None
+
     async def _cleanup_request_session(self, request: "Request") -> None:
         session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
-        if session is None:
-            self._clear_request_session(request)
-            return
-        loop = asyncio.get_event_loop()
         try:
-            await loop.run_in_executor(None, session.rollback)
-        except Exception:
-            logger.debug("Session rollback failed during lifecycle cleanup", exc_info=True)
+            if session is not None:
+                loop = asyncio.get_event_loop()
+                await finalize_sync_session_async(
+                    session,
+                    should_commit=False,
+                    logger=logger,
+                    run_sync=lambda fn: loop.run_in_executor(None, fn),
+                )
         finally:
-            try:
-                await loop.run_in_executor(None, session.close)
-            except Exception:
-                logger.debug("Session close failed during lifecycle cleanup", exc_info=True)
             self._clear_request_session(request)
 
     async def _cleanup_request_from_conn_info(self, conn_info: Any) -> None:

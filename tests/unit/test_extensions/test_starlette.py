@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Callable, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Union, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,14 +14,14 @@ from sqlalchemy.orm import Session
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from typing_extensions import Literal, assert_type
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.starlette import AdvancedAlchemy, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
-from advanced_alchemy.extensions.starlette.config import _make_unique_state_key
+from advanced_alchemy.utils.dependencies import claim_unique_attr_key
 
 if TYPE_CHECKING:
     from pytest import FixtureRequest
@@ -608,11 +608,11 @@ def test_async_session_handler_commit_failure_propagates_and_closes(
 
 
 def test_make_unique_state_key_increments_linearly(app: Starlette) -> None:
-    """Verify _make_unique_state_key increments counter by 1 on each collision."""
+    """Verify claim_unique_attr_key increments counter by 1 on each collision."""
     setattr(app.state, "db", True)
     setattr(app.state, "db_0", True)
     setattr(app.state, "db_0_1", True)
-    assert _make_unique_state_key(app, "db") == "db_0_1_2"
+    assert claim_unique_attr_key(app.state, "db") == "db_0_1_2"
 
 
 @pytest.mark.parametrize(
@@ -639,3 +639,57 @@ def test_multi_config_reserves_unique_keys_and_populates_app_state(
     assert getattr(app.state, c2.engine_key) is c2.get_engine()
     assert getattr(app.state, c1.session_maker_key) is c1.session_maker
     assert getattr(app.state, c2.session_maker_key) is c2.session_maker
+
+
+def test_starlette_streaming_response_keeps_session_open_and_closes_after_stream() -> None:
+    """Verify StreamingResponse commits before headers, stays usable in stream body, and closes afterward."""
+    from sqlalchemy import text
+    from sqlalchemy.pool import StaticPool
+
+    from advanced_alchemy.extensions.starlette.config import EngineConfig
+
+    stream_app = Starlette()
+    cfg = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        commit_mode="autocommit",
+        engine_config=EngineConfig(poolclass=StaticPool, connect_args={"check_same_thread": False}),
+    )
+    alchemy = AdvancedAlchemy(config=cfg, app=stream_app)
+    captured_session: list[Any] = []
+
+    async def setup_route(request: Request) -> JSONResponse:
+        session = alchemy.get_async_session(request)
+        await session.execute(text("CREATE TABLE stream_items (id INTEGER PRIMARY KEY, name TEXT)"))
+        return JSONResponse({"ok": True})
+
+    async def stream_route(request: Request) -> StreamingResponse:
+        session = alchemy.get_async_session(request)
+        captured_session.append(session)
+        await session.execute(text("INSERT INTO stream_items (id, name) VALUES (1, 'before-stream')"))
+
+        async def body() -> Any:
+            row = (await session.execute(text("SELECT name FROM stream_items WHERE id = 1"))).scalar_one()
+            yield f"{row}\n"
+
+        return StreamingResponse(body(), media_type="text/plain")
+
+    stream_app.add_route("/setup", setup_route)
+    stream_app.add_route("/stream", stream_route)
+
+    with TestClient(stream_app) as client:
+        assert client.get("/setup").status_code == 200
+        resp = client.get("/stream")
+        assert resp.status_code == 200
+        assert resp.text == "before-stream\n"
+
+    assert len(captured_session) == 1
+    assert not captured_session[0].in_transaction()
+
+
+def test_starlette_config_repr_includes_redacted_connection_string() -> None:
+    """Verify Starlette config repr includes the password-redacted connection string."""
+    cfg = SQLAlchemyAsyncConfig(connection_string="postgresql+asyncpg://alice:s3cr3t@db.internal/app")
+    rendered = repr(cfg)
+    assert "s3cr3t" not in rendered
+    assert "connection_string=" in rendered
+    assert "db.internal" in rendered
