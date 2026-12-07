@@ -7,7 +7,7 @@ import copy
 import datetime as dt
 import decimal
 import warnings
-from collections.abc import AsyncGenerator, Collection, Generator
+from collections.abc import AsyncGenerator, AsyncIterator, Collection, Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, cast
@@ -4728,3 +4728,117 @@ async def test_delete_where_concurrent_sqlite_does_not_fail_sanity_check(tmp_pat
         assert [outcome for outcome in outcomes if isinstance(outcome, Exception)] == []
     finally:
         await engine.dispose()
+
+
+class _OffsetBase(DeclarativeBase):
+    pass
+
+
+class _OffsetItem(_OffsetBase):
+    __tablename__ = "list_and_count_offset_item"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+
+
+class _AsyncOffsetItemRepository(SQLAlchemyAsyncRepository[_OffsetItem]):
+    model_type = _OffsetItem
+
+
+class _SyncOffsetItemRepository(SQLAlchemySyncRepository[_OffsetItem]):
+    model_type = _OffsetItem
+
+
+_OFFSET_ROWS = 5
+
+
+@pytest.fixture
+def offset_sync_repo() -> Iterator[_SyncOffsetItemRepository]:
+    engine = create_engine("sqlite://")
+    _OffsetBase.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all([_OffsetItem(id=i, name=f"item{i}") for i in range(1, _OFFSET_ROWS + 1)])
+        session.commit()
+        yield _SyncOffsetItemRepository(session=session)
+    engine.dispose()
+
+
+@pytest.fixture
+async def offset_async_repo() -> AsyncIterator[_AsyncOffsetItemRepository]:
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as conn:
+        await conn.run_sync(_OffsetBase.metadata.create_all)
+    async with AsyncSession(engine) as session:
+        session.add_all([_OffsetItem(id=i, name=f"item{i}") for i in range(1, _OFFSET_ROWS + 1)])
+        await session.commit()
+        yield _AsyncOffsetItemRepository(session=session)
+    await engine.dispose()
+
+
+async def test_async_offset_past_the_last_row_keeps_the_total(offset_async_repo: _AsyncOffsetItemRepository) -> None:
+    items, total = await offset_async_repo.get_many_and_count(LimitOffsetFilter(limit=2, offset=50))
+
+    assert items == []
+    assert total == _OFFSET_ROWS
+
+
+def test_sync_offset_past_the_last_row_keeps_the_total(offset_sync_repo: _SyncOffsetItemRepository) -> None:
+    items, total = offset_sync_repo.get_many_and_count(LimitOffsetFilter(limit=2, offset=50))
+
+    assert items == []
+    assert total == _OFFSET_ROWS
+
+
+async def test_async_offset_past_the_last_row_counts_only_the_matching_rows(
+    offset_async_repo: _AsyncOffsetItemRepository,
+) -> None:
+    items, total = await offset_async_repo.get_many_and_count(
+        SearchFilter(field_name="name", value="item1"), LimitOffsetFilter(limit=2, offset=50)
+    )
+
+    assert items == []
+    assert total == 1
+
+
+async def test_async_filterset_offset_past_the_last_row_keeps_the_total(
+    offset_async_repo: _AsyncOffsetItemRepository,
+) -> None:
+    from advanced_alchemy.filters import FilterSet
+
+    class ItemFilters(FilterSet[_OffsetItem]):
+        pagination_type = "limit_offset"
+
+    items, total = await offset_async_repo.get_many_and_count(ItemFilters(page=26, page_size=2))
+
+    assert items == []
+    assert total == _OFFSET_ROWS
+
+
+async def test_async_limit_zero_keeps_the_total(offset_async_repo: _AsyncOffsetItemRepository) -> None:
+    items, total = await offset_async_repo.get_many_and_count(LimitOffsetFilter(limit=0, offset=0))
+
+    assert items == []
+    assert total == _OFFSET_ROWS
+
+
+def test_sync_limit_zero_keeps_the_total(offset_sync_repo: _SyncOffsetItemRepository) -> None:
+    items, total = offset_sync_repo.get_many_and_count(LimitOffsetFilter(limit=0, offset=0))
+
+    assert items == []
+    assert total == _OFFSET_ROWS
+
+
+async def test_async_page_inside_the_range_is_unchanged(offset_async_repo: _AsyncOffsetItemRepository) -> None:
+    items, total = await offset_async_repo.get_many_and_count(LimitOffsetFilter(limit=2, offset=4))
+
+    assert [item.id for item in items] == [5]
+    assert total == _OFFSET_ROWS
+
+
+async def test_async_no_match_without_offset_is_empty(offset_async_repo: _AsyncOffsetItemRepository) -> None:
+    items, total = await offset_async_repo.get_many_and_count(
+        SearchFilter(field_name="name", value="missing"), LimitOffsetFilter(limit=2, offset=0)
+    )
+
+    assert items == []
+    assert total == 0

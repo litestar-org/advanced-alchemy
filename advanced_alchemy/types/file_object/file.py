@@ -82,29 +82,6 @@ class FileObject:
             msg = "Cannot provide both 'source_content' and 'source_path' during initialization."
             raise ValueError(msg)
 
-    def __repr__(self) -> str:
-        """Return a string representation of the FileObject."""
-        return f"FileObject(filename={self.path}, backend={self._backend_key}, size={self.size}, content_type={self.content_type}, etag={self.etag}, last_modified={self.last_modified}, version_id={self.version_id})"
-
-    def __eq__(self, other: object) -> bool:
-        """Check equality based on filename and backend key.
-
-        Args:
-            other: The object to compare with.
-
-
-        Returns:
-            bool: True if the objects are equal, False otherwise.
-
-        """
-        if not isinstance(other, FileObject):
-            return False
-        return self.path == other.path and self._backend_key == other._backend_key
-
-    def __hash__(self) -> int:
-        """Return a hash based on filename and backend key."""
-        return hash((self.path, self._backend_key))
-
     @property
     def backend(self) -> "StorageBackend":
         if self._resolved_backend is None:
@@ -405,6 +382,29 @@ class FileObject:
     @property
     def _backend_key(self) -> str:
         return self._raw_backend if isinstance(self._raw_backend, str) else self._raw_backend.key
+
+    def __repr__(self) -> str:
+        """Return a string representation of the FileObject."""
+        return f"FileObject(filename={self.path}, backend={self._backend_key}, size={self.size}, content_type={self.content_type}, etag={self.etag}, last_modified={self.last_modified}, version_id={self.version_id})"
+
+    def __eq__(self, other: object) -> bool:
+        """Check equality based on filename and backend key.
+
+        Args:
+            other: The object to compare with.
+
+
+        Returns:
+            bool: True if the objects are equal, False otherwise.
+
+        """
+        if not isinstance(other, FileObject):
+            return False
+        return self.path == other.path and self._backend_key == other._backend_key
+
+    def __hash__(self) -> int:
+        """Return a hash based on filename and backend key."""
+        return hash((self.path, self._backend_key))
 
     @classmethod
     def __get_pydantic_core_schema__(

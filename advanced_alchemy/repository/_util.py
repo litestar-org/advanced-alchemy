@@ -649,18 +649,6 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
     _pk_columns: tuple[Column[Any], ...] = ()
     _pk_attr_names: tuple[str, ...] = ()
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        if "model_type" in cls.__dict__:
-            return
-        args = resolve_generic_type_args(
-            cls,
-            ModelRepositoryMixin,
-            own_bases_only=getattr(cls, "model_type", None) is not None,
-        )
-        if args and is_mapped_model_class(args[0]):
-            cls.model_type = cast("type[ModelT]", args[0])
-
     @property
     def pk_attr_names(self) -> tuple[str, ...]:
         """Get primary key attribute names.
@@ -893,6 +881,18 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
         if error_messages:
             messages.update(cast("ErrorMessages", error_messages))  # type: ignore[unused-ignore,redundant-cast]
         return messages
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "model_type" in cls.__dict__:
+            return
+        args = resolve_generic_type_args(
+            cls,
+            ModelRepositoryMixin,
+            own_bases_only=getattr(cls, "model_type", None) is not None,
+        )
+        if args and is_mapped_model_class(args[0]):
+            cls.model_type = cast("type[ModelT]", args[0])
 
 
 class FilterableRepository(

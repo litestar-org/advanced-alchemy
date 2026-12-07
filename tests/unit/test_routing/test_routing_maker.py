@@ -590,8 +590,7 @@ def test_sync_config_with_routing_attaches_and_removes_listeners() -> None:
     maker = config.create_session_maker()
     assert isinstance(maker, RoutingSyncSessionMaker)
     assert event.contains(maker.session_maker, "before_flush", touch_updated_timestamp)
-    with pytest.deprecated_call():
-        assert maker.sync_session_maker is maker.session_maker
+    assert not hasattr(maker, "sync_session_maker")
     maker.close_all()
 
 
@@ -751,11 +750,3 @@ async def test_routing_async_session_maker_strips_class_kwarg() -> None:
     assert isinstance(session, RoutingAsyncSession)
     await session.close()
     await maker.close_all()
-
-
-def test_routing_sync_session_maker_sync_session_maker_deprecation_warning(routing_config: RoutingConfig) -> None:
-    """sync_session_maker emits standardized warn_deprecation warning."""
-    maker = RoutingSyncSessionMaker(routing_config=routing_config)
-    with pytest.warns(DeprecationWarning, match=r"Deprecated in advanced-alchemy 1\.13\.0.*2\.0\.0"):
-        assert maker.sync_session_maker is maker.session_maker
-    maker.close_all()

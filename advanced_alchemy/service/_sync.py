@@ -116,10 +116,6 @@ class SQLAlchemySyncRepositoryReadService(ResultConverter, Generic[ModelT, SQLAl
     _model_type: ClassVar[Optional[type[Any]]] = None
     _repository_instance: SQLAlchemySyncRepositoryT
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        configure_service_subclass(cls, SQLAlchemySyncRepositoryReadService, SQLAlchemySyncRepository)
-
     def __init__(
         self,
         session: Union[Session, scoped_session[Session]],
@@ -196,9 +192,6 @@ class SQLAlchemySyncRepositoryReadService(ResultConverter, Generic[ModelT, SQLAl
             **repo_kwargs,
         )
         self._repository_instance: SQLAlchemySyncRepositoryT = repository_instance
-
-    def _get_uniquify(self, uniquify: Optional[bool] = None) -> bool:
-        return bool(uniquify or self.uniquify)
 
     @property
     def repository(self) -> SQLAlchemySyncRepositoryT:
@@ -823,6 +816,13 @@ class SQLAlchemySyncRepositoryReadService(ResultConverter, Generic[ModelT, SQLAl
             bind_group=bind_group,
             **kwargs,
         )
+
+    def _get_uniquify(self, uniquify: Optional[bool] = None) -> bool:
+        return bool(uniquify or self.uniquify)
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        configure_service_subclass(cls, SQLAlchemySyncRepositoryReadService, SQLAlchemySyncRepository)
 
 
 class SQLAlchemySyncRepositoryService(

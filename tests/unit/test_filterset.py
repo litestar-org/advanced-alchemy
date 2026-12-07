@@ -1,14 +1,25 @@
 """Native FilterSet query contracts."""
 
-from typing import Optional, Union
+from typing import Annotated, Any, Optional, Union, cast
+from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import ColumnElement, ForeignKey, create_engine, func, select
+from sqlalchemy import ColumnElement, ForeignKey, create_engine, event, func, inspect, select
 from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, raiseload, relationship, selectinload
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
-from advanced_alchemy.filters import ComparisonFilter, FilterSet, LimitOffsetFilter, RelationshipFilter
+from advanced_alchemy.filters import (
+    ComparisonFilter,
+    FilterSet,
+    FilterTypes,
+    LimitOffsetFilter,
+    RelationshipFilter,
+    StatementFilter,
+)
+from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
+from advanced_alchemy.repository.memory import SQLAlchemySyncMockRepository
 
 
 class Base(DeclarativeBase):
@@ -345,3 +356,397 @@ def test_filterset_ordering_strips_whitespace_tokens() -> None:
     fs = _OrderedFS(orderBy=" name , -id ")
     order_filters = [f for f in fs.to_statement_filters() if isinstance(f, OrderByFilter)]
     assert [(f.field_name, f.sort_order) for f in order_filters] == [("name", "asc"), ("id", "desc")]
+
+
+class _IntegrationBase(DeclarativeBase):
+    pass
+
+
+class _IntCustomer(_IntegrationBase):
+    __tablename__ = "filterset_customer"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    orders: Mapped[list["_IntOrder"]] = relationship()
+
+
+class _IntOrder(_IntegrationBase):
+    __tablename__ = "filterset_order"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey(_IntCustomer.id))
+    price: Mapped[int]
+    items: Mapped[list["_IntLineItem"]] = relationship()
+
+
+class _IntLineItem(_IntegrationBase):
+    __tablename__ = "filterset_line_item"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey(_IntOrder.id))
+    name: Mapped[str]
+
+
+class _IntCustomers(FilterSet[_IntCustomer]):
+    filter_fields = {"orders.price": {"ge", "le"}, "name": {"eq"}}
+    sort_fields = ("id",)
+    search_fields = ("name",)
+    config = {"pagination_type": "limit_offset", "pagination_size": 1}
+
+
+class _IntCustomerRepository(SQLAlchemySyncRepository[_IntCustomer]):
+    pass
+
+
+def _seed_int_customers() -> list[_IntCustomer]:
+    return [
+        _IntCustomer(
+            id=i, name=f"customer{i}", orders=[_IntOrder(id=i * 10, price=15), _IntOrder(id=i * 10 + 1, price=30)]
+        )
+        for i in range(1, 4)
+    ]
+
+
+@pytest.fixture
+def filterset_int_session() -> Any:
+    engine = create_engine("sqlite://")
+    _IntegrationBase.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(_seed_int_customers())
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+def test_native_count_pagination_and_complete_collections(filterset_int_session: Session) -> None:
+    repo = _IntCustomerRepository(session=filterset_int_session)
+    filters = _IntCustomers(orders__price__ge=10, orders__price__le=20, orderBy=["id"], page=2)
+    rows, count = repo.get_many_and_count(filters)
+    assert count == 3
+    assert [row.id for row in rows] == [2]
+    assert sorted(order.price for order in rows[0].orders) == [15, 30]
+    assert repo.count(filters) == 3
+    assert repo.exists(filters)
+    assert repo.get_one(filters, id=1).id == 1
+
+
+def test_auto_loading_batches_and_explicit_override(filterset_int_session: Session) -> None:
+    engine = filterset_int_session.get_bind()
+    calls = []
+
+    def record(*args: Any) -> None:
+        calls.append(1)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        filters = _IntCustomers(orders__price__ge=10, pageSize=20)
+        rows = _IntCustomerRepository(session=filterset_int_session).get_many(filters)
+        assert len(rows) == 3
+        assert all("orders" not in inspect(row).unloaded for row in rows)
+        assert len(calls) == 2
+        assert sum(len(row.orders) for row in rows) == 6
+        assert len(calls) == 2
+        filterset_int_session.expunge_all()
+        rows = _IntCustomerRepository(session=filterset_int_session).get_many(
+            filters, load=[raiseload(_IntCustomer.orders)]
+        )
+        assert "orders" in inspect(rows[0]).unloaded
+        with pytest.raises(Exception, match="lazy='raise'"):
+            _ = rows[0].orders
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_explicit_loader_criteria_survive(filterset_int_session: Session) -> None:
+    rows = _IntCustomerRepository(session=filterset_int_session).get_many(
+        _IntCustomers(orders__price__ge=10), load=[selectinload(_IntCustomer.orders.and_(_IntOrder.price > 20))]
+    )
+    assert [order.price for order in rows[0].orders] == [30]
+
+
+def test_mock_count_pagination_matches_sql(filterset_int_session: Session) -> None:
+    class MockRepository(SQLAlchemySyncMockRepository[_IntCustomer]):
+        pass
+
+    MockRepository.__database_clear__()
+    repo = MockRepository(session=MagicMock(spec=Session))
+    try:
+        repo.add_many(_seed_int_customers())
+        filters = _IntCustomers(orders__price__ge=10, orders__price__le=20, orderBy=["id"], page=2)
+        rows, count = repo.get_many_and_count(filters)
+        assert ([row.id for row in rows], count) == ([2], 3)
+    finally:
+        MockRepository.__database_clear__()
+
+
+async def test_async_repository_uses_same_load_and_count() -> None:
+    class AsyncRepository(SQLAlchemyAsyncRepository[_IntCustomer]):
+        pass
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_IntegrationBase.metadata.create_all)
+        async with AsyncSession(engine) as session:
+            session.add_all(_seed_int_customers())
+            await session.commit()
+            rows, count = await AsyncRepository(session=session).get_many_and_count(_IntCustomers(orders__price__ge=10))
+            assert count == 3
+            assert len(rows[0].orders) == 2
+    finally:
+        await engine.dispose()
+
+
+def test_fastapi_filterset_dependency_parses_dunder_and_openapi() -> None:
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+
+    from advanced_alchemy.extensions.fastapi.providers import provide_filters
+
+    dependency = provide_filters(_IntCustomers)
+    app = FastAPI()
+
+    @app.get("/")
+    def endpoint(filters: Annotated[list[FilterSet[_IntCustomer]], Depends(dependency)]) -> dict[str, Any]:
+        return {
+            "count": len(filters),
+            "type": type(filters[0]).__name__,
+            "pagination": next(f.limit for f in filters[0].to_statement_filters() if isinstance(f, LimitOffsetFilter)),
+        }
+
+    with TestClient(app) as client:
+        response = client.get("/", params={"orders__price__ge": "10", "pageSize": "2"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"count": 1, "type": "_IntCustomers", "pagination": 2}
+        assert "orders__price__ge" in {
+            p["name"] for p in client.get("/openapi.json").json()["paths"]["/"]["get"]["parameters"]
+        }
+        assert client.get("/", params={"orders__price__ge": "bad"}).status_code == 422
+
+
+def test_litestar_filterset_dependency_parses_dunder() -> None:
+    from litestar import Litestar, get
+    from litestar.di import NamedDependency
+    from litestar.params import SkipValidation
+    from litestar.testing import TestClient
+
+    from advanced_alchemy.extensions.litestar.providers import create_filter_dependencies
+
+    @get("/", sync_to_thread=False)
+    def endpoint(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> dict[str, Any]:
+        return {"type": type(filters[0]).__name__}
+
+    app = Litestar([endpoint], dependencies=create_filter_dependencies(_IntCustomers))
+    with TestClient(app) as client:
+        response = client.get("/", params={"orders__price__ge": "10"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"type": "_IntCustomers"}
+        assert client.get("/", params={"orders__price__ge": "bad"}).status_code == 400
+
+
+def test_scalar_count_has_no_inferred_loader_options(filterset_int_session: Session) -> None:
+    statements = []
+
+    def record(connection: Any, clause: Any, multiparams: Any, params: Any, options: Any) -> None:
+        statements.append(clause)
+
+    engine = filterset_int_session.get_bind()
+    event.listen(engine, "before_execute", record)
+    try:
+        assert _IntCustomerRepository(session=filterset_int_session).count(_IntCustomers(orders__price__ge=10)) == 3
+        assert len(statements) == 1
+        assert not getattr(statements[0], "_with_options", ())
+    finally:
+        event.remove(engine, "before_execute", record)
+
+
+def test_wrong_model_is_rejected_for_sql_and_mock(filterset_int_session: Session) -> None:
+    class Wrong(FilterSet[_IntOrder]):
+        filter_fields = {"price": {"ge"}}
+
+    class MockRepository(SQLAlchemySyncMockRepository[_IntCustomer]):
+        pass
+
+    for repo in (
+        _IntCustomerRepository(session=filterset_int_session),
+        MockRepository(session=MagicMock(spec=Session)),
+    ):
+        with pytest.raises(ValueError, match="model does not match"):
+            repo.get_many(Wrong(price__ge=10))
+
+
+def test_mssql_composite_paging_keeps_user_order_first() -> None:
+    from sqlalchemy import ForeignKeyConstraint
+    from sqlalchemy.dialects.mssql import dialect
+
+    from advanced_alchemy.repository._util import _filterset_loader_options
+
+    class CompositeRoot(_IntegrationBase):
+        __tablename__ = "filterset_composite_root"
+        id_a: Mapped[int] = mapped_column(primary_key=True)
+        id_b: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        children: Mapped[list["CompositeChild"]] = relationship()
+
+    class CompositeChild(_IntegrationBase):
+        __tablename__ = "filterset_composite_child"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        root_a: Mapped[int]
+        root_b: Mapped[int]
+        score: Mapped[int]
+        __table_args__ = (ForeignKeyConstraint(["root_a", "root_b"], [CompositeRoot.id_a, CompositeRoot.id_b]),)
+
+    class CompositeFilters(FilterSet[CompositeRoot]):
+        filter_fields = {"children.score": {"ge"}}
+        sort_fields = ("name",)
+
+    filters = CompositeFilters(children__score__ge=1, orderBy=["name"])
+    statement = select(CompositeRoot)
+    for filter_ in filters.to_statement_filters():
+        assert isinstance(filter_, StatementFilter)
+        statement = filter_.append_to_statement(statement, CompositeRoot)
+    statement = LimitOffsetFilter(limit=2, offset=1).append_to_statement(statement, CompositeRoot)
+    mssql_dialect = cast("Any", dialect)()
+    statement = _filterset_loader_options(statement, [filters], mssql_dialect, paginated=True)
+    compiled = str(statement.compile(dialect=mssql_dialect))
+    assert (
+        "ORDER BY filterset_composite_root.name ASC, filterset_composite_root.id_a, filterset_composite_root.id_b"
+        in compiled
+    )
+    strategies = [
+        getattr(entry, "strategy", ())
+        for option in getattr(statement, "_with_options", ())
+        for entry in getattr(option, "context", ())
+    ]
+    assert (("lazy", "subquery"),) in strategies
+
+
+def test_service_group_filterset_dependency_scopes_members() -> None:
+    from litestar import Litestar, get
+    from litestar.di import NamedDependency
+    from litestar.params import SkipValidation
+    from litestar.testing import TestClient
+
+    from advanced_alchemy.extensions.litestar.providers import create_service_dependencies
+    from advanced_alchemy.service import ServiceGroup, SQLAlchemySyncRepositoryService
+
+    class CustomerService(SQLAlchemySyncRepositoryService[_IntCustomer]):
+        pass
+
+    class Group(ServiceGroup):
+        customers: CustomerService
+
+    dependencies = create_service_dependencies(Group, "group", filters={"customers": _IntCustomers})
+
+    @get("/", sync_to_thread=False)
+    def endpoint(customers_filters: NamedDependency[SkipValidation[list[FilterSet[_IntCustomer]]]]) -> dict[str, Any]:
+        return {"type": type(customers_filters[0]).__name__}
+
+    with TestClient(
+        Litestar([endpoint], dependencies=dependencies, signature_namespace={"Session": Session, "Group": Group})
+    ) as client:
+        response = client.get("/", params={"customers_orders__price__ge": "10"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"type": "_IntCustomers"}
+        assert client.get("/", params={"customersOrderBy": "unknown"}).status_code == 400
+        assert client.get("/", params={"customersPageSize": "0"}).status_code == 400
+        parameters = client.get("/schema/openapi.json").json()["paths"]["/"]["get"]["parameters"]
+        aliases = {parameter["name"] for parameter in parameters}
+        assert {"customersOrderBy", "customersSearchString", "customersPageSize"} <= aliases
+
+
+def test_nested_wildcard_overrides_inferred_descendants(filterset_int_session: Session) -> None:
+    class NestedFilters(FilterSet[_IntCustomer]):
+        filter_fields = {"orders.items.name": {"eq"}}
+
+    filterset_int_session.add(_IntLineItem(id=1, order_id=10, name="widget"))
+    filterset_int_session.commit()
+    rows = _IntCustomerRepository(session=filterset_int_session).get_many(
+        NestedFilters(orders__items__name__eq="widget"), load=[selectinload(_IntCustomer.orders).raiseload("*")]
+    )
+    assert len(rows) == 1
+    assert "orders" not in inspect(rows[0]).unloaded
+    with pytest.raises(Exception, match="lazy='raise'"):
+        _ = rows[0].orders[0].items
+
+
+@pytest.mark.parametrize("values", [{"name__eq": "customer1"}, {"orders__price__ge": 10}])
+def test_mssql_default_pagination_has_primary_key_order(values: dict[str, Any]) -> None:
+    from sqlalchemy.dialects.mssql import dialect
+
+    from advanced_alchemy.repository._util import _filterset_loader_options
+
+    filters = _IntCustomers(**values)
+    statement = select(_IntCustomer)
+    for filter_ in filters.to_statement_filters():
+        assert isinstance(filter_, StatementFilter)
+        statement = filter_.append_to_statement(statement, _IntCustomer)
+    mssql_dialect = cast("Any", dialect)()
+    statement = _filterset_loader_options(statement, [filters], mssql_dialect, paginated=True)
+    compiled = str(statement.compile(dialect=mssql_dialect))
+    assert "ROW_NUMBER() OVER (ORDER BY filterset_customer.id)" in compiled
+
+
+def _extract_numeric_bounds(schema: dict[str, Any]) -> tuple[Any, Any]:
+    if "minimum" in schema or "maximum" in schema:
+        return schema.get("minimum"), schema.get("maximum")
+    for key in ("anyOf", "oneOf"):
+        for variant in schema.get(key, []):
+            if "minimum" in variant or "maximum" in variant:
+                return variant.get("minimum"), variant.get("maximum")
+    return None, None
+
+
+def test_filterset_pagination_max_size_litestar_and_fastapi() -> None:
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient as FastAPITestClient
+    from litestar import Litestar, get
+    from litestar.di import NamedDependency
+    from litestar.openapi.config import OpenAPIConfig
+    from litestar.params import SkipValidation
+    from litestar.testing import TestClient as LitestarTestClient
+
+    from advanced_alchemy.extensions.fastapi.providers import provide_filters
+    from advanced_alchemy.extensions.litestar.providers import create_filter_dependencies
+
+    class CappedCustomers(FilterSet[_IntCustomer]):
+        filter_fields = {"name": {"eq"}}
+        config = {"pagination_type": "limit_offset", "pagination_max_size": 5}
+
+    fastapi_dep = provide_filters(CappedCustomers)
+    fastapi_app = FastAPI()
+
+    @fastapi_app.get("/")
+    def fastapi_endpoint(filters: Annotated[list[FilterSet[_IntCustomer]], Depends(fastapi_dep)]) -> dict[str, int]:
+        limit = next(f.limit for f in filters[0].to_statement_filters() if isinstance(f, LimitOffsetFilter))
+        return {"limit": limit}
+
+    with FastAPITestClient(fastapi_app) as client:
+        assert client.get("/", params={"pageSize": "5"}).json() == {"limit": 5}
+        assert client.get("/").json() == {"limit": 5}
+        assert client.get("/", params={"pageSize": "6"}).status_code == 422
+        assert client.get("/", params={"pageSize": "0"}).status_code == 422
+        assert client.get("/", params={"currentPage": "0"}).status_code == 422
+        params = {p["name"]: p["schema"] for p in client.get("/openapi.json").json()["paths"]["/"]["get"]["parameters"]}
+        assert _extract_numeric_bounds(params["pageSize"]) == (1, 5)
+        assert _extract_numeric_bounds(params["currentPage"]) == (1, None)
+
+    @get("/", sync_to_thread=False)
+    def litestar_endpoint(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> dict[str, int]:
+        limit = next(f.limit for f in filters[0].to_statement_filters() if isinstance(f, LimitOffsetFilter))  # type: ignore[union-attr]
+        return {"limit": limit}
+
+    litestar_app = Litestar(
+        [litestar_endpoint],
+        dependencies=create_filter_dependencies(CappedCustomers),
+        openapi_config=OpenAPIConfig(title="Test", version="1.0.0", path="/schema"),
+    )
+    with LitestarTestClient(litestar_app) as litestar_client:
+        assert litestar_client.get("/", params={"pageSize": "5"}).json() == {"limit": 5}
+        assert litestar_client.get("/").json() == {"limit": 5}
+        assert litestar_client.get("/", params={"pageSize": "6"}).status_code == 400
+        assert litestar_client.get("/", params={"pageSize": "0"}).status_code == 400
+        assert litestar_client.get("/", params={"currentPage": "0"}).status_code == 400
+        params = {
+            p["name"]: p["schema"]
+            for p in litestar_client.get("/schema/openapi.json").json()["paths"]["/"]["get"]["parameters"]
+        }
+        assert _extract_numeric_bounds(params["pageSize"]) == (1, 5)
+        assert _extract_numeric_bounds(params["currentPage"]) == (1, None)

@@ -573,16 +573,19 @@ def test_sync_session_handler_rollback_failure_still_closes(
         mock_close.assert_called_once()
 
 
-def test_async_session_handler_commit_failure_still_closes(
+def test_async_session_handler_commit_failure_propagates_and_closes(
     mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Verify session is closed even when commit raises in async session_handler."""
+    """Verify commit failure returns 500, logs at ERROR, rolls back, and closes the session."""
+    import logging
+
     mocker.patch(
         "sqlalchemy.ext.asyncio.AsyncSession.commit",
         side_effect=RuntimeError("commit failed"),
     )
     mock_close = mocker.patch("sqlalchemy.ext.asyncio.AsyncSession.close")
-    mocker.patch("sqlalchemy.ext.asyncio.AsyncSession.rollback")
+    mock_rollback = mocker.patch("sqlalchemy.ext.asyncio.AsyncSession.rollback")
     app = Starlette()
     config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:", commit_mode="autocommit")
     alchemy = AdvancedAlchemy(config, app=app)
@@ -593,10 +596,15 @@ def test_async_session_handler_commit_failure_still_closes(
 
     app.router.routes.append(Route("/", endpoint=handler))
 
-    with TestClient(app=app, raise_server_exceptions=False) as client:
+    with (
+        caplog.at_level(logging.ERROR, logger="advanced_alchemy.extensions.starlette"),
+        TestClient(app=app, raise_server_exceptions=False) as client,
+    ):
         response = client.get("/")
-        assert response.status_code == 200
+        assert response.status_code == 500
+        mock_rollback.assert_called_once()
         mock_close.assert_called_once()
+    assert any("Session commit failed" in rec.message for rec in caplog.records)
 
 
 def test_make_unique_state_key_increments_linearly(app: Starlette) -> None:

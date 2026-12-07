@@ -5,6 +5,17 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: propagate autocommit failures in Starlette and Litestar and unify extension helpers
+        :type: bugfix
+        :pr: 915
+
+        Commits non-generator-managed Starlette sessions before sending
+        ``http.response.start`` and propagates autocommit failures (with rollback,
+        ``ERROR`` logging, and guaranteed session close) across Starlette, Litestar,
+        and Sanic via shared session-finalization helpers, shares filter provider
+        builders between FastAPI and Litestar, tightens deprecated Litestar filter
+        alias warnings, and removes the unreleased ``sync_session_maker`` alias.
+
     .. change:: add interactive ``alchemy shell`` CLI command
         :type: feature
         :pr: 908

@@ -69,9 +69,14 @@ from advanced_alchemy.utils.dependencies import (
     FilterFieldSpec,
     FilterFieldsSpec,
     FilterOperator,
+    aggregate_filter_values,
     build_order_by_filters,
+    create_cursor_filter_provider,
     create_field_filter_provider,
+    create_filterset_dependency,
+    create_single_param_filter_provider,
     filter_cache_key,
+    filter_field_group_slug,
     filter_parameter_type,
     group_filter_fields,
     normalize_choice_field_types,
@@ -600,74 +605,21 @@ def create_service_dependencies(
     return deps
 
 
+def _litestar_query_param(alias: str, **kwargs: Any) -> Any:
+    return QueryParameter(name=alias, **kwargs)
+
+
 def _create_filterset_dependency(
     filterset_type: type[FilterSet[Any]], dep_defaults: DependencyDefaults
 ) -> Callable[..., list[FilterSet[Any]]]:
-    config = filterset_type.filter_config()
-    _, max_pagination_size = resolve_pagination_bounds(config)
-    standard_config = dict(config)
-    standard_config.pop("filter_fields", None)
-    prefix = getattr(dep_defaults, "prefix", None)
-    aliases = resolve_filter_aliases(
-        cast("FilterConfig", standard_config), prefix=prefix, model=filterset_type.model_type
+    return create_filterset_dependency(
+        filterset_type,
+        prefix=getattr(dep_defaults, "prefix", None),
+        query_param_factory=_litestar_query_param,
+        request_annotation=Request[Any, Any, Any],
+        cursor_defaults_getter=_cursor_defaults,
+        error_factory=lambda exc: ValidationException(detail=str(exc)),
     )
-    parameters: list[inspect.Parameter] = []
-    annotations: dict[str, Any] = {}
-    entries: list[tuple[str, Any, QueryParameter]] = []
-    for spec in filterset_type.parameter_specs():
-        alias = f"{prefix.rstrip('_')}_{spec.param_name}" if prefix else spec.param_name
-        entries.append((spec.param_name, filter_parameter_type(spec), QueryParameter(name=alias)))
-    pagination_type = config.get("pagination_type")
-    if pagination_type:
-        entries.extend(
-            [
-                ("cursor", Optional[str], QueryParameter(name=aliases.get("cursor", "cursor")))
-                if pagination_type == "cursor"
-                else ("page", Optional[int], QueryParameter(name=aliases.get("current_page", "currentPage"), ge=1)),
-                (
-                    "pageSize",
-                    Optional[int],
-                    QueryParameter(name=aliases.get("page_size", "pageSize"), ge=1, le=max_pagination_size),
-                ),
-            ]
-        )
-    if config.get("sort_fields") or config.get("sort_field"):
-        entries.extend(
-            [
-                ("orderBy", Optional[list[str]], QueryParameter(name=aliases.get("order_by", "orderBy"))),
-                (
-                    "sortOrder",
-                    Optional[Literal["asc", "desc"]],
-                    QueryParameter(name=aliases.get("sort_order", "sortOrder")),
-                ),
-            ]
-        )
-    if config.get("search"):
-        entries.append(
-            ("searchString", Optional[str], QueryParameter(name=aliases.get("search_string", "searchString")))
-        )
-    for name, annotation, query_param in entries:
-        annotated = cast("Any", Annotated)[annotation, query_param]
-        annotations[name] = annotated
-        parameters.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=annotated, default=None))
-    annotations["request"] = Request[Any, Any, Any]
-    parameters.append(inspect.Parameter("request", inspect.Parameter.KEYWORD_ONLY, annotation=Request[Any, Any, Any]))
-
-    def provide_filterset(*, request: Request[Any, Any, Any], **kwargs: Any) -> list[FilterSet[Any]]:
-        try:
-            instance = filterset_type(
-                cursor_defaults=_cursor_defaults(request),
-                require_cursor_secret=True,
-                **{key: value for key, value in kwargs.items() if value is not None},
-            )
-            return [instance]  # noqa: TRY300
-        except (ValueError, TypeError) as exc:
-            raise ValidationException(detail=str(exc)) from exc
-
-    provide_filterset.__name__ = f"provide_{filterset_type.__name__}"
-    provide_filterset.__annotations__ = {**annotations, "return": list[FilterSet[Any]]}
-    provide_filterset.__signature__ = inspect.Signature(parameters, return_annotation=list[FilterSet[Any]])  # type: ignore[attr-defined]
-    return provide_filterset
 
 
 def create_filter_dependencies(
@@ -782,63 +734,18 @@ def _create_cursor_filter_provider(
     repeatable_order: bool,
 ) -> Callable[..., CursorFilter]:
     """Build the cursor pagination dependency; ordering parameters appear only when sorting is configured."""
-    cursor_param = QueryParameter(name=alias_for("cursor"), description="Token from a previous page's cursor.")
-    size_param = QueryParameter(name=alias_for("page_size"), ge=1, le=max_size)
-
-    def build(
-        request: Request[Any, Any, Any],
-        cursor: Optional[str],
-        page_size: int,
-        order_by: Union[str, list[str], None],
-        sort_order: Optional[SortOrder],
-    ) -> CursorFilter:
-        try:
-            return settings.build(
-                cursor=cursor,
-                page_size=page_size,
-                order_by=order_by,
-                sort_order=sort_order,
-                defaults=_cursor_defaults(request),
-                require_secret=True,
-            )
-        except ValueError as exc:
-            raise ValidationException(detail=str(exc)) from exc
-
-    def provide_cursor_pagination(
-        request: Request[Any, Any, Any],
-        cursor: Annotated[StringOrNone, cursor_param] = None,
-        page_size: Annotated[int, size_param] = default_size,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, None, None)
-
-    if not settings.allowed_fields:
-        return provide_cursor_pagination
-
-    order_param = QueryParameter(
-        name=alias_for("order_by"),
-        description=f"Sort fields (prefix '-' for descending). Allowed: {', '.join(sorted(settings.allowed_fields))}",
+    return create_cursor_filter_provider(
+        settings,
+        alias_for,
+        default_size,
+        max_size,
+        repeatable_order=repeatable_order,
+        query_param_factory=_litestar_query_param,
+        request_annotation=Request[Any, Any, Any],
+        cursor_defaults_getter=_cursor_defaults,
+        error_factory=lambda exc, _field_alias: ValidationException(detail=str(exc)),
+        sort_order_param_kwargs={"title": "Sort order"},
     )
-    sort_order_param = QueryParameter(name=alias_for("sort_order"), title="Sort order")
-
-    def provide_cursor_pagination_ordered(
-        request: Request[Any, Any, Any],
-        cursor: Annotated[StringOrNone, cursor_param] = None,
-        page_size: Annotated[int, size_param] = default_size,
-        order_by: Annotated[StringOrNone, order_param] = None,
-        sort_order: Annotated[SortOrderOrNone, sort_order_param] = None,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, order_by, sort_order)
-
-    def provide_cursor_pagination_multi_ordered(
-        request: Request[Any, Any, Any],
-        cursor: Annotated[StringOrNone, cursor_param] = None,
-        page_size: Annotated[int, size_param] = default_size,
-        order_by: Annotated[Optional[list[str]], order_param] = None,
-        sort_order: Annotated[SortOrderOrNone, sort_order_param] = None,
-    ) -> CursorFilter:
-        return build(request, cursor, page_size, order_by, sort_order)
-
-    return provide_cursor_pagination_multi_ordered if repeatable_order else provide_cursor_pagination_ordered
 
 
 def _cursor_defaults(request: Request[Any, Any, Any]) -> Optional[CursorDefaults]:
@@ -995,174 +902,61 @@ def _create_statement_filters(  # noqa: C901, PLR0915
             sync_to_thread=False,
         )
 
-    # Add not_in filter providers
     if not_in_fields := config.get("not_in_fields"):
-        # Get all field names, handling both strings and FieldNameType objects
-        not_in_fields = {not_in_fields} if isinstance(not_in_fields, (str, FieldNameType)) else not_in_fields
-
-        for field_def in not_in_fields:
-            resolved_field_def = (
-                FieldNameType(name=field_def, type_hint=str) if isinstance(field_def, str) else field_def
-            )
-
-            def create_not_in_filter_provider(  # pyright: ignore
-                field_name: FieldNameType = resolved_field_def,
-            ) -> Callable[..., Optional[NotInCollectionFilter[Any]]]:
-                param_name = f"{field_name.name}_not_in"
-                filter_return_type: Any = cast("Any", Optional)[
-                    cast("Any", NotInCollectionFilter)[field_name.type_hint]
-                ]
-                annotation: Any = cast("Any", Annotated)[
-                    cast("Any", Optional)[cast("Any", list)[field_name.type_hint]],
+        for field_def in normalize_field_name_types(not_in_fields):
+            param_name = f"{field_def.name}_not_in"
+            not_in_provider = create_single_param_filter_provider(
+                param_name=param_name,
+                query_annotation=cast("Any", Annotated)[
+                    cast("Any", Optional)[cast("Any", list)[field_def.type_hint]],
                     QueryParameter(name=alias_for(param_name)),
-                ]
+                ],
+                return_annotation=cast("Any", Optional)[cast("Any", NotInCollectionFilter)[field_def.type_hint]],
+                builder=_make_collection_filter_builder(NotInCollectionFilter, field_def.name),
+                provider_name=f"provide_not_in_filter_{field_def.name}",
+            )
+            filters[f"{prefix_str}{field_def.name}_not_in_filter"] = Provide(not_in_provider, sync_to_thread=False)
 
-                def provide_not_in_filter(**kwargs: Any) -> Optional[NotInCollectionFilter[Any]]:
-                    values = kwargs.get(param_name)
-                    return NotInCollectionFilter(field_name=field_name.name, values=values) if values else None
-
-                provide_not_in_filter.__name__ = f"provide_not_in_filter_{field_name.name}"
-                provide_not_in_filter.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-                    parameters=[
-                        inspect.Parameter(
-                            name=param_name,
-                            kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            default=None,
-                            annotation=annotation,
-                        )
-                    ],
-                    return_annotation=filter_return_type,
-                )
-                provide_not_in_filter.__annotations__ = {
-                    param_name: annotation,
-                    "return": filter_return_type,
-                }
-                return provide_not_in_filter  # pyright: ignore
-
-            not_in_provider = create_not_in_filter_provider(resolved_field_def)  # pyright: ignore
-            filters[f"{prefix_str}{resolved_field_def.name}_not_in_filter"] = Provide(
-                not_in_provider, sync_to_thread=False
-            )  # pyright: ignore
-
-    # Add in filter providers
     if in_fields := config.get("in_fields"):
-        # Get all field names, handling both strings and FieldNameType objects
-        in_fields = {in_fields} if isinstance(in_fields, (str, FieldNameType)) else in_fields
-
-        for field_def in in_fields:
-            resolved_field_def = (
-                FieldNameType(name=field_def, type_hint=str) if isinstance(field_def, str) else field_def
-            )
-
-            def create_in_filter_provider(  # pyright: ignore
-                field_name: FieldNameType = resolved_field_def,
-            ) -> Callable[..., Optional[InCollectionFilter[Any]]]:
-                param_name = f"{field_name.name}_in"
-                filter_return_type: Any = cast("Any", Optional)[cast("Any", InCollectionFilter)[field_name.type_hint]]
-                annotation: Any = cast("Any", Annotated)[
-                    cast("Any", Optional)[cast("Any", list)[field_name.type_hint]],
+        for field_def in normalize_field_name_types(in_fields):
+            param_name = f"{field_def.name}_in"
+            in_provider = create_single_param_filter_provider(
+                param_name=param_name,
+                query_annotation=cast("Any", Annotated)[
+                    cast("Any", Optional)[cast("Any", list)[field_def.type_hint]],
                     QueryParameter(name=alias_for(param_name)),
-                ]
-
-                def provide_in_filter(**kwargs: Any) -> Optional[InCollectionFilter[Any]]:
-                    values = kwargs.get(param_name)
-                    return InCollectionFilter(field_name=field_name.name, values=values) if values else None
-
-                provide_in_filter.__name__ = f"provide_in_filter_{field_name.name}"
-                provide_in_filter.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-                    parameters=[
-                        inspect.Parameter(
-                            name=param_name,
-                            kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            default=None,
-                            annotation=annotation,
-                        )
-                    ],
-                    return_annotation=filter_return_type,
-                )
-                provide_in_filter.__annotations__ = {
-                    param_name: annotation,
-                    "return": filter_return_type,
-                }
-                return provide_in_filter  # pyright: ignore
-
-            in_provider = create_in_filter_provider(resolved_field_def)
-            filters[f"{prefix_str}{resolved_field_def.name}_in_filter"] = Provide(in_provider, sync_to_thread=False)  # pyright: ignore
+                ],
+                return_annotation=cast("Any", Optional)[cast("Any", InCollectionFilter)[field_def.type_hint]],
+                builder=_make_collection_filter_builder(InCollectionFilter, field_def.name),
+                provider_name=f"provide_in_filter_{field_def.name}",
+            )
+            filters[f"{prefix_str}{field_def.name}_in_filter"] = Provide(in_provider, sync_to_thread=False)
 
     if boolean_fields := config.get("boolean_fields"):
         for boolean_field_def in normalize_field_name_types(boolean_fields):
-
-            def create_boolean_filter_provider(
-                field_name: FieldNameType = boolean_field_def,
-            ) -> Callable[..., Optional[BooleanFilter]]:
-                param_name = f"{field_name.name}_boolean"
-
-                def provide_boolean_filter(**kwargs: Any) -> Optional[BooleanFilter]:
-                    value = kwargs.get(param_name)
-                    return BooleanFilter(field_name=field_name.name, value=value) if value is not None else None
-
-                annotation = Annotated[
-                    BooleanOrNone,
-                    QueryParameter(name=alias_for(field_name.name)),
-                ]
-                provide_boolean_filter.__name__ = f"provide_boolean_filter_{field_name.name}"
-                provide_boolean_filter.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-                    parameters=[
-                        inspect.Parameter(
-                            name=param_name,
-                            kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            default=None,
-                            annotation=annotation,
-                        )
-                    ],
-                    return_annotation=Optional[BooleanFilter],
-                )
-                provide_boolean_filter.__annotations__ = {
-                    param_name: annotation,
-                    "return": Optional[BooleanFilter],
-                }
-                return provide_boolean_filter
-
-            boolean_provider = create_boolean_filter_provider(boolean_field_def)
+            boolean_provider = create_single_param_filter_provider(
+                param_name=f"{boolean_field_def.name}_boolean",
+                query_annotation=Annotated[BooleanOrNone, QueryParameter(name=alias_for(boolean_field_def.name))],
+                return_annotation=Optional[BooleanFilter],
+                builder=_make_boolean_filter_builder(boolean_field_def.name),
+                provider_name=f"provide_boolean_filter_{boolean_field_def.name}",
+            )
             filters[f"{prefix_str}{boolean_field_def.name}_boolean_filter"] = Provide(
                 boolean_provider, sync_to_thread=False
             )
 
     if choice_fields := config.get("choice_fields"):
         for choice_field_def in normalize_choice_field_types(choice_fields):
-
-            def create_choices_filter_provider(
-                field_name: FieldNameType = choice_field_def,
-            ) -> Callable[..., Optional[ChoicesFilter[Any]]]:
-                param_name = f"{field_name.name}_choices"
-                annotation: Any = cast("Any", Annotated)[
-                    cast("Any", Optional)[cast("Any", list)[field_name.type_hint]],
-                    QueryParameter(name=alias_for(field_name.name)),
-                ]
-
-                def provide_choices_filter(**kwargs: Any) -> Optional[ChoicesFilter[Any]]:
-                    values = kwargs.get(param_name)
-                    return ChoicesFilter(field_name=field_name.name, values=values) if values else None
-
-                provide_choices_filter.__name__ = f"provide_choices_filter_{field_name.name}"
-                provide_choices_filter.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
-                    parameters=[
-                        inspect.Parameter(
-                            name=param_name,
-                            kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                            default=None,
-                            annotation=annotation,
-                        )
-                    ],
-                    return_annotation=Optional[ChoicesFilter[Any]],
-                )
-                provide_choices_filter.__annotations__ = {
-                    param_name: annotation,
-                    "return": Optional[ChoicesFilter[Any]],
-                }
-                return provide_choices_filter
-
-            choices_provider = create_choices_filter_provider(choice_field_def)
+            choices_provider = create_single_param_filter_provider(
+                param_name=f"{choice_field_def.name}_choices",
+                query_annotation=cast("Any", Annotated)[
+                    cast("Any", Optional)[cast("Any", list)[choice_field_def.type_hint]],
+                    QueryParameter(name=alias_for(choice_field_def.name)),
+                ],
+                return_annotation=Optional[ChoicesFilter[Any]],
+                builder=_make_collection_filter_builder(ChoicesFilter, choice_field_def.name),
+                provider_name=f"provide_choices_filter_{choice_field_def.name}",
+            )
             filters[f"{prefix_str}{choice_field_def.name}_choices_filter"] = Provide(
                 choices_provider, sync_to_thread=False
             )
@@ -1179,10 +973,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
             ]
 
         for rel_path, local_field, group_specs in group_filter_fields(field_specs):
-            # Length-prefix each hop so underscores cannot merge distinct paths.
-            group_slug = (
-                "rel_" + "_".join(f"{len(part)}_{part}" for part in rel_path) if rel_path else f"col_{local_field}"
-            )
+            group_slug = filter_field_group_slug(rel_path, local_field)
             field_provider = create_field_filter_provider(
                 group_specs,
                 rel_path=rel_path,
@@ -1207,6 +998,20 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         filters[dep_defaults.FILTERS_DEPENDENCY_KEY] = dependency
 
     return filters
+
+
+def _make_collection_filter_builder(filter_cls: type[Any], field_name: str) -> Callable[[Any], Any]:
+    def _build(values: Any) -> Any:
+        return filter_cls(field_name=field_name, values=values) if values else None
+
+    return _build
+
+
+def _make_boolean_filter_builder(field_name: str) -> Callable[[Any], Optional[BooleanFilter]]:
+    def _build(value: Any) -> Optional[BooleanFilter]:
+        return BooleanFilter(field_name=field_name, value=value) if value is not None else None
+
+    return _build
 
 
 def _normalize_param_prefix(clean_prefix: str) -> str:
@@ -1273,17 +1078,4 @@ def _create_filter_aggregate_function(
 
 
 def _aggregate_filters(keys: tuple[str, ...], **kwargs: Any) -> list[FilterTypes]:
-    filters: list[FilterTypes] = []
-    for key in keys:
-        value = kwargs.get(key)
-        if value is None:
-            continue
-        if isinstance(value, list):
-            filters.extend(cast("list[FilterTypes]", value))
-            continue
-        if isinstance(value, SearchFilter) and (value.field_name is None or value.value is None):  # pyright: ignore[reportUnnecessaryComparison]
-            continue  # type: ignore[unreachable]
-        if isinstance(value, OrderByFilter) and value.field_name is None:
-            continue  # type: ignore[unreachable]
-        filters.append(value)
-    return filters
+    return cast("list[FilterTypes]", aggregate_filter_values(kwargs.get(key) for key in keys))

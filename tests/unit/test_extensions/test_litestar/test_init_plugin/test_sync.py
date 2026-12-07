@@ -124,7 +124,7 @@ async def test_create_all(monkeypatch: MonkeyPatch) -> None:
 def test_before_send_handler_success_response(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler=autocommit_before_send_handler)
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -140,7 +140,7 @@ def test_before_send_handler_success_response(create_scope: Callable[..., Scope]
 def test_before_send_handler_success_response_autocommit(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler="autocommit")
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -156,7 +156,7 @@ def test_before_send_handler_success_response_autocommit(create_scope: Callable[
 def test_before_send_handler_error_response(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler=autocommit_before_send_handler)
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -176,7 +176,7 @@ def test_autocommit_handler_maker_redirect_response(create_scope: Callable[..., 
         connection_string="sqlite://",
         before_send_handler=autocommit_redirect_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -196,7 +196,7 @@ def test_autocommit_handler_maker_commit_statuses(create_scope: Callable[..., Sc
         connection_string="sqlite://",
         before_send_handler=custom_autocommit_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -216,7 +216,7 @@ def test_autocommit_handler_maker_rollback_statuses(create_scope: Callable[..., 
         connection_string="sqlite://",
         before_send_handler=custom_autocommit_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -468,7 +468,7 @@ def test_autocommit_handler_rollback_failure_still_closes(create_scope: Callable
         connection_string="sqlite://",
         before_send_handler=autocommit_before_send_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     mock_session.rollback.side_effect = RuntimeError("rollback failed")
     http_scope = create_scope(app=app)
@@ -484,15 +484,20 @@ def test_autocommit_handler_rollback_failure_still_closes(create_scope: Callable
     mock_session.close.assert_called_once()
 
 
-def test_autocommit_handler_commit_failure_does_not_crash(create_scope: Callable[..., Scope]) -> None:
-    """Verify commit failure is caught and does not crash the handler."""
+def test_autocommit_handler_commit_failure_propagates_and_closes(
+    create_scope: Callable[..., Scope],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify commit failure logs at ERROR, rolls back, closes the session, and re-raises."""
+    import logging
+
     from advanced_alchemy.extensions.litestar.plugins.init.config.sync import autocommit_before_send_handler
 
     config = SQLAlchemySyncConfig(
         connection_string="sqlite://",
         before_send_handler=autocommit_before_send_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)])
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
     mock_session = MagicMock(spec=Session)
     mock_session.commit.side_effect = RuntimeError("commit failed")
     http_scope = create_scope(app=app)
@@ -502,7 +507,12 @@ def test_autocommit_handler_commit_failure_does_not_crash(create_scope: Callable
         "status": 200,
         "headers": {},
     }
-    # Should not raise - the exception is caught
-    autocommit_before_send_handler(http_response_start, http_scope)
+    with (
+        caplog.at_level(logging.ERROR, logger="advanced_alchemy.extensions.litestar"),
+        pytest.raises(RuntimeError, match="commit failed"),
+    ):
+        autocommit_before_send_handler(http_response_start, http_scope)
     mock_session.commit.assert_called_once()
+    mock_session.rollback.assert_called_once()
     mock_session.close.assert_called_once()
+    assert any("Session commit failed" in rec.message for rec in caplog.records)

@@ -117,3 +117,33 @@ def test_litestar_package_dir_and_getattr() -> None:
 
     with pytest.raises(AttributeError, match="has no attribute"):
         _ = getattr(litestar_ext, "__non_existent_attribute__")
+
+
+def test_litestar_filters_deprecated_aliases_warn_every_access_at_caller() -> None:
+    """Deprecated Litestar filter aliases warn on every access without caching and point at the caller."""
+    import warnings
+
+    import advanced_alchemy.extensions.litestar.filters as litestar_filters
+    from advanced_alchemy.filters import BeforeAfterFilter, LimitOffsetFilter
+
+    for _ in range(2):
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always")
+            resolved = litestar_filters.BeforeAfter
+        assert resolved is BeforeAfterFilter
+        assert len(recorded) == 1
+        assert issubclass(recorded[0].category, DeprecationWarning)
+        assert "advanced_alchemy.extensions.litestar.filters.BeforeAfter" in str(recorded[0].message)
+        assert recorded[0].filename == __file__
+
+    assert "BeforeAfter" not in vars(litestar_filters)
+
+    with warnings.catch_warnings(record=True) as from_recorded:
+        warnings.simplefilter("always")
+        from advanced_alchemy.extensions.litestar.filters import LimitOffset
+
+    assert LimitOffset is LimitOffsetFilter
+    assert len(from_recorded) == 1
+    assert "advanced_alchemy.extensions.litestar.filters.LimitOffset" in str(from_recorded[0].message)
+    assert from_recorded[0].filename == __file__
+    assert "LimitOffset" not in vars(litestar_filters)

@@ -35,7 +35,12 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
-from advanced_alchemy.utils.dependencies import claim_unique_attr_key
+from advanced_alchemy.utils.dependencies import (
+    claim_unique_attr_key,
+    finalize_async_session,
+    finalize_sync_session_async,
+    should_commit_for_status,
+)
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 logger = logging.getLogger("advanced_alchemy.extensions.sanic")
@@ -271,30 +276,10 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             response (sanic.response.BaseHTTPResponse):
                 The outgoing HTTP response.
         """
-        should_commit = (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
-            self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
-        )
+        should_commit = should_commit_for_status(self.commit_mode, response.status)
         try:
-            if should_commit:
-                try:
-                    await session.commit()
-                except Exception:
-                    logger.exception("Session commit failed during response handling")
-                    try:
-                        await session.rollback()
-                    except Exception:
-                        logger.debug("Session rollback failed after commit error", exc_info=True)
-                    raise
-            else:
-                try:
-                    await session.rollback()
-                except Exception:
-                    logger.debug("Session rollback failed during cleanup", exc_info=True)
+            await finalize_async_session(session, should_commit=should_commit, logger=logger)
         finally:
-            try:
-                await session.close()
-            except Exception:
-                logger.debug("Session close failed during cleanup", exc_info=True)
             self._clear_request_session(request)
 
     def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:
@@ -567,30 +552,15 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 The outgoing HTTP response.
         """
         loop = asyncio.get_event_loop()
-        should_commit = (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
-            self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
-        )
+        should_commit = should_commit_for_status(self.commit_mode, response.status)
         try:
-            if should_commit:
-                try:
-                    await loop.run_in_executor(None, session.commit)
-                except Exception:
-                    logger.exception("Session commit failed during response handling")
-                    try:
-                        await loop.run_in_executor(None, session.rollback)
-                    except Exception:
-                        logger.debug("Session rollback failed after commit error", exc_info=True)
-                    raise
-            else:
-                try:
-                    await loop.run_in_executor(None, session.rollback)
-                except Exception:
-                    logger.debug("Session rollback failed during cleanup", exc_info=True)
+            await finalize_sync_session_async(
+                session,
+                should_commit=should_commit,
+                logger=logger,
+                run_sync=lambda fn: loop.run_in_executor(None, fn),
+            )
         finally:
-            try:
-                await loop.run_in_executor(None, session.close)
-            except Exception:
-                logger.debug("Session close failed during cleanup", exc_info=True)
             self._clear_request_session(request)
 
     def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:

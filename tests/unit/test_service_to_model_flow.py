@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import datetime as dt
 import warnings
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Any, Generic, Optional, TypeVar, Union, cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -957,3 +959,232 @@ def test_service_model_type_binding_explicit_subclass_and_unbound_repo(
         pass
 
     assert _ChildWithInheritedRepo.repository_type is _CustomGenericRepo
+
+
+class _DataclassSchemaBase(DeclarativeBase):
+    pass
+
+
+class _DataclassSchemaBook(_DataclassSchemaBase):
+    __tablename__ = "to_schema_dataclass_book"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str]
+    pages: Mapped[int]
+
+
+@dataclass(frozen=True)
+class _BookRead:
+    id: int
+    title: str
+    label: str = field(default="book", init=False)
+
+
+@dataclass
+class _BookSummary:
+    title: str
+    edition: Optional[int] = None
+
+
+_DATACLASS_VALIDATED: list[str] = []
+
+
+@pytest.fixture
+def dataclass_schema_session() -> Iterator[Session]:
+    from sqlalchemy import create_engine
+
+    engine = create_engine("sqlite://")
+    _DataclassSchemaBase.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add_all(_DataclassSchemaBook(id=i, title=f"book {i}", pages=i * 100) for i in range(1, 6))
+        db.commit()
+        yield db
+    engine.dispose()
+
+
+@pytest.fixture(params=[True, False], ids=["msgspec", "no-msgspec"])
+def dataclass_msgspec_installed(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    monkeypatch.setattr("advanced_alchemy.service._util.MSGSPEC_INSTALLED", request.param)
+    return bool(request.param)
+
+
+def _schema_books(session: Session) -> list[_DataclassSchemaBook]:
+    from sqlalchemy import select
+
+    return list(session.scalars(select(_DataclassSchemaBook).order_by(_DataclassSchemaBook.id)))
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_single_item(dataclass_schema_session: Session) -> None:
+    from advanced_alchemy.service import ResultConverter
+
+    book = _schema_books(dataclass_schema_session)[0]
+    converted = ResultConverter().to_schema(book, schema_type=_BookRead)
+
+    assert converted == _BookRead(id=1, title="book 1")
+    assert converted.label == "book"
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_offset_page(dataclass_schema_session: Session) -> None:
+    from advanced_alchemy.filters import LimitOffsetFilter
+    from advanced_alchemy.service import OffsetPagination, ResultConverter
+
+    rows = _schema_books(dataclass_schema_session)[1:3]
+    page = ResultConverter().to_schema(rows, 5, filters=[LimitOffsetFilter(limit=2, offset=1)], schema_type=_BookRead)
+
+    assert isinstance(page, OffsetPagination)
+    assert page.items == [_BookRead(id=2, title="book 2"), _BookRead(id=3, title="book 3")]
+    assert (page.limit, page.offset, page.total) == (2, 1, 5)
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_cursor_page(dataclass_schema_session: Session) -> None:
+    from sqlalchemy import select
+
+    from advanced_alchemy.filters import CursorFilter
+    from advanced_alchemy.service import CursorPagination, ResultConverter
+
+    cursor_filter = CursorFilter([("id", "asc")], 2)
+    rows = list(
+        dataclass_schema_session.scalars(
+            cursor_filter.append_to_statement(select(_DataclassSchemaBook), _DataclassSchemaBook)
+        )
+    )
+
+    page = ResultConverter().to_schema(rows, filters=[cursor_filter], schema_type=_BookRead, pagination_type="cursor")
+
+    assert isinstance(page, CursorPagination)
+    assert page.items == [_BookRead(id=1, title="book 1"), _BookRead(id=2, title="book 2")]
+    assert page.has_next is True
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_rows_mappings_and_dicts(dataclass_schema_session: Session) -> None:
+    from sqlalchemy import select
+
+    from advanced_alchemy.service import ResultConverter
+
+    rows: list[Any] = list(
+        dataclass_schema_session.execute(
+            select(_DataclassSchemaBook.id, _DataclassSchemaBook.title).where(_DataclassSchemaBook.id == 4)
+        ).all()
+    )
+    mapping = (
+        dataclass_schema_session.execute(
+            select(_DataclassSchemaBook.id, _DataclassSchemaBook.title).where(_DataclassSchemaBook.id == 5)
+        )
+        .mappings()
+        .one()
+    )
+    converter = ResultConverter()
+
+    assert converter.to_schema(rows, schema_type=_BookRead).items == [_BookRead(id=4, title="book 4")]
+    assert converter.to_schema(mapping, schema_type=_BookRead) == _BookRead(id=5, title="book 5")
+    assert converter.to_schema({"id": 6, "title": "book 6", "pages": 600}, schema_type=_BookRead) == _BookRead(
+        id=6, title="book 6"
+    )
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_missing_optional_field_uses_default(dataclass_schema_session: Session) -> None:
+    from advanced_alchemy.service import ResultConverter
+
+    book = _schema_books(dataclass_schema_session)[0]
+    assert ResultConverter().to_schema(book, schema_type=_BookSummary) == _BookSummary(title="book 1")
+
+
+def test_to_schema_dataclass_expired_attributes_load_without_msgspec(
+    dataclass_schema_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from advanced_alchemy.service import ResultConverter
+
+    monkeypatch.setattr("advanced_alchemy.service._util.MSGSPEC_INSTALLED", False)
+    book = _schema_books(dataclass_schema_session)[0]
+    dataclass_schema_session.expire(book)
+
+    assert ResultConverter().to_schema(book, schema_type=_BookRead) == _BookRead(id=1, title="book 1")
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_pydantic_dataclass_runs_validators(dataclass_schema_session: Session) -> None:
+    from pydantic import field_validator
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+    from advanced_alchemy.service import ResultConverter
+
+    @pydantic_dataclass
+    class _BookValidated:
+        id: int
+        title: str
+
+        @field_validator("title")
+        @classmethod
+        def shout(cls, value: str) -> str:
+            _DATACLASS_VALIDATED.append(value)
+            return value.upper()
+
+    rows = _schema_books(dataclass_schema_session)[:2]
+    converter = ResultConverter()
+    _DATACLASS_VALIDATED.clear()
+
+    single = converter.to_schema(rows[0], schema_type=_BookValidated)
+    page = converter.to_schema(rows, schema_type=_BookValidated)
+
+    assert single == _BookValidated(id=1, title="BOOK 1")
+    assert page.items == [_BookValidated(id=1, title="BOOK 1"), _BookValidated(id=2, title="BOOK 2")]
+    assert _DATACLASS_VALIDATED[:3] == ["book 1", "book 1", "book 2"]
+
+
+def test_to_schema_unsupported_schema_type_is_rejected(dataclass_schema_session: Session) -> None:
+    from advanced_alchemy.exceptions import AdvancedAlchemyError
+    from advanced_alchemy.service import ResultConverter
+
+    class _NotASchema:
+        pass
+
+    book = _schema_books(dataclass_schema_session)[0]
+    schema_type: Any = _NotASchema
+
+    with pytest.raises(AdvancedAlchemyError, match="dataclass"):
+        ResultConverter().to_schema(book, schema_type=schema_type)
+
+
+def test_pydantic_dataclass_to_schema_nested_orm_from_attributes() -> None:
+    """Pydantic dataclass to_schema validates nested ORM objects via from_attributes=True."""
+    from pydantic import BaseModel
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+    from pydantic.dataclasses import rebuild_dataclass
+
+    from advanced_alchemy.service import ResultConverter
+
+    class NestedChild(BaseModel):
+        label: str
+
+    @pydantic_dataclass
+    class ParentSchema:
+        id: int
+        child: NestedChild
+
+    rebuild_dataclass(cast("Any", ParentSchema), _types_namespace={"NestedChild": NestedChild})
+
+    class _OrmChild:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+    class _OrmParent:
+        def __init__(self, id_: int, child: _OrmChild) -> None:
+            self.id = id_
+            self.child = child
+
+    converter = ResultConverter()
+    parent_one: Any = _OrmParent(1, _OrmChild("a"))
+    parent_list: Any = [_OrmParent(1, _OrmChild("a")), _OrmParent(2, _OrmChild("b"))]
+    single = converter.to_schema(parent_one, schema_type=ParentSchema)
+    assert single == ParentSchema(id=1, child=NestedChild(label="a"))
+
+    page = converter.to_schema(parent_list, schema_type=ParentSchema)
+    assert page.items == [
+        ParentSchema(id=1, child=NestedChild(label="a")),
+        ParentSchema(id=2, child=NestedChild(label="b")),
+    ]

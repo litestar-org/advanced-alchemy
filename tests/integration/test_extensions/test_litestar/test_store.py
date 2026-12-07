@@ -6,17 +6,22 @@ work correctly across all supported database backends.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import AsyncGenerator, Generator
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional, Union
 
 import pytest
+import time_machine
+from litestar.exceptions import ImproperlyConfiguredException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
 from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar.store import SQLAlchemyStore, StoreModelMixin
+from advanced_alchemy.types import DateTimeUTC
 from tests.integration.helpers import async_clean_tables, clean_tables
 
 if TYPE_CHECKING:
@@ -480,3 +485,78 @@ async def test_store_renew_functionality(
     expires_time = await async_store.expires_in(key)
     assert expires_time is not None
     assert expires_time > 6000  # Should be close to 7200 seconds (renewed time)
+
+
+class _CleanupStoreModel(StoreModelMixin):
+    __tablename__ = "cleanup_store"
+
+    expires_at: Mapped[Optional[dt.datetime]] = mapped_column(  # type: ignore[assignment]
+        DateTimeUTC(), nullable=True, index=True
+    )
+
+
+@pytest.fixture(params=["sync", "async"])
+async def cleanup_config(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> AsyncGenerator[Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig], None]:
+    config: Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig]
+    if request.param == "async":
+        config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{tmp_path / 'store.db'}")
+        async with config.get_engine().begin() as connection:
+            await connection.run_sync(_CleanupStoreModel.__table__.create)
+        yield config
+        await config.get_engine().dispose()
+    else:
+        config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{tmp_path / 'store.db'}")
+        _CleanupStoreModel.__table__.create(config.get_engine())
+        yield config
+        config.get_engine().dispose()
+
+
+@pytest.mark.xdist_group("sqlite")
+@pytest.mark.parametrize("namespace", ["LITESTAR", "sessions", "sessions_nested"])
+async def test_delete_expired_preserves_other_entries(
+    cleanup_config: Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig], namespace: str
+) -> None:
+    now = dt.datetime(2026, 9, 7, tzinfo=dt.timezone.utc)
+    rows = [
+        _CleanupStoreModel(
+            key="expired", namespace=namespace, value=b"expired", expires_at=now - dt.timedelta(seconds=1)
+        ),
+        _CleanupStoreModel(key="boundary", namespace=namespace, value=b"boundary", expires_at=now),
+        _CleanupStoreModel(key="live", namespace=namespace, value=b"live", expires_at=now + dt.timedelta(hours=1)),
+        _CleanupStoreModel(key="permanent", namespace=namespace, value=b"permanent", expires_at=None),
+        _CleanupStoreModel(key="other", namespace="other", value=b"other", expires_at=now),
+        _CleanupStoreModel(key="nested", namespace=f"{namespace}_child", value=b"nested", expires_at=now),
+    ]
+    if isinstance(cleanup_config, SQLAlchemyAsyncConfig):
+        async with cleanup_config.get_session() as session:
+            session.add_all(rows)
+            await session.commit()
+    else:
+        with cleanup_config.get_session() as session:
+            session.add_all(rows)
+            session.commit()
+
+    store = SQLAlchemyStore(config=cleanup_config, model=_CleanupStoreModel, namespace=namespace)
+    with time_machine.travel(now, tick=False):
+        await store.delete_expired()
+        await store.delete_expired()
+
+    statement = select(_CleanupStoreModel.key)
+    if isinstance(cleanup_config, SQLAlchemyAsyncConfig):
+        async with cleanup_config.get_session() as session:
+            remaining_keys = set((await session.execute(statement)).scalars())
+    else:
+        with cleanup_config.get_session() as session:
+            remaining_keys = set(session.execute(statement).scalars())
+    assert remaining_keys == {"live", "permanent", "other", "nested"}
+
+
+@pytest.mark.xdist_group("sqlite")
+async def test_delete_expired_requires_namespace(
+    cleanup_config: Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig],
+) -> None:
+    store = SQLAlchemyStore(config=cleanup_config, model=_CleanupStoreModel, namespace=None)
+    with pytest.raises(ImproperlyConfiguredException, match="No namespace configured"):
+        await store.delete_expired()

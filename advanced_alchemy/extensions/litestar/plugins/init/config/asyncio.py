@@ -23,6 +23,7 @@ from advanced_alchemy.extensions.litestar.plugins.init.config.common import (
 from advanced_alchemy.extensions.litestar.plugins.init.config.engine import EngineConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async
+from advanced_alchemy.utils.dependencies import finalize_async_session
 
 logger = logging.getLogger("advanced_alchemy.extensions.litestar")
 
@@ -113,22 +114,27 @@ def autocommit_handler_maker(
             scope: An ASGI-``litestar.types.Scope``
         """
         session = cast("Optional[AsyncSession]", get_aa_scope_state(scope, session_scope_key))
+        if session is None:
+            return
+        should_close = message["type"] in SESSION_TERMINUS_ASGI_EVENTS
         try:
-            if session is not None and message["type"] == HTTP_RESPONSE_START:
-                if (message["status"] in commit_range or message["status"] in extra_commit_statuses) and message[
-                    "status"
-                ] not in extra_rollback_statuses:
-                    await session.commit()
-                else:
-                    await session.rollback()
-        except Exception:
-            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
-        finally:
-            if session and message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
+            if message["type"] == HTTP_RESPONSE_START:
+                should_commit = (
+                    message["status"] in commit_range or message["status"] in extra_commit_statuses
+                ) and message["status"] not in extra_rollback_statuses
+                await finalize_async_session(
+                    session,
+                    should_commit=should_commit,
+                    logger=logger,
+                    close=should_close,
+                )
+            elif should_close:
                 try:
                     await session.close()
                 except Exception:
                     logger.debug("Session close failed during cleanup", exc_info=True)
+        finally:
+            if should_close:
                 delete_aa_scope_state(scope, session_scope_key)
 
     return handler

@@ -20,7 +20,12 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
-from advanced_alchemy.utils.dependencies import claim_unique_attr_key
+from advanced_alchemy.utils.dependencies import (
+    claim_unique_attr_key,
+    finalize_async_session,
+    finalize_sync_session_async,
+    should_commit_for_status,
+)
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 if TYPE_CHECKING:
@@ -94,8 +99,12 @@ class SessionMiddleware:
             nonlocal status_code, response_started
             if message["type"] == "http.response.start":
                 status_code = message["status"]
-                response_started = True
                 setattr(request.state, f"{self.config.session_key}_response_status", status_code)
+                session = getattr(request.state, self.config.session_key, None)
+                is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
+                if session is not None and not is_generator_managed:
+                    await self._handle_session_cleanup(session, request, status_code)
+                response_started = True
             await send(message)
 
         exc_to_raise: Optional[BaseException] = None
@@ -109,7 +118,8 @@ class SessionMiddleware:
             session = getattr(request.state, self.config.session_key, None)
             is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
             if session is not None and not is_generator_managed:
-                await self._handle_session_cleanup(session, request, status_code)
+                cleanup_status = 500 if exc_to_raise is not None else status_code
+                await self._handle_session_cleanup(session, request, cleanup_status)
 
         if exc_to_raise is not None:
             raise exc_to_raise
@@ -117,31 +127,20 @@ class SessionMiddleware:
     async def _handle_session_cleanup(
         self, session: Any, request: "Request", status_code: int
     ) -> None:  # pragma: no cover
-        """Clean up a non-generator-managed session after the response."""
+        """Clean up a non-generator-managed session before response headers are sent or on exit."""
         config = self.config
-        should_commit = (config.commit_mode == "autocommit" and 200 <= status_code < 300) or (  # noqa: PLR2004
-            config.commit_mode == "autocommit_include_redirect" and 200 <= status_code < 400  # noqa: PLR2004
-        )
+        should_commit = should_commit_for_status(config.commit_mode, status_code)
         try:
             if isinstance(config, SQLAlchemyAsyncConfig):
-                if should_commit:
-                    await session.commit()
-                else:
-                    await session.rollback()
-            elif should_commit:
-                await run_in_threadpool(session.commit)
+                await finalize_async_session(session, should_commit=should_commit, logger=logger)
             else:
-                await run_in_threadpool(session.rollback)
-        except Exception:
-            logger.debug("Session commit/rollback failed during middleware cleanup", exc_info=True)
+                await finalize_sync_session_async(
+                    session,
+                    should_commit=should_commit,
+                    logger=logger,
+                    run_sync=run_in_threadpool,
+                )
         finally:
-            try:
-                if isinstance(config, SQLAlchemyAsyncConfig):
-                    await session.close()
-                else:
-                    await run_in_threadpool(session.close)
-            except Exception:
-                logger.debug("Session close failed during middleware cleanup", exc_info=True)
             with contextlib.suppress(AttributeError, KeyError):
                 delattr(request.state, config.session_key)
 
@@ -268,20 +267,10 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             request: The incoming HTTP request.
             response: The outgoing HTTP response.
         """
+        should_commit = should_commit_for_status(self.commit_mode, response.status_code)
         try:
-            if (self.commit_mode == "autocommit" and 200 <= response.status_code < 300) or (  # noqa: PLR2004
-                self.commit_mode == "autocommit_include_redirect" and 200 <= response.status_code < 400  # noqa: PLR2004
-            ):
-                await session.commit()
-            else:
-                await session.rollback()
-        except Exception:
-            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+            await finalize_async_session(session, should_commit=should_commit, logger=logger)
         finally:
-            try:
-                await session.close()
-            except Exception:
-                logger.debug("Session close failed during cleanup", exc_info=True)
             with contextlib.suppress(AttributeError, KeyError):
                 delattr(request.state, self.session_key)
 
@@ -429,20 +418,15 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             request: The incoming HTTP request.
             response: The outgoing HTTP response.
         """
+        should_commit = should_commit_for_status(self.commit_mode, response.status_code)
         try:
-            if (self.commit_mode == "autocommit" and 200 <= response.status_code < 300) or (  # noqa: PLR2004
-                self.commit_mode == "autocommit_include_redirect" and 200 <= response.status_code < 400  # noqa: PLR2004
-            ):
-                await run_in_threadpool(session.commit)
-            else:
-                await run_in_threadpool(session.rollback)
-        except Exception:
-            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+            await finalize_sync_session_async(
+                session,
+                should_commit=should_commit,
+                logger=logger,
+                run_sync=run_in_threadpool,
+            )
         finally:
-            try:
-                await run_in_threadpool(session.close)
-            except Exception:
-                logger.debug("Session close failed during cleanup", exc_info=True)
             with contextlib.suppress(AttributeError, KeyError):
                 delattr(request.state, self.session_key)
 

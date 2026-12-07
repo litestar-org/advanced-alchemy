@@ -5,12 +5,13 @@ These primitives are framework-agnostic and reused by framework
 """
 
 import datetime as dt
+import logging
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Final, Literal, NamedTuple, Optional, Union, cast
+from typing import Annotated, Any, Final, Literal, NamedTuple, Optional, Union, cast
 from uuid import UUID
 
 from sqlalchemy import inspect
@@ -19,11 +20,12 @@ from sqlalchemy.types import Enum as SAEnum
 from sqlalchemy.types import Float as SAFloat
 from typing_extensions import NotRequired, TypeAlias, TypedDict, TypeGuard
 
-from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.exceptions import ImproperConfigurationError, InvalidCursorError
 from advanced_alchemy.filters import (
     ComparisonFilter,
     CursorFilter,
     CursorKey,
+    FilterSet,
     InCollectionFilter,
     NotNullFilter,
     NullFilter,
@@ -48,13 +50,21 @@ __all__ = (
     "FilterFieldSpec",
     "FilterFieldsSpec",
     "FilterOperator",
+    "aggregate_filter_values",
     "build_field_filter",
     "build_field_filters",
     "build_order_by_filters",
     "claim_unique_attr_key",
+    "create_cursor_filter_provider",
     "create_field_filter_provider",
+    "create_filterset_dependency",
+    "create_single_param_filter_provider",
     "filter_cache_key",
+    "filter_field_group_slug",
     "filter_parameter_type",
+    "finalize_async_session",
+    "finalize_sync_session",
+    "finalize_sync_session_async",
     "group_filter_fields",
     "make_hashable",
     "normalize_choice_field_types",
@@ -66,6 +76,7 @@ __all__ = (
     "resolve_filter_aliases",
     "resolve_filter_fields",
     "resolve_pagination_bounds",
+    "should_commit_for_status",
 )
 
 HashableValue = Union[str, int, float, bool, None]
@@ -1133,3 +1144,375 @@ def claim_unique_attr_key(target: Any, key: str) -> str:
             return key
         key = f"{key}_{i}"
         i += 1
+
+
+def should_commit_for_status(commit_mode: str, status_code: int) -> bool:
+    """Return whether ``status_code`` should trigger a commit under ``commit_mode``."""
+    return (commit_mode == "autocommit" and 200 <= status_code < 300) or (  # noqa: PLR2004
+        commit_mode == "autocommit_include_redirect" and 200 <= status_code < 400  # noqa: PLR2004
+    )
+
+
+async def finalize_async_session(
+    session: Any,
+    *,
+    should_commit: bool,
+    logger: logging.Logger,
+    close: bool = True,
+) -> None:
+    """Commit or roll back an async session and optionally close it.
+
+    Commit errors on successful responses are logged at ``ERROR``, rolled back,
+    and re-raised so callers do not receive a silent success response. Rollback
+    and close errors during cleanup are logged at ``DEBUG`` so they never mask
+    an upstream handler exception.
+    """
+    try:
+        if should_commit:
+            try:
+                await session.commit()
+            except Exception:
+                logger.exception("Session commit failed during response handling")
+                try:
+                    await session.rollback()
+                except Exception:
+                    logger.debug("Session rollback failed after commit error", exc_info=True)
+                raise
+        else:
+            try:
+                await session.rollback()
+            except Exception:
+                logger.debug("Session rollback failed during cleanup", exc_info=True)
+    finally:
+        if close:
+            try:
+                await session.close()
+            except Exception:
+                logger.debug("Session close failed during cleanup", exc_info=True)
+
+
+def finalize_sync_session(
+    session: Any,
+    *,
+    should_commit: bool,
+    logger: logging.Logger,
+    close: bool = True,
+) -> None:
+    """Commit or roll back a sync session and optionally close it.
+
+    Commit errors on successful responses are logged at ``ERROR``, rolled back,
+    and re-raised so callers do not receive a silent success response. Rollback
+    and close errors during cleanup are logged at ``DEBUG`` so they never mask
+    an upstream handler exception.
+    """
+    try:
+        if should_commit:
+            try:
+                session.commit()
+            except Exception:
+                logger.exception("Session commit failed during response handling")
+                try:
+                    session.rollback()
+                except Exception:
+                    logger.debug("Session rollback failed after commit error", exc_info=True)
+                raise
+        else:
+            try:
+                session.rollback()
+            except Exception:
+                logger.debug("Session rollback failed during cleanup", exc_info=True)
+    finally:
+        if close:
+            try:
+                session.close()
+            except Exception:
+                logger.debug("Session close failed during cleanup", exc_info=True)
+
+
+async def finalize_sync_session_async(
+    session: Any,
+    *,
+    should_commit: bool,
+    logger: logging.Logger,
+    run_sync: Callable[[Callable[[], Any]], Awaitable[Any]],
+    close: bool = True,
+) -> None:
+    """Finalize a sync session off the event loop via ``run_sync``."""
+    try:
+        if should_commit:
+            try:
+                await run_sync(session.commit)
+            except Exception:
+                logger.exception("Session commit failed during response handling")
+                try:
+                    await run_sync(session.rollback)
+                except Exception:
+                    logger.debug("Session rollback failed after commit error", exc_info=True)
+                raise
+        else:
+            try:
+                await run_sync(session.rollback)
+            except Exception:
+                logger.debug("Session rollback failed during cleanup", exc_info=True)
+    finally:
+        if close:
+            try:
+                await run_sync(session.close)
+            except Exception:
+                logger.debug("Session close failed during cleanup", exc_info=True)
+
+
+def filter_field_group_slug(rel_path: tuple[str, ...], local_field: str) -> str:
+    """Build a collision-free identifier slug for a local or relationship field filter group."""
+    return "rel_" + "_".join(f"{len(part)}_{part}" for part in rel_path) if rel_path else f"col_{local_field}"
+
+
+def aggregate_filter_values(values: Iterable[Any]) -> list[Any]:
+    """Flatten filter dependency results while dropping ``None`` and empty search/sort placeholders."""
+    filters: list[Any] = []
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, list):
+            filters.extend(cast("list[Any]", value))  # type: ignore[redundant-cast]
+            continue
+        if isinstance(value, SearchFilter) and (value.field_name is None or value.value is None):  # pyright: ignore[reportUnnecessaryComparison]
+            continue  # type: ignore[unreachable]
+        if isinstance(value, OrderByFilter) and value.field_name is None:
+            continue  # type: ignore[unreachable]
+        filters.append(value)
+    return filters
+
+
+def create_single_param_filter_provider(
+    *,
+    param_name: str,
+    query_annotation: Any,
+    return_annotation: Any,
+    builder: Callable[[Any], Any],
+    provider_name: str,
+) -> Callable[..., Any]:
+    """Construct a signatured single-parameter filter dependency callable."""
+    import inspect as py_inspect
+
+    def provide_filter(*args: Any, **kwargs: Any) -> Any:
+        raw_value = args[0] if args else kwargs.get(param_name)
+        return builder(raw_value)
+
+    provide_filter.__name__ = provider_name
+    provide_filter.__signature__ = py_inspect.Signature(  # type: ignore[attr-defined]
+        parameters=[
+            py_inspect.Parameter(
+                name=param_name,
+                kind=py_inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                default=None,
+                annotation=query_annotation,
+            )
+        ],
+        return_annotation=return_annotation,
+    )
+    provide_filter.__annotations__ = {
+        param_name: query_annotation,
+        "return": return_annotation,
+    }
+    return provide_filter
+
+
+def create_filterset_dependency(
+    filterset_type: type[FilterSet[Any]],
+    *,
+    prefix: Optional[str],
+    query_param_factory: Callable[..., Any],
+    request_annotation: Any,
+    cursor_defaults_getter: Callable[[Any], Optional[CursorDefaults]],
+    error_factory: Callable[[Exception], Exception],
+) -> Callable[..., list[FilterSet[Any]]]:
+    """Build a framework-agnostic signatured ``FilterSet`` dependency callable."""
+    import inspect as py_inspect
+
+    config = filterset_type.filter_config()
+    _, max_pagination_size = resolve_pagination_bounds(config)
+    standard_config = dict(config)
+    standard_config.pop("filter_fields", None)
+    aliases = resolve_filter_aliases(
+        cast("FilterConfig", standard_config), prefix=prefix, model=filterset_type.model_type
+    )
+    parameters: list[py_inspect.Parameter] = []
+    annotations: dict[str, Any] = {}
+    entries: list[tuple[str, Any, Any]] = []
+    for spec in filterset_type.parameter_specs():
+        alias = f"{prefix.rstrip('_')}_{spec.param_name}" if prefix else spec.param_name
+        entries.append((spec.param_name, filter_parameter_type(spec), query_param_factory(alias)))
+    pagination_type = config.get("pagination_type")
+    if pagination_type:
+        entries.extend(
+            [
+                ("cursor", Optional[str], query_param_factory(aliases.get("cursor", "cursor")))
+                if pagination_type == "cursor"
+                else ("page", Optional[int], query_param_factory(aliases.get("current_page", "currentPage"), ge=1)),
+                (
+                    "pageSize",
+                    Optional[int],
+                    query_param_factory(aliases.get("page_size", "pageSize"), ge=1, le=max_pagination_size),
+                ),
+            ]
+        )
+    if config.get("sort_fields") or config.get("sort_field"):
+        entries.extend(
+            [
+                ("orderBy", Optional[list[str]], query_param_factory(aliases.get("order_by", "orderBy"))),
+                (
+                    "sortOrder",
+                    Optional[Literal["asc", "desc"]],
+                    query_param_factory(aliases.get("sort_order", "sortOrder")),
+                ),
+            ]
+        )
+    if config.get("search"):
+        entries.append(
+            ("searchString", Optional[str], query_param_factory(aliases.get("search_string", "searchString")))
+        )
+    for name, annotation, query_param in entries:
+        annotated = cast("Any", Annotated)[annotation, query_param]
+        annotations[name] = annotated
+        parameters.append(
+            py_inspect.Parameter(name, py_inspect.Parameter.KEYWORD_ONLY, annotation=annotated, default=None)
+        )
+    annotations["request"] = request_annotation
+    parameters.append(py_inspect.Parameter("request", py_inspect.Parameter.KEYWORD_ONLY, annotation=request_annotation))
+
+    def provide_filterset(*, request: Any, **kwargs: Any) -> list[FilterSet[Any]]:
+        try:
+            instance = filterset_type(
+                cursor_defaults=cursor_defaults_getter(request),
+                require_cursor_secret=True,
+                **{key: value for key, value in kwargs.items() if value is not None},
+            )
+            return [instance]  # noqa: TRY300
+        except (ValueError, TypeError) as exc:
+            raise error_factory(exc) from exc
+
+    provide_filterset.__name__ = f"provide_{filterset_type.__name__}"
+    provide_filterset.__annotations__ = {**annotations, "return": list[FilterSet[Any]]}
+    provide_filterset.__signature__ = py_inspect.Signature(parameters, return_annotation=list[FilterSet[Any]])  # type: ignore[attr-defined]
+    return provide_filterset
+
+
+def create_cursor_filter_provider(
+    settings: CursorSettings,
+    alias_for: Callable[[str], str],
+    default_size: int,
+    max_size: Optional[int],
+    *,
+    repeatable_order: bool,
+    query_param_factory: Callable[..., Any],
+    request_annotation: Any,
+    cursor_defaults_getter: Callable[[Any], Optional[CursorDefaults]],
+    error_factory: Callable[[Exception, str], Exception],
+    sort_order_param_kwargs: Optional[dict[str, Any]] = None,
+    size_param_description: Optional[str] = None,
+) -> Callable[..., CursorFilter]:
+    """Build a framework-agnostic signatured cursor pagination dependency callable."""
+    import inspect as py_inspect
+
+    cursor_alias = alias_for("cursor")
+    size_alias = alias_for("page_size")
+    cursor_param = query_param_factory(cursor_alias, description="Token from a previous page's cursor.")
+    size_kwargs: dict[str, Any] = {"ge": 1, "le": max_size}
+    if size_param_description is not None:
+        size_kwargs["description"] = size_param_description
+    size_param = query_param_factory(size_alias, **size_kwargs)
+
+    cursor_annotation: Any = cast("Any", Annotated)[Optional[str], cursor_param]
+    size_annotation: Any = cast("Any", Annotated)[int, size_param]
+    parameters: list[py_inspect.Parameter] = [
+        py_inspect.Parameter("request", py_inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=request_annotation),
+        py_inspect.Parameter(
+            "cursor", py_inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None, annotation=cursor_annotation
+        ),
+        py_inspect.Parameter(
+            "page_size", py_inspect.Parameter.POSITIONAL_OR_KEYWORD, default=default_size, annotation=size_annotation
+        ),
+    ]
+    annotations: dict[str, Any] = {
+        "request": request_annotation,
+        "cursor": cursor_annotation,
+        "page_size": size_annotation,
+    }
+
+    if settings.allowed_fields:
+        order_param = query_param_factory(
+            alias_for("order_by"),
+            description=f"Sort fields (prefix '-' for descending). Allowed: {', '.join(sorted(settings.allowed_fields))}",
+        )
+        sort_order_param = query_param_factory(alias_for("sort_order"), **(sort_order_param_kwargs or {}))
+        order_value_type: Any = Optional[list[str]] if repeatable_order else Optional[str]
+        order_annotation: Any = cast("Any", Annotated)[order_value_type, order_param]
+        sort_order_annotation: Any = cast("Any", Annotated)[Optional[SortOrder], sort_order_param]
+        parameters.extend(
+            [
+                py_inspect.Parameter(
+                    "order_by", py_inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None, annotation=order_annotation
+                ),
+                py_inspect.Parameter(
+                    "sort_order",
+                    py_inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    default=None,
+                    annotation=sort_order_annotation,
+                ),
+            ]
+        )
+        annotations["order_by"] = order_annotation
+        annotations["sort_order"] = sort_order_annotation
+
+    def _build(
+        request: Any,
+        cursor: Optional[str],
+        page_size: int,
+        order_by: Union[str, list[str], None],
+        sort_order: Optional[SortOrder],
+    ) -> CursorFilter:
+        try:
+            return settings.build(
+                cursor=cursor,
+                page_size=page_size,
+                order_by=order_by,
+                sort_order=sort_order,
+                defaults=cursor_defaults_getter(request),
+                require_secret=True,
+            )
+        except InvalidCursorError as exc:
+            raise error_factory(exc, cursor_alias) from exc
+        except ValueError as exc:
+            raise error_factory(exc, alias_for("order_by")) from exc
+
+    provider: Callable[..., CursorFilter]
+    if settings.allowed_fields:
+
+        def provide_cursor_pagination_ordered(
+            request: Any,
+            cursor: Optional[str] = None,
+            page_size: int = default_size,
+            order_by: Union[str, list[str], None] = None,
+            sort_order: Optional[SortOrder] = None,
+        ) -> CursorFilter:
+            return _build(request, cursor, page_size, order_by, sort_order)
+
+        provide_cursor_pagination_ordered.__name__ = (
+            "provide_cursor_pagination_multi_ordered" if repeatable_order else "provide_cursor_pagination_ordered"
+        )
+        provider = provide_cursor_pagination_ordered
+    else:
+
+        def provide_cursor_pagination(
+            request: Any,
+            cursor: Optional[str] = None,
+            page_size: int = default_size,
+        ) -> CursorFilter:
+            return _build(request, cursor, page_size, None, None)
+
+        provider = provide_cursor_pagination
+
+    provider.__annotations__ = {**annotations, "return": CursorFilter}
+    provider.__signature__ = py_inspect.Signature(parameters, return_annotation=CursorFilter)  # type: ignore[attr-defined]
+    return provider
