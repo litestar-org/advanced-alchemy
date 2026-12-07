@@ -7,7 +7,7 @@ Advanced Alchemy includes column types for symmetric field encryption, password 
 Encrypted Text and Password Hashing
 -----------------------------------
 
-Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a secret later (like an API token), and ``PasswordHash`` when storing one-way user passwords:
+Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a secret later (like an API token), and ``PasswordHash`` when storing one-way user passwords. Omit ``key`` on the column definition and configure it via ``SQLAlchemyAsyncConfig(encryption_key=...)``, ``set_default_encryption_key(...)``, or the ``ADVANCED_ALCHEMY_ENCRYPTION_KEY`` environment variable so secrets stay out of model definitions and Alembic migrations:
 
 .. tab-set::
 
@@ -17,14 +17,20 @@ Use ``EncryptedString`` or ``EncryptedText`` when your app needs to decrypt a se
 
             from sqlalchemy.orm import Mapped, mapped_column
             from advanced_alchemy.base import BigIntBase
-            from advanced_alchemy.types import EncryptedString, EncryptedText
+            from advanced_alchemy.types import (
+                EncryptedString,
+                EncryptedText,
+                set_default_encryption_key,
+            )
+
+            set_default_encryption_key("my-secret-key")
 
 
             class SecretRecord(BigIntBase):
                 __tablename__ = "secret_record"
 
-                api_token: Mapped[str] = mapped_column(EncryptedString(key="my-secret-key"))
-                private_notes: Mapped[str] = mapped_column(EncryptedText(key="my-secret-key"))
+                api_token: Mapped[str] = mapped_column(EncryptedString())
+                private_notes: Mapped[str] = mapped_column(EncryptedText())
 
     .. tab-item:: Password Hashing
 
@@ -67,7 +73,7 @@ For multi-factor login flows, ``TOTPSecret`` encrypts authenticator app seeds (G
             class MfaEnrollment(BigIntBase):
                 __tablename__ = "mfa_enrollment"
 
-                seed: Mapped[str] = mapped_column(TOTPSecret(key="my-secret-key", issuer="ACME"))
+                seed: Mapped[str] = mapped_column(TOTPSecret(issuer="ACME"))
 
 
             provider = TOTPProvider(generate_totp_secret(), issuer="ACME")

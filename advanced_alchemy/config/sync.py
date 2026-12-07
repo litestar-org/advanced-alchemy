@@ -54,7 +54,7 @@ class AlembicSyncConfig(GenericAlembicConfig):
     """
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(GenericSQLAlchemyConfig[Engine, Session, sessionmaker[Session]]):
     """Synchronous SQLAlchemy Configuration.
 
@@ -149,12 +149,16 @@ class SQLAlchemySyncConfig(GenericSQLAlchemyConfig[Engine, Session, sessionmaker
         from advanced_alchemy.routing import RoutingSyncSessionMaker
 
         if self.routing_config is not None:
-            routing_maker: Callable[[], Session] = RoutingSyncSessionMaker(
+            routing_maker = RoutingSyncSessionMaker(
                 routing_config=self.routing_config,
                 engine_config=self.engine_config_dict,
                 session_config=self.session_config_dict,
                 create_engine_callable=self.create_engine_callable,
             )
+            if self.encryption_key is not None:
+                for group_engines in routing_maker.engines.values():
+                    for eng in group_engines:
+                        self._register_engine_encryption_key(eng)
             self.session_maker = routing_maker
         else:
             self.session_maker = super().create_session_maker()

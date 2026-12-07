@@ -5,6 +5,21 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: redact encryption keys and credentials in repr, add engine-scoped lazy key resolution, and make vault mounting thread-safe
+        :type: bugfix
+        :pr: 899
+
+        Omits encryption keys from ``EncryptedString``, ``EncryptedText``, and
+        ``TOTPSecret`` ``repr()`` output and redacts credentials in SQLAlchemy and
+        routing config ``repr()`` output so secrets never appear in Alembic migrations
+        or logs, adds lazy key resolution via engine-scoped
+        ``SQLAlchemy*Config(encryption_key=...)``, ``set_default_encryption_key()``,
+        and ``ADVANCED_ALCHEMY_ENCRYPTION_KEY`` (raising on empty or missing explicit
+        environment variables and requiring a configured key for ``TOTPSecret``),
+        guards vault mounting and backend operations with a lock, and resolves
+        ``PGCryptoBackend`` passphrases per execution and dialect without leaking
+        stale passphrases across cached statements or engines.
+
     .. change:: read the StoredObject and FileObject backend key without a registry lookup
         :type: bugfix
         :pr: 882

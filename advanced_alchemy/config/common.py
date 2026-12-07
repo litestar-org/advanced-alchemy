@@ -1,5 +1,5 @@
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Optional, Union, cast
 
@@ -7,6 +7,7 @@ from typing_extensions import TypeVar
 
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.engine import EngineConfig
+from advanced_alchemy.config.routing import redact_connection_string
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.utils.dataclass import Empty, simple_asdict
 
@@ -117,7 +118,7 @@ class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT]):
     roll back the entire transaction, before each transaction is committed."""
 
 
-@dataclass
+@dataclass(repr=False)
 class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     """Common SQLAlchemy Configuration.
 
@@ -142,7 +143,7 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         :class:`sqlalchemy.orm.sessionmaker`
         :class:`sqlalchemy.ext.asyncio.async_sessionmaker`
     """
-    connection_string: "Optional[str]" = field(default=None)
+    connection_string: "Optional[str]" = field(default=None, repr=False)
     """Database connection string in one of the formats supported by SQLAlchemy.
 
     Notes:
@@ -210,12 +211,13 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     Takes precedence over :attr:`cache_config`. Useful when sharing a single cache manager across
     multiple configs.
     """
-    pagination_cursor_secret: "Union[str, bytes, None]" = None
+    pagination_cursor_secret: "Union[str, bytes, None]" = field(default=None, repr=False)
     """Key that signs cursor pagination tokens issued by Litestar and FastAPI filter dependencies.
 
     Applies to every filter dependency of the application that sets no secret of its own. When unset, the
     ``ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET`` and ``SECRET_KEY`` environment variables are used.
-    Configurations of one application must agree on the value.
+    Configurations of one application must agree on the value. Excluded from ``repr(config)`` so secrets
+    are never written to logs.
 
     .. seealso::
         :doc:`/usage/repositories/cursor_pagination`
@@ -224,6 +226,15 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     """Lifetime of cursor pagination tokens in seconds or as a ``timedelta``. ``None`` issues tokens that do not expire."""
     pagination_cursor_encrypted: "Optional[bool]" = None
     """Encrypt cursor pagination tokens so clients cannot read the key values."""
+    encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(default=None, repr=False)
+    """Optional engine-scoped encryption key for :class:`EncryptedString <advanced_alchemy.types.EncryptedString>`,
+    :class:`EncryptedText <advanced_alchemy.types.EncryptedText>`, and
+    :class:`TOTPSecret <advanced_alchemy.types.TOTPSecret>` columns.
+
+    When provided, the key is associated with the SQLAlchemy engine(s) created or managed by this
+    configuration so multiple configurations with different keys do not overwrite one another.
+    Excluded from ``repr(config)`` so secrets are never written to logs.
+    """
     _SESSION_SCOPE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
     """Internal counter for ensuring unique identification of session scope keys in the class."""
     _ENGINE_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
@@ -254,6 +265,22 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             self.cache_manager = CacheManager(self.cache_config)
         if self.cache_manager is not None:
             session_info["cache_manager"] = self.cache_manager
+
+        if self.encryption_key is not None and self.engine_instance is not None:
+            self._register_engine_encryption_key(self.engine_instance)
+
+    def __repr__(self) -> str:
+        parts: list[str] = []
+        for f in fields(self):
+            if f.name == "connection_string":
+                value = getattr(self, f.name)
+                redacted = redact_connection_string(value) if isinstance(value, str) else value
+                parts.append(f"{f.name}={redacted!r}")
+                continue
+            if not f.repr:
+                continue
+            parts.append(f"{f.name}={getattr(self, f.name)!r}")
+        return f"{type(self).__name__}({', '.join(parts)})"
 
     def __hash__(self) -> int:  # pragma: no cover
         return hash(
@@ -299,6 +326,7 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             :class:`sqlalchemy.engine.Engine` or :class:`sqlalchemy.ext.asyncio.AsyncEngine` instance used by the plugin.
         """
         if self.engine_instance:
+            self._register_engine_encryption_key(self.engine_instance)
             return self.engine_instance
 
         if self.connection_string is None:
@@ -312,6 +340,7 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             del engine_config["json_deserializer"]
             del engine_config["json_serializer"]
             self.engine_instance = self.create_engine_callable(self.connection_string, **engine_config)
+        self._register_engine_encryption_key(self.engine_instance)
         return self.engine_instance
 
     def create_session_maker(self) -> "Callable[[], SessionT]":  # pragma: no cover
@@ -328,6 +357,16 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             session_kws["bind"] = self.get_engine()
         self.session_maker = cast("Callable[[], SessionT]", self.session_maker_class(**session_kws))
         return self.session_maker
+
+    def _register_engine_encryption_key(self, engine: Any) -> None:
+        if self.encryption_key is None or engine is None:
+            return
+        sync_engine = getattr(engine, "sync_engine", engine)
+        dialect = getattr(sync_engine, "dialect", None)
+        if dialect is not None:
+            from advanced_alchemy.types.encrypted_string import register_dialect_encryption_key
+
+            register_dialect_encryption_key(dialect, self.encryption_key)
 
 
 @dataclass

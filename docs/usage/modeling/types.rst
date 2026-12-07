@@ -100,7 +100,7 @@ Examples by Type
 Storing Python Enums
 --------------------
 
-By default, SQLAlchemy's ``Enum`` persists member **names** (such as ``"ACTIVE"``). Pass ``values_callable`` when your database schema stores member **values** (such as ``"active"``), and set ``native_enum=False`` for portable ``VARCHAR`` constraints across backends:
+By default, SQLAlchemy's ``Enum`` persists member **names** (such as ``"PENDING"``). For ``StrEnum`` or ``(str, enum.Enum)`` classes, pass ``values_callable`` so the database stores member **values** (such as ``"pending"``) consistently with JSON APIs and Pydantic/msgspec schemas:
 
 .. code-block:: python
 
@@ -121,6 +121,15 @@ By default, SQLAlchemy's ``Enum`` persists member **names** (such as ``"ACTIVE"`
             sa.Enum(JobState, values_callable=lambda obj: [item.value for item in obj], native_enum=False),
             default=JobState.PENDING,
         )
+
+PostgreSQL Enum Best Practices
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Choose between portable ``VARCHAR`` enums and PostgreSQL native ``ENUM`` types based on how often your enum values change:
+
+* **Portable ``VARCHAR`` with ``CHECK`` constraint (``native_enum=False``)**: Preferred when enum values change frequently or when the same models target SQLite/MySQL alongside PostgreSQL. Adding or removing values does not require PostgreSQL ``ALTER TYPE`` DDL.
+* **Native PostgreSQL ``ENUM`` (``native_enum=True``, the default on PostgreSQL)**: Enforces strict database-level validation with compact 4-byte storage. Always supply a stable ``name`` (for example, ``sa.Enum(JobState, name="job_state", values_callable=lambda obj: [item.value for item in obj])``) so Alembic tracks a predictable type name.
+* **Automatic migration detection**: Alembic does not detect added or removed PostgreSQL ``ENUM`` values on its own. Advanced Alchemy automatically enables ``alembic-postgresql-enum`` detection for PostgreSQL connections when installed (included with the ``asyncpg``, ``psycopg``, and ``psycopg2`` extras); see :doc:`/usage/cli_commands` for configuration details.
 
 Related Guides
 --------------

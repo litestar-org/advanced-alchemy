@@ -3319,31 +3319,34 @@ async def test_mock_repository_partial_update_and_slug_mixin() -> None:
         pass
 
     ItemSlugRepo.__database_clear__()
-    service = ItemService(session=AsyncMock(spec=AsyncSession, bind=MagicMock()))
-    created = await service.create(
-        InMemoryFilterTestModel(
-            id=100,
-            name="Original Name",
-            slug="original-name",
-            category="preserved",
-            score=42,
-            is_active=True,
+    try:
+        service = ItemService(session=AsyncMock(spec=AsyncSession, bind=MagicMock()))
+        created = await service.create(
+            InMemoryFilterTestModel(
+                id=100,
+                name="Original Name",
+                slug="original-name",
+                category="preserved",
+                score=42,
+                is_active=True,
+            )
         )
-    )
-    assert created.category == "preserved"
+        assert created.category == "preserved"
 
-    updated = await service.update({"name": "Updated Name"}, item_id=100)
-    assert updated.id == 100
-    assert updated.name == "Updated Name"
-    assert updated.category == "preserved"
-    assert updated.score == 42
+        updated = await service.update({"name": "Updated Name"}, item_id=100)
+        assert updated.id == 100
+        assert updated.name == "Updated Name"
+        assert updated.category == "preserved"
+        assert updated.score == 42
 
-    by_slug = await service.repository.get_by_slug("original-name")
-    assert by_slug is not None
-    assert by_slug.id == 100
+        by_slug = await service.repository.get_by_slug("original-name")
+        assert by_slug is not None
+        assert by_slug.id == 100
 
-    next_slug = await service.repository.get_available_slug("Original Name")
-    assert next_slug != "original-name"
+        next_slug = await service.repository.get_available_slug("Original Name")
+        assert next_slug != "original-name"
+    finally:
+        ItemSlugRepo.__database_clear__()
 
 
 class CascadeParentModel(base.BigIntAuditBase, SlugKey):
@@ -4105,6 +4108,8 @@ async def test_mock_filter_expression_matches_sqlite(filter_: Any) -> None:
             session=AsyncMock(spec=AsyncSession, bind=MagicMock()), model_type=InMemoryFilterTestModel
         )
         try:
+            sync_repo.__database_clear__()
+            async_repo.__database_clear__()
             sync_repo.add_many([InMemoryFilterTestModel(**value) for value in values])
             await async_repo.add_many([InMemoryFilterTestModel(**value) for value in values])
             assert sorted(item.id for item in sync_repo.get_many(filter_)) == expected

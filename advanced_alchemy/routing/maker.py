@@ -230,6 +230,11 @@ class RoutingSyncSessionMaker:
         """
         return self._engines.get(self._routing_config.read_group, [])
 
+    @property
+    def engines(self) -> dict[str, list[Engine]]:
+        """Get all configured engines grouped by routing group name."""
+        return self._engines
+
     def close_all(self) -> None:
         """Close all engines and release connections.
 
@@ -404,6 +409,11 @@ class RoutingAsyncSessionMaker:
             List of replica database async engines.
         """
         return self._engines.get(self._routing_config.read_group, [])
+
+    @property
+    def engines(self) -> dict[str, list[AsyncEngine]]:
+        """Get all configured async engines grouped by routing group name."""
+        return self._engines
 
     async def close_all(self) -> None:
         """Close all engines and release connections.

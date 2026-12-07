@@ -121,6 +121,15 @@ Encryption & Password Hashing
     :no-inherited-members:
     :show-inheritance:
 
+.. py:data:: DEFAULT_ENCRYPTION_KEY_ENV
+    :type: str
+
+    Default environment variable name (``ADVANCED_ALCHEMY_ENCRYPTION_KEY``) consulted by encrypted column types when no explicit or default key is configured.
+
+.. autofunction:: advanced_alchemy.types.get_default_encryption_key
+
+.. autofunction:: advanced_alchemy.types.set_default_encryption_key
+
 .. autoclass:: advanced_alchemy.types.PasswordHash
     :no-members:
     :no-inherited-members:
