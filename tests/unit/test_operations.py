@@ -82,6 +82,20 @@ class TestOnConflictUpsert:
         assert upsert_stmt is not None
         assert hasattr(upsert_stmt, "on_duplicate_key_update")
 
+    def test_create_sqlite_upsert_compiles_on_conflict(self, sample_table: Table) -> None:
+        """SQLite ON CONFLICT upsert compiles with target columns and updates existing rows."""
+        dialect: Any = sqlite.dialect()  # type: ignore[no-untyped-call,unused-ignore]
+        upsert_stmt = OnConflictUpsert.create_upsert(
+            table=sample_table,
+            values={"key": "test_key", "namespace": "test_ns", "value": "test_value"},
+            conflict_columns=["key", "namespace"],
+            update_columns=["value"],
+            dialect_name="sqlite",
+        )
+        upsert_sql = str(upsert_stmt.compile(dialect=dialect))
+        assert 'ON CONFLICT ("key", namespace)' in upsert_sql
+        assert "DO UPDATE SET value = excluded.value" in upsert_sql
+
     def test_create_duckdb_upsert(self, sample_table: Table) -> None:
         """Test DuckDB ON CONFLICT upsert generation."""
         values = {"key": "test_key", "namespace": "test_ns", "value": "test_value"}

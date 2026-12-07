@@ -121,7 +121,7 @@ def create_dynamic_models(base_type: str = "uuid", worker_id: str = "master") ->
             __mapper_args__ = {"polymorphic_identity": f"uuid_slug_book_{worker_id}"}
 
             title: Mapped[str] = mapped_column(String(length=250))
-            slug: Mapped[str] = mapped_column(String(100), unique=True)
+            slug: Mapped[str] = mapped_column(String(100), unique=True, index=True)
 
         class IntegrationUUIDItem(BaseClass):  # type: ignore[valid-type,misc]
             """The Item domain object."""
@@ -137,7 +137,7 @@ def create_dynamic_models(base_type: str = "uuid", worker_id: str = "master") ->
             __tablename__ = f"uuid_tag_{worker_id}"
             __mapper_args__ = {"polymorphic_identity": f"uuid_tag_{worker_id}"}
 
-            name: Mapped[str] = mapped_column(String(length=50), unique=True)
+            name: Mapped[str] = mapped_column(String(length=50), unique=True, index=True)
 
         # Define association table for many-to-many relationship
         uuid_item_tag_table = Table(
@@ -259,7 +259,7 @@ def create_dynamic_models(base_type: str = "uuid", worker_id: str = "master") ->
             __mapper_args__ = {"polymorphic_identity": f"bigint_slug_book_{worker_id}"}
 
             title: Mapped[str] = mapped_column(String(length=250))
-            slug: Mapped[str] = mapped_column(String(100), unique=True)
+            slug: Mapped[str] = mapped_column(String(100), unique=True, index=True)
 
         class BigIntItem(BaseClass):  # type: ignore[valid-type,misc]
             """The Item domain object."""
@@ -275,7 +275,7 @@ def create_dynamic_models(base_type: str = "uuid", worker_id: str = "master") ->
             __tablename__ = f"bigint_tag_{worker_id}"
             __mapper_args__ = {"polymorphic_identity": f"bigint_tag_{worker_id}"}
 
-            name: Mapped[str] = mapped_column(String(length=50), unique=True)
+            name: Mapped[str] = mapped_column(String(length=50), unique=True, index=True)
 
         # Define association table for many-to-many relationship
         bigint_item_tag_table = Table(
@@ -677,9 +677,7 @@ async def bigint_schema_async(
 def supports_savepoints(engine: "Union[Engine, AsyncEngine]") -> bool:
     """Check if the database engine supports savepoints reliably."""
     dialect_name = engine.dialect.name.lower()
-    # SQLite and DuckDB don't support nested savepoints reliably
-    # Spanner doesn't support savepoints in our test scenario
-    return dialect_name not in ("sqlite", "duckdb", "spanner")
+    return not dialect_name.startswith(("sqlite", "duckdb", "spanner"))
 
 
 @pytest.fixture

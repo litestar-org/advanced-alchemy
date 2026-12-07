@@ -54,3 +54,58 @@ def test_guid_sqlite_round_trip_binary_and_hex() -> None:
     assert GUID(binary=False).process_bind_param(sample, sqlite_dialect) == sample.hex
     assert GUID(binary=True).process_result_value(sample.bytes, sqlite_dialect) == sample
     assert GUID(binary=False).process_result_value(sample.hex, sqlite_dialect) == sample
+
+
+def test_postgresql_column_types_compile() -> None:
+    """PostgreSQL compiles GUID, JsonB, Vector, and DateTimeUTC natively."""
+    from sqlalchemy import Column, MetaData, Table
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+
+    from advanced_alchemy.types import DateTimeUTC, JsonB, Vector
+
+    dialect: Any = postgresql.dialect()  # type: ignore[no-untyped-call,unused-ignore]
+    table = Table(
+        "pg_types_test",
+        MetaData(),
+        Column("id", GUID, primary_key=True),
+        Column("payload", JsonB, nullable=False),
+        Column("created_at", DateTimeUTC(fsp=6), nullable=False),
+        Column("embedding", Vector(3), nullable=False),
+    )
+    import importlib.util
+
+    ddl = str(CreateTable(table).compile(dialect=dialect))
+    assert "id UUID NOT NULL" in ddl
+    assert "payload JSONB NOT NULL" in ddl
+    assert "created_at TIMESTAMP WITH TIME ZONE NOT NULL" in ddl
+    if importlib.util.find_spec("pgvector") is not None:
+        assert "embedding VECTOR(3) NOT NULL" in ddl
+    else:
+        assert "embedding JSON NOT NULL" in ddl
+
+
+def test_sqlite_column_types_compile() -> None:
+    """SQLite compiles GUID, JsonB, and BigIntIdentity column types."""
+    from sqlalchemy import Column, MetaData, String, Table, insert
+    from sqlalchemy.schema import CreateTable
+
+    from advanced_alchemy.types import BigIntIdentity, JsonB
+
+    dialect: Any = sqlite.dialect()  # type: ignore[no-untyped-call,unused-ignore]
+    table = Table(
+        "sqlite_types_test",
+        MetaData(),
+        Column("id", BigIntIdentity, primary_key=True),
+        Column("external_id", GUID(binary=True), nullable=False),
+        Column("hex_id", GUID(binary=False), nullable=False),
+        Column("payload", JsonB, nullable=False),
+        Column("slug", String(100), unique=True, index=True),
+    )
+    ddl = str(CreateTable(table).compile(dialect=dialect))
+    assert "id INTEGER NOT NULL" in ddl
+    assert "external_id BINARY(16) NOT NULL" in ddl
+    assert "hex_id CHAR(32) NOT NULL" in ddl
+    assert "payload JSON NOT NULL" in ddl
+    returning_sql = str(insert(table).values(slug="alpha").returning(table.c.id).compile(dialect=dialect))
+    assert "RETURNING id" in returning_sql
