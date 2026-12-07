@@ -5,6 +5,14 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: let ExistsFilter propagate clause construction errors
+        :type: bugfix
+        :pr: 900
+        :issue: 888
+
+        Removes the broad exception fallback in :meth:`~advanced_alchemy.filters.ExistsFilter.get_exists_clause`
+        so invalid models or subquery construction errors propagate like ``NotExistsFilter``.
+
     .. change:: redact encryption keys and credentials in repr, add engine-scoped lazy key resolution, and make vault mounting thread-safe
         :type: bugfix
         :pr: 899
