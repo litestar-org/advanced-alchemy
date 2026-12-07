@@ -5,6 +5,19 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: add DuckDB native Vector type and distance comparators
+        :type: feature
+        :pr: 904
+
+        Compiles :class:`~advanced_alchemy.types.Vector` to native ``FLOAT[dim]``
+        arrays (or ``FLOAT[]`` lists when ``dim`` is omitted) on DuckDB and maps
+        ``cosine_distance``, ``l2_distance``, and ``max_inner_product`` to
+        DuckDB's native ``array_*`` and ``list_*`` vector distance functions.
+        Upgrade note: new DuckDB tables created with ``Vector`` now use native
+        ``FLOAT[dim]``/``FLOAT[]`` storage instead of ``JSON``; existing ``JSON``
+        columns remain readable as ``list[float]``, while distance comparators
+        require migrating existing columns to ``FLOAT[dim]``/``FLOAT[]``.
+
     .. change:: optimize filter, upsert, and listener hot paths and simplify internals
         :type: misc
         :pr: 903

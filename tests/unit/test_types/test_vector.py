@@ -299,3 +299,206 @@ def test_vector_subclass_repr_uses_subclass_name() -> None:
         pass
 
     assert repr(CustomVector(4)) == "CustomVector(dim=4, storage_format='FLOAT32')"
+
+
+def _duckdb_dialect() -> Any:
+    """Create a DuckDB SQLAlchemy dialect instance for unit testing."""
+    duckdb_engine = pytest.importorskip("duckdb_engine")
+    return duckdb_engine.Dialect()
+
+
+def test_vector_duckdb_ddl_compiles_fixed_and_unbounded() -> None:
+    """On DuckDB, ``Vector(dim)`` compiles to ``FLOAT[dim]`` and ``Vector()`` to ``FLOAT[]``."""
+    dialect = _duckdb_dialect()
+    assert Vector(3).compile(dialect=dialect) == "FLOAT[3]"
+    assert Vector(1536).compile(dialect=dialect) == "FLOAT[1536]"
+    assert Vector().compile(dialect=dialect) == "FLOAT[]"
+
+
+def test_vector_duckdb_distance_compilers() -> None:
+    """DuckDB distance comparators emit native array distance functions with typed casts."""
+    dialect = _duckdb_dialect()
+    column: Column[list[float]] = Column("embedding", Vector(3))
+
+    cosine_sql = str(column.cosine_distance([1.0, 2.0, 3.0]).compile(dialect=dialect))
+    assert "array_cosine_distance(" in cosine_sql
+    assert "CAST(" in cosine_sql
+    assert "FLOAT[3]" in cosine_sql
+
+    l2_sql = str(column.l2_distance([1.0, 2.0, 3.0]).compile(dialect=dialect))
+    assert "array_distance(" in l2_sql
+    assert "FLOAT[3]" in l2_sql
+
+    inner_sql = str(column.max_inner_product([1.0, 2.0, 3.0]).compile(dialect=dialect))
+    assert "array_negative_inner_product(" in inner_sql
+    assert "FLOAT[3]" in inner_sql
+
+
+def test_vector_duckdb_l1_distance_raises() -> None:
+    """DuckDB has no native L1 distance function and raises ``NotImplementedError``."""
+    dialect = _duckdb_dialect()
+    column: Column[list[float]] = Column("embedding", Vector(3))
+    with pytest.raises(NotImplementedError, match="DuckDB"):
+        str(column.l1_distance([1.0, 2.0, 3.0]).compile(dialect=dialect))
+
+
+@pytest.mark.parametrize("bad_dim", [0, -1, True, False])
+def test_vector_rejects_non_positive_or_bool_dim(bad_dim: Any) -> None:
+    """Vector validates that dim is None or a positive integer."""
+    with pytest.raises(ValueError, match="positive integer"):
+        Vector(bad_dim)
+
+
+def test_vector_duckdb_unbounded_distance_compiles_list_functions() -> None:
+    """Unbounded Vector() uses DuckDB list_* distance functions for FLOAT[] columns."""
+    dialect = _duckdb_dialect()
+    column: Column[list[float]] = Column("embedding", Vector())
+    assert "list_cosine_distance(" in str(column.cosine_distance([1.0, 0.0]).compile(dialect=dialect))
+    assert "list_distance(" in str(column.l2_distance([1.0, 0.0]).compile(dialect=dialect))
+    assert "list_negative_inner_product(" in str(column.max_inner_product([1.0, 0.0]).compile(dialect=dialect))
+
+
+def test_vector_duckdb_round_trip_and_distance_ordering() -> None:
+    """End-to-end: DuckDB ``FLOAT[3]`` and unbounded ``FLOAT[]`` round-trip and native distance ordering."""
+    pytest.importorskip("duckdb")
+    pytest.importorskip("duckdb_engine")
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _DuckDBVectorModel(_Base):
+        __tablename__ = "duckdb_vector_unit_model"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        embedding: Mapped[list[float]] = mapped_column(Vector(3))
+        unbounded: Mapped[Optional[list[float]]] = mapped_column(Vector(), nullable=True)
+
+    engine = create_engine("duckdb:///:memory:")
+    _Base.metadata.create_all(engine)
+    table = cast(Table, _DuckDBVectorModel.__table__)
+    query_vec = [1.0, 0.0, 0.0]
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                insert(table),
+                [
+                    {"id": 1, "embedding": [0.0, 1.0, 0.0], "unbounded": [0.0, 1.0, 0.0]},
+                    {"id": 2, "embedding": [1.0, 0.0, 0.0], "unbounded": [1.0, 0.0, 0.0]},
+                    {"id": 3, "embedding": [0.9, 0.1, 0.0], "unbounded": [0.9, 0.1, 0.0]},
+                    {"id": 4, "embedding": [0.0, 0.0, 1.0], "unbounded": None},
+                ],
+            )
+            row: Optional[Any] = conn.execute(
+                select(table.c.embedding, table.c.unbounded).where(table.c.id == 2)
+            ).first()
+            assert row is not None
+            assert isinstance(row[0], list)
+            assert row[0] == [1.0, 0.0, 0.0]
+            assert row[1] == [1.0, 0.0, 0.0]
+
+            null_row: Optional[Any] = conn.execute(select(table.c.unbounded).where(table.c.id == 4)).first()
+            assert null_row is not None
+            assert null_row[0] is None
+
+            cosine_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.cosine_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert cosine_ids == [2, 3, 1]
+
+            l2_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.l2_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert l2_ids == [2, 3, 1]
+
+            inner_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.id < 4)
+                    .order_by(_DuckDBVectorModel.embedding.max_inner_product(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert inner_ids == [2, 3, 1]
+
+            unbounded_cosine_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.cosine_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_cosine_ids == [2, 3, 1]
+
+            unbounded_l2_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.l2_distance(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_l2_ids == [2, 3, 1]
+
+            unbounded_inner_ids = (
+                conn.execute(
+                    select(table.c.id)
+                    .where(table.c.unbounded.is_not(None))
+                    .order_by(_DuckDBVectorModel.unbounded.max_inner_product(query_vec))
+                )
+                .scalars()
+                .all()
+            )
+            assert unbounded_inner_ids == [2, 3, 1]
+    finally:
+        engine.dispose()
+
+
+def test_vector_duckdb_reads_existing_json_column_as_floats() -> None:
+    """Verify legacy DuckDB JSON vector columns decode back to ``list[float]``, not characters."""
+    pytest.importorskip("duckdb")
+    pytest.importorskip("duckdb_engine")
+
+    from sqlalchemy import JSON, MetaData
+
+    engine = create_engine("duckdb:///:memory:")
+    legacy_meta = MetaData()
+    legacy_table = Table(
+        "legacy_duckdb_vectors",
+        legacy_meta,
+        Column("id", Integer, primary_key=True, autoincrement=False),
+        Column("embedding", JSON),
+    )
+    legacy_meta.create_all(engine)
+
+    new_meta = MetaData()
+    new_table = Table(
+        "legacy_duckdb_vectors",
+        new_meta,
+        Column("id", Integer, primary_key=True, autoincrement=False),
+        Column("embedding", Vector(3)),
+    )
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(legacy_table).values(id=1, embedding=[1.0, 2.0, 3.0]))
+            row = conn.execute(select(new_table.c.embedding).where(new_table.c.id == 1)).one()
+            assert row[0] == [1.0, 2.0, 3.0]
+            assert all(isinstance(v, float) for v in row[0])
+    finally:
+        engine.dispose()
