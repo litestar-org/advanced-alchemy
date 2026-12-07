@@ -5,6 +5,18 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: add interactive ``alchemy shell`` CLI command
+        :type: feature
+        :pr: 908
+
+        Adds the ``shell`` command to the standalone and framework database CLI
+        groups, launching IPython (or Python's standard REPL with ``--plain``)
+        pre-populated with ``config``, ``engine``, ``session_maker``,
+        ``get_session``, ``select``, ``run`` (for async configs), and discovered
+        models for the selected ``--bind-key`` (supporting repeatable ``--import``
+        flags for unimported model modules), using ``NullPool`` for non-memory async
+        configs and disposing engine and routing pools safely on exit.
+
     .. change:: add opt-in environment variable and pyproject.toml configuration loaders
         :type: feature
         :pr: 907
