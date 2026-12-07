@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, cast
 
 from sanic import Request, Sanic
-from sanic.response import BaseHTTPResponse
+from sanic.response import BaseHTTPResponse, HTTPResponse, ResponseStream
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
@@ -33,6 +33,7 @@ from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config import EngineConfig as _EngineConfig
 from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemyAsyncConfig
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
+from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
@@ -204,16 +205,36 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 delattr(self.app.ctx, self.session_maker_key)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
 
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
-        async def on_request(request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
-            session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
-            if session is None:
-                setattr(request.ctx, self.session_key, self.get_session())
+        async def on_request(_request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
+            reset_routing_context()
 
         @self.app.middleware("response")  # pyright: ignore[reportUnknownMemberType]
-        async def on_response(request: Request, response: BaseHTTPResponse) -> None:  # pyright: ignore[reportUnusedFunction]
+        async def on_response(request: Request, response: BaseHTTPResponse) -> Optional[HTTPResponse]:  # pyright: ignore[reportUnusedFunction]
+            raw_response: Any = response
+            if isinstance(raw_response, ResponseStream):
+                original_streaming_fn = raw_response.streaming_fn
+                if original_streaming_fn is not None:
+
+                    async def wrapped_streaming_fn(stream_response: Any) -> None:
+                        try:
+                            await original_streaming_fn(stream_response)
+                        finally:
+                            await self._cleanup_request_session(request)
+
+                    raw_response.streaming_fn = wrapped_streaming_fn
+                return None
             session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
             if session is not None:
-                await self.session_handler(session=session, request=request, response=response)
+                try:
+                    await self.session_handler(session=session, request=request, response=response)
+                except Exception as exc:  # noqa: BLE001
+                    return cast(
+                        "HTTPResponse",
+                        self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
+                    )
+            return None
+
+        self._register_lifecycle_complete_signal(self.app)
 
     async def on_startup(self) -> None:
         """Initialize the Sanic application with this configuration."""
@@ -241,7 +262,9 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     ) -> None:  # pragma: no cover
         """Handles the session after a request is processed.
 
-        Applies the commit strategy and ensures the session is closed.
+        Applies the commit strategy and ensures the session is closed. Commit failures on
+        successful responses are logged at ERROR, rolled back, and re-raised so callers do
+        not receive a false success response.
 
         Args:
             session (sqlalchemy.ext.asyncio.AsyncSession):
@@ -251,22 +274,74 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             response (sanic.response.BaseHTTPResponse):
                 The outgoing HTTP response.
         """
+        should_commit = (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
+            self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
+        )
         try:
-            if (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
-                self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
-            ):
-                await session.commit()
+            if should_commit:
+                try:
+                    await session.commit()
+                except Exception:
+                    logger.exception("Session commit failed during response handling")
+                    try:
+                        await session.rollback()
+                    except Exception:
+                        logger.debug("Session rollback failed after commit error", exc_info=True)
+                    raise
             else:
-                await session.rollback()
-        except Exception:
-            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+                try:
+                    await session.rollback()
+                except Exception:
+                    logger.debug("Session rollback failed during cleanup", exc_info=True)
         finally:
             try:
                 await session.close()
             except Exception:
                 logger.debug("Session close failed during cleanup", exc_info=True)
+            self._clear_request_session(request)
+
+    def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:
+        registered_attr = f"_aa_complete_signal_{id(self)}"
+        if getattr(app.ctx, registered_attr, False) is True:
+            return
+        setattr(app.ctx, registered_attr, True)
+
+        @app.signal("http.lifecycle.complete")  # pyright: ignore[reportUnknownMemberType]
+        async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+            await self._cleanup_request_from_conn_info(conn_info)
+
+    async def _cleanup_request_session(self, request: "Request") -> None:
+        session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            self._clear_request_session(request)
+            return
+        try:
+            await session.rollback()
+        except Exception:
+            logger.debug("Session rollback failed during lifecycle cleanup", exc_info=True)
+        finally:
+            try:
+                await session.close()
+            except Exception:
+                logger.debug("Session close failed during lifecycle cleanup", exc_info=True)
+            self._clear_request_session(request)
+
+    async def _cleanup_request_from_conn_info(self, conn_info: Any) -> None:
+        conn_ctx = getattr(conn_info, "ctx", None)
+        request = cast("Optional[Request]", getattr(conn_ctx, self.session_key, None)) if conn_ctx is not None else None
+        if conn_ctx is not None:
             with contextlib.suppress(AttributeError, KeyError):
-                delattr(request.ctx, self.session_key)
+                delattr(conn_ctx, self.session_key)
+        if request is not None:
+            await self._cleanup_request_session(request)
+
+    def _clear_request_session(self, request: "Request") -> None:
+        with contextlib.suppress(AttributeError, KeyError):
+            delattr(request.ctx, self.session_key)
+        conn_ctx = getattr(getattr(request, "conn_info", None), "ctx", None)
+        if conn_ctx is not None:
+            with contextlib.suppress(AttributeError, KeyError):
+                delattr(conn_ctx, self.session_key)
 
     def get_engine_from_request(self, request: "Request") -> AsyncEngine:
         """Retrieve the engine from the request context.
@@ -301,7 +376,16 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         Returns:
             SessionT: The session associated with the request.
         """
-        return cast("AsyncSession", getattr(request.ctx, self.session_key, None))  # pragma: no cover
+        session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            reset_routing_context()
+            session_maker = self.get_sessionmaker_from_request(request) or self.create_session_maker()
+            session = session_maker()
+            setattr(request.ctx, self.session_key, session)
+            conn_ctx = getattr(getattr(request, "conn_info", None), "ctx", None)
+            if conn_ctx is not None:
+                setattr(conn_ctx, self.session_key, request)
+        return session
 
     async def close_engine(self) -> None:  # pragma: no cover
         """Close the engine."""
@@ -416,16 +500,36 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             await self.on_shutdown()
 
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
-        async def on_request(request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
-            session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
-            if session is None:
-                setattr(request.ctx, self.session_key, self.get_session())
+        async def on_request(_request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
+            reset_routing_context()
 
         @self.app.middleware("response")  # pyright: ignore[reportUnknownMemberType]
-        async def on_response(request: Request, response: BaseHTTPResponse) -> None:  # pyright: ignore[reportUnusedFunction]
+        async def on_response(request: Request, response: BaseHTTPResponse) -> Optional[HTTPResponse]:  # pyright: ignore[reportUnusedFunction]
+            raw_response: Any = response
+            if isinstance(raw_response, ResponseStream):
+                original_streaming_fn = raw_response.streaming_fn
+                if original_streaming_fn is not None:
+
+                    async def wrapped_streaming_fn(stream_response: Any) -> None:
+                        try:
+                            await original_streaming_fn(stream_response)
+                        finally:
+                            await self._cleanup_request_session(request)
+
+                    raw_response.streaming_fn = wrapped_streaming_fn
+                return None
             session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
             if session is not None:
-                await self.session_handler(session=session, request=request, response=response)
+                try:
+                    await self.session_handler(session=session, request=request, response=response)
+                except Exception as exc:  # noqa: BLE001
+                    return cast(
+                        "HTTPResponse",
+                        self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
+                    )
+            return None
+
+        self._register_lifecycle_complete_signal(self.app)
 
     async def on_startup(self) -> None:
         """Initialize the Sanic application with this configuration."""
@@ -453,7 +557,9 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     ) -> None:  # pragma: no cover
         """Handles the session after a request is processed.
 
-        Applies the commit strategy and ensures the session is closed.
+        Applies the commit strategy and ensures the session is closed. Commit failures on
+        successful responses are logged at ERROR, rolled back, and re-raised so callers do
+        not receive a false success response.
 
         Args:
             session (sqlalchemy.orm.Session):
@@ -464,22 +570,75 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 The outgoing HTTP response.
         """
         loop = asyncio.get_event_loop()
+        should_commit = (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
+            self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
+        )
         try:
-            if (self.commit_mode == "autocommit" and 200 <= response.status < 300) or (  # noqa: PLR2004
-                self.commit_mode == "autocommit_include_redirect" and 200 <= response.status < 400  # noqa: PLR2004
-            ):
-                await loop.run_in_executor(None, session.commit)
+            if should_commit:
+                try:
+                    await loop.run_in_executor(None, session.commit)
+                except Exception:
+                    logger.exception("Session commit failed during response handling")
+                    try:
+                        await loop.run_in_executor(None, session.rollback)
+                    except Exception:
+                        logger.debug("Session rollback failed after commit error", exc_info=True)
+                    raise
             else:
-                await loop.run_in_executor(None, session.rollback)
-        except Exception:
-            logger.debug("Session commit/rollback failed during cleanup", exc_info=True)
+                try:
+                    await loop.run_in_executor(None, session.rollback)
+                except Exception:
+                    logger.debug("Session rollback failed during cleanup", exc_info=True)
         finally:
             try:
                 await loop.run_in_executor(None, session.close)
             except Exception:
                 logger.debug("Session close failed during cleanup", exc_info=True)
+            self._clear_request_session(request)
+
+    def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:
+        registered_attr = f"_aa_complete_signal_{id(self)}"
+        if getattr(app.ctx, registered_attr, False) is True:
+            return
+        setattr(app.ctx, registered_attr, True)
+
+        @app.signal("http.lifecycle.complete")  # pyright: ignore[reportUnknownMemberType]
+        async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+            await self._cleanup_request_from_conn_info(conn_info)
+
+    async def _cleanup_request_session(self, request: "Request") -> None:
+        session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            self._clear_request_session(request)
+            return
+        loop = asyncio.get_event_loop()
+        try:
+            await loop.run_in_executor(None, session.rollback)
+        except Exception:
+            logger.debug("Session rollback failed during lifecycle cleanup", exc_info=True)
+        finally:
+            try:
+                await loop.run_in_executor(None, session.close)
+            except Exception:
+                logger.debug("Session close failed during lifecycle cleanup", exc_info=True)
+            self._clear_request_session(request)
+
+    async def _cleanup_request_from_conn_info(self, conn_info: Any) -> None:
+        conn_ctx = getattr(conn_info, "ctx", None)
+        request = cast("Optional[Request]", getattr(conn_ctx, self.session_key, None)) if conn_ctx is not None else None
+        if conn_ctx is not None:
             with contextlib.suppress(AttributeError, KeyError):
-                delattr(request.ctx, self.session_key)
+                delattr(conn_ctx, self.session_key)
+        if request is not None:
+            await self._cleanup_request_session(request)
+
+    def _clear_request_session(self, request: "Request") -> None:
+        with contextlib.suppress(AttributeError, KeyError):
+            delattr(request.ctx, self.session_key)
+        conn_ctx = getattr(getattr(request, "conn_info", None), "ctx", None)
+        if conn_ctx is not None:
+            with contextlib.suppress(AttributeError, KeyError):
+                delattr(conn_ctx, self.session_key)
 
     def get_engine_from_request(self, request: Request) -> "AsyncEngine":
         """Retrieve the engine from the request context.
@@ -512,7 +671,16 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Returns:
             SessionT: The session associated with the request.
         """
-        return cast("Session", getattr(request.ctx, self.session_key, None))  # pragma: no cover
+        session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
+        if session is None:
+            reset_routing_context()
+            session_maker = self.get_sessionmaker_from_request(request) or self.create_session_maker()
+            session = session_maker()
+            setattr(request.ctx, self.session_key, session)
+            conn_ctx = getattr(getattr(request, "conn_info", None), "ctx", None)
+            if conn_ctx is not None:
+                setattr(conn_ctx, self.session_key, request)
+        return session
 
     async def close_engine(self) -> None:  # pragma: no cover
         """Close the engine."""
