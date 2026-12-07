@@ -1605,7 +1605,7 @@ def test_shell_prepare_config_respects_explicit_pool_and_memory_replica(tmp_path
     from advanced_alchemy.utils.dataclass import Empty
 
     db_file = tmp_path / "primary.db"
-    prebuilt_pool = StaticPool(lambda: None)
+    prebuilt_pool = StaticPool(MagicMock())
     pool_cfg = SQLAlchemyAsyncConfig(
         connection_string=f"sqlite+aiosqlite:///{db_file}",
         engine_config=EngineConfig(pool=prebuilt_pool),
