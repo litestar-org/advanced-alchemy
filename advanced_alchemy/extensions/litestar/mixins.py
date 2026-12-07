@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from advanced_alchemy.mixins import (
         AuditColumns,
+        AuditColumnsIndexed,
         BigIntPrimaryKey,
         IdentityPrimaryKey,
         NanoIDPrimaryKey,
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = (
     "AuditColumns",
+    "AuditColumnsIndexed",
     "BigIntPrimaryKey",
     "IdentityPrimaryKey",
     "NanoIDPrimaryKey",

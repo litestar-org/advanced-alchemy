@@ -1,4 +1,4 @@
-from advanced_alchemy.mixins.audit import AuditColumns
+from advanced_alchemy.mixins.audit import AuditColumns, AuditColumnsIndexed
 from advanced_alchemy.mixins.bigint import BigIntPrimaryKey, IdentityPrimaryKey
 from advanced_alchemy.mixins.nanoid import NanoIDPrimaryKey
 from advanced_alchemy.mixins.sentinel import SentinelMixin
@@ -8,6 +8,7 @@ from advanced_alchemy.mixins.uuid import UUIDPrimaryKey, UUIDv6PrimaryKey, UUIDv
 
 __all__ = (
     "AuditColumns",
+    "AuditColumnsIndexed",
     "BigIntPrimaryKey",
     "IdentityPrimaryKey",
     "NanoIDPrimaryKey",
