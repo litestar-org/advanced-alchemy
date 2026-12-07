@@ -117,7 +117,7 @@ class HashedPassword:
         if not self.backend.verify(plain_password, self.hash_string):
             return (False, None)
         if self.backend.needs_rehash(self.hash_string):
-            return (True, str(self.backend.hash(plain_password)))
+            return (True, _PreHashedPassword(str(self.backend.hash(plain_password))))
         return (True, None)
 
 
@@ -176,6 +176,12 @@ class PasswordHash(TypeDecorator[str]):
         if value is None:
             return value
 
+        if isinstance(value, HashedPassword):
+            return value.hash_string
+
+        if isinstance(value, _PreHashedPassword):
+            return str(value)
+
         hashed_value = self.backend.hash(value)
 
         # Check if the backend returned a SQL function for DB-side hashing
@@ -223,3 +229,9 @@ class PasswordHash(TypeDecorator[str]):
             NotImplementedError: For all shipped backends.
         """
         return self.backend.compare_expression(column, plain_password)
+
+
+class _PreHashedPassword(str):
+    """String subclass marking an already-hashed password returned by ``verify_and_update``."""
+
+    __slots__ = ()

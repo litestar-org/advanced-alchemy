@@ -51,6 +51,7 @@ __all__ = (
     "build_field_filter",
     "build_field_filters",
     "build_order_by_filters",
+    "claim_unique_attr_key",
     "create_field_filter_provider",
     "filter_cache_key",
     "filter_parameter_type",
@@ -736,7 +737,9 @@ def _classify_sa_column_type(column_type: Any) -> Optional[tuple[Any, tuple[Filt
             inferred_num = int if isinstance(column_type, Integer) else float
             return (inferred_num, ops)
     if isinstance(column_type, TypeDecorator):
-        impl = getattr(cast("Any", column_type), "impl", None)
+        impl = getattr(cast("Any", column_type), "impl_instance", None) or getattr(
+            cast("Any", column_type), "impl", None
+        )
         if impl is not None and impl is not column_type:
             return _classify_column_type(impl)
     return None
@@ -745,7 +748,7 @@ def _classify_sa_column_type(column_type: Any) -> Optional[tuple[Any, tuple[Filt
 def _classify_column_type(column_type: Any) -> tuple[Any, tuple[FilterOperator, ...]]:
     """Classify a SQLAlchemy ``TypeEngine`` instance into Python type and operators."""
     py_type = _safe_python_type(column_type)
-    if isinstance(column_type, Boolean):
+    if isinstance(column_type, Boolean) or py_type is bool:
         return (bool, ("eq",))
     if isinstance(column_type, SAEnum):
         enum_cls = getattr(column_type, "enum_class", None)
@@ -1108,3 +1111,25 @@ def filter_cache_key(
     )
     model_key = f"{model.__module__}.{model.__qualname__}:{id(model)}" if model is not None else None
     return namespace, model_key, make_hashable(values), make_hashable(default_values), make_hashable(aliases)
+
+
+def claim_unique_attr_key(target: Any, key: str) -> str:
+    """Reserve and return a unique attribute key on an app state/context container.
+
+    Args:
+        target: Attribute container (for example ``app.state`` or ``app.ctx``).
+        key: Desired base attribute name.
+
+    Returns:
+        A unique attribute name reserved on ``target``.
+    """
+    claimed: set[str] = getattr(target, "_advanced_alchemy_claimed_keys", None) or set()
+    if not hasattr(target, "_advanced_alchemy_claimed_keys"):
+        setattr(target, "_advanced_alchemy_claimed_keys", claimed)
+    i = 0
+    while True:
+        if key not in claimed and not hasattr(target, key):
+            claimed.add(key)
+            return key
+        key = f"{key}_{i}"
+        i += 1

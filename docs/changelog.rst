@@ -5,6 +5,20 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: harden cache invalidation, framework lifecycles, and 1.x deprecation shims
+        :type: bugfix
+        :pr: 902
+
+        Queues repository cache invalidation before ``auto_commit`` flush/commit using
+        the resolved primary key (including ``get_and_update`` and ``get_or_upsert``),
+        fixes ``PasswordHash`` so ``HashedPassword`` and ``verify_and_update`` hashes
+        are not double-hashed, aligns ``NO_VALUE`` with ``dogpile.cache``, fixes
+        Litestar engine disposal and prefixed ``FilterSet`` dependency keys, guarantees
+        FastAPI session cleanup and ``ServiceGroup`` config forwarding, prevents
+        multi-config state/context key collisions in Starlette and Sanic, strips
+        ``class_`` in both sync and async routing session makers, emits deprecation
+        warnings for ``SentinelKwargs``, and hardens CLI config resolution.
+
     .. change:: fix Sanic session lifecycle, commit error handling, and request cleanup
         :type: bugfix
         :pr: 901

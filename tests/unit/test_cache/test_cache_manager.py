@@ -427,3 +427,176 @@ async def test_cache_manager_singleflight_async_coalesces() -> None:
 
     assert call_count == 1
     assert results == ["ok"] * 25
+
+
+@pytest.mark.asyncio
+async def test_cache_manager_miss_returns_exported_no_value() -> None:
+    """CacheManager get_sync and get_async misses always return advanced_alchemy.cache.NO_VALUE."""
+    from advanced_alchemy.cache import NO_VALUE, NullRegion
+
+    memory_manager = CacheManager(CacheConfig(backend="dogpile.cache.memory"))
+    assert memory_manager.get_sync("missing") is NO_VALUE
+    assert await memory_manager.get_async("missing") is NO_VALUE
+
+    disabled_manager = CacheManager(CacheConfig(enabled=False))
+    assert disabled_manager.get_sync("missing") is NO_VALUE
+    assert await disabled_manager.get_async("missing") is NO_VALUE
+
+    null_manager = CacheManager(CacheConfig(region_factory=lambda _cfg: NullRegion()))
+    assert null_manager.get_sync("missing") is NO_VALUE
+    assert await null_manager.get_async("missing") is NO_VALUE
+
+
+def test_repository_cache_invalidation_before_auto_commit() -> None:
+    """Sync repository mutations with auto_commit=True invalidate cached entries during commit."""
+    from sqlalchemy import Column, Integer, String
+    from sqlalchemy.orm import DeclarativeBase
+
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+    from advanced_alchemy.filters import InCollectionFilter
+    from advanced_alchemy.repository import SQLAlchemySyncRepository
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _CachedItem(_Base):
+        __tablename__ = "cached_item_invalidation_test"
+        id = Column(Integer, primary_key=True)
+        name = Column(String(50))
+
+    class _ItemRepo(SQLAlchemySyncRepository[_CachedItem]):
+        model_type = _CachedItem
+
+    cache_manager = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300))
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", cache_manager=cache_manager)
+    engine = config.get_engine()
+    _Base.metadata.create_all(engine)
+
+    try:
+        with config.get_session() as session:
+            repo = _ItemRepo(session=session, cache_manager=cache_manager, auto_expunge=True)
+            repo.add_many(
+                [_CachedItem(id=1, name="one"), _CachedItem(id=2, name="two"), _CachedItem(id=3, name="three")],
+                auto_commit=True,
+            )
+
+            assert [
+                r.name for r in repo.get_many(InCollectionFilter(field_name="name", values=frozenset({"two", "one"})))
+            ] == [
+                "one",
+                "two",
+            ]
+            assert repo.get(1).name == "one"
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is not None
+
+            repo.update(_CachedItem(id=1, name="one-updated"), auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-updated"
+
+            repo.upsert(_CachedItem(id=1, name="one-upserted"), auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-upserted"
+
+            repo.get_and_update(match_fields="id", id=1, name="one-get-and-updated", auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-get-and-updated"
+
+            repo.get_or_upsert(match_fields="id", upsert=True, id=1, name="one-get-or-upserted", auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+            assert repo.get(1).name == "one-get-or-upserted"
+
+            assert repo.get(2).name == "two"
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is not None
+            repo.update_many([_CachedItem(id=2, name="two-updated")], auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is None
+            assert repo.get(2).name == "two-updated"
+
+            repo.delete("one-get-or-upserted", id_attribute="name", auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 1, _CachedItem) is None
+
+            assert repo.get(2).name == "two-updated"
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is not None
+            repo.delete_many([2], auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 2, _CachedItem) is None
+
+            assert repo.get(3).name == "three"
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 3, _CachedItem) is not None
+            repo.delete_where(_CachedItem.id == 3, auto_commit=True)
+            assert cache_manager.get_entity_sync(_CachedItem.__tablename__, 3, _CachedItem) is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_async_repository_cache_invalidation_before_auto_commit() -> None:
+    """Async repository mutations with auto_commit=True invalidate cached entries during commit."""
+    from sqlalchemy import Column, Integer, String
+    from sqlalchemy.orm import DeclarativeBase
+
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+    from advanced_alchemy.repository import SQLAlchemyAsyncRepository
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _AsyncCachedItem(_Base):
+        __tablename__ = "async_cached_item_invalidation_test"
+        id = Column(Integer, primary_key=True)
+        name = Column(String(50))
+
+    class _AsyncItemRepo(SQLAlchemyAsyncRepository[_AsyncCachedItem]):
+        model_type = _AsyncCachedItem
+
+    cache_manager = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300))
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:", cache_manager=cache_manager)
+    engine = config.get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(_Base.metadata.create_all)
+
+    try:
+        async with config.get_session() as session:
+            repo = _AsyncItemRepo(session=session, cache_manager=cache_manager, auto_expunge=True)
+            await repo.add_many(
+                [
+                    _AsyncCachedItem(id=1, name="one"),
+                    _AsyncCachedItem(id=2, name="two"),
+                    _AsyncCachedItem(id=3, name="three"),
+                ],
+                auto_commit=True,
+            )
+
+            assert (await repo.get(1)).name == "one"
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is not None
+
+            await repo.update(_AsyncCachedItem(id=1, name="one-updated"), auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-updated"
+
+            await repo.upsert(_AsyncCachedItem(id=1, name="one-upserted"), auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-upserted"
+
+            await repo.get_and_update(match_fields="id", id=1, name="one-get-and-updated", auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-get-and-updated"
+
+            await repo.get_or_upsert(match_fields="id", upsert=True, id=1, name="one-get-or-upserted", auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+            assert (await repo.get(1)).name == "one-get-or-upserted"
+
+            assert (await repo.get(2)).name == "two"
+            await repo.update_many([_AsyncCachedItem(id=2, name="two-updated")], auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 2, _AsyncCachedItem) is None
+
+            await repo.delete("one-get-or-upserted", id_attribute="name", auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 1, _AsyncCachedItem) is None
+
+            assert (await repo.get(2)).name == "two-updated"
+            await repo.delete_many([2], auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 2, _AsyncCachedItem) is None
+
+            assert (await repo.get(3)).name == "three"
+            await repo.delete_where(_AsyncCachedItem.id == 3, auto_commit=True)
+            assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 3, _AsyncCachedItem) is None
+    finally:
+        await engine.dispose()

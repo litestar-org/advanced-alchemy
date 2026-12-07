@@ -161,3 +161,38 @@ def test_unsupported_schema_type_is_rejected(session: Session) -> None:
 
     with pytest.raises(AdvancedAlchemyError, match="dataclass"):
         ResultConverter().to_schema(book, schema_type=schema_type)
+
+
+def test_pydantic_dataclass_to_schema_nested_orm_from_attributes() -> None:
+    """Pydantic dataclass to_schema validates nested ORM objects via from_attributes=True."""
+    from pydantic import BaseModel
+    from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+    class NestedChild(BaseModel):
+        label: str
+
+    @pydantic_dataclass
+    class ParentSchema:
+        id: int
+        child: NestedChild
+
+    class _OrmChild:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+    class _OrmParent:
+        def __init__(self, id_: int, child: _OrmChild) -> None:
+            self.id = id_
+            self.child = child
+
+    converter = ResultConverter()
+    parent_one: Any = _OrmParent(1, _OrmChild("a"))
+    parent_list: Any = [_OrmParent(1, _OrmChild("a")), _OrmParent(2, _OrmChild("b"))]
+    single = converter.to_schema(parent_one, schema_type=ParentSchema)
+    assert single == ParentSchema(id=1, child=NestedChild(label="a"))
+
+    page = converter.to_schema(parent_list, schema_type=ParentSchema)
+    assert page.items == [
+        ParentSchema(id=1, child=NestedChild(label="a")),
+        ParentSchema(id=2, child=NestedChild(label="b")),
+    ]

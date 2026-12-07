@@ -1,5 +1,4 @@
 import datetime as dt
-import warnings
 from typing import Any, Optional
 
 from sqlalchemy import DateTime
@@ -7,6 +6,8 @@ from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.dialects.oracle import TIMESTAMP as ORA_TIMESTAMP
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
+
+from advanced_alchemy.utils.deprecation import warn_deprecation
 
 __all__ = ("DateTimeUTC",)
 
@@ -68,13 +69,19 @@ class DateTimeUTC(TypeDecorator[dt.datetime]):
         """
         if dialect.name in {"mysql", "mariadb", "oracle"}:
             if self.fsp is None:
-                warnings.warn(
-                    "DateTimeUTC() without an explicit 'fsp' compiles to a whole-second type on "
-                    "MySQL/MariaDB ('DATETIME') and Oracle ('DATE'), which truncates fractional seconds. "
-                    "Pass 'fsp=6' to preserve microsecond precision, or 'fsp=0' to explicitly keep "
-                    "whole-second precision and silence this warning. In v2.0, 'fsp=6' will become the default.",
-                    DeprecationWarning,
-                    stacklevel=2,
+                warn_deprecation(
+                    version="1.13.0",
+                    deprecated_name="DateTimeUTC() without an explicit 'fsp'",
+                    kind="parameter",
+                    removal_in="2.0.0",
+                    alternative="DateTimeUTC(fsp=6)",
+                    info=(
+                        "Omitting 'fsp' compiles to a whole-second type on MySQL/MariaDB ('DATETIME') "
+                        "and Oracle ('DATE'), which truncates fractional seconds. Pass 'fsp=6' to preserve "
+                        "microsecond precision, or 'fsp=0' to explicitly keep whole-second precision and "
+                        "silence this warning. In v2.0, 'fsp=6' will become the default."
+                    ),
+                    stacklevel=3,
                 )
             elif self.fsp > 0:
                 if dialect.name in {"mysql", "mariadb"}:

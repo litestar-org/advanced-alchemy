@@ -1077,3 +1077,63 @@ def test_alembic_command_config_loads_postgres_enum_only_for_postgresql(
     assert mock_import.call_count == expected_calls
     if expected_calls:
         mock_import.assert_called_once_with("alembic_postgresql_enum")
+
+
+def test_cli_alchemy_config_env_vs_commandline_override(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ALCHEMY_CONFIG env var yields to framework configs, while explicit --config overrides them."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    mod_name = f"{MODULE_PREFIX}override_{uuid.uuid4().hex[:8]}"
+    mod_file = tmp_path / f"{mod_name}.py"
+    mod_file.write_text(
+        "from advanced_alchemy.config import SQLAlchemySyncConfig\n"
+        "config = SQLAlchemySyncConfig(connection_string='sqlite:///:memory:', bind_key='cli_override')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    framework_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="framework_cfg")
+
+    @click.group()
+    @click.pass_context
+    def framework_cli(ctx: click.Context) -> None:
+        ctx.ensure_object(dict)
+        ctx.obj["configs"] = [framework_config]
+
+    add_migration_commands(framework_cli)
+
+    env_result = cli_runner.invoke(
+        framework_cli,
+        ["show-config"],
+        env={"ALCHEMY_CONFIG": "nonexistent.module:config"},
+    )
+    assert env_result.exit_code == 0
+    assert "framework_cfg" in env_result.output
+
+    cli_override_result = cli_runner.invoke(
+        framework_cli,
+        ["show-config", "--config", f"{mod_name}:config"],
+    )
+    assert cli_override_result.exit_code == 0
+    assert "cli_override" in cli_override_result.output
+
+
+def test_cli_invalid_pyproject_value_error_exits_cleanly(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid [tool.advanced-alchemy] pyproject.toml exits cleanly with code 1."""
+    (tmp_path / "pyproject.toml").write_text("[tool.advanced-alchemy]\nconfig = 123\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ALCHEMY_CONFIG", raising=False)
+
+    cli = get_alchemy_group()
+    add_migration_commands(cli)
+    result = cli_runner.invoke(cli, ["show-config"])
+    assert result.exit_code == 1
+    assert "Error loading config" in result.output

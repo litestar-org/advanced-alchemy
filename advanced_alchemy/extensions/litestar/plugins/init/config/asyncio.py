@@ -224,8 +224,8 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 await self.create_all_metadata(app)
             yield
         finally:
-            if self.engine_dependency_key in deps:
-                engine = deps[self.engine_dependency_key]
+            if self.engine_app_state_key in deps:
+                engine = deps[self.engine_app_state_key]
                 if hasattr(engine, "dispose"):
                     await cast("AsyncEngine", engine).dispose()
             await dispose_session_maker_async(self.session_maker)

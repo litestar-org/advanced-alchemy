@@ -414,3 +414,13 @@ def test_litestar_signature_namespace_resolves_both_filter_names(old_name: str, 
 
     assert signature_namespace_values[old_name] is expected
     assert signature_namespace_values[new_name] is expected
+
+
+def test_sentinel_kwargs_deprecated_import_shim() -> None:
+    """SentinelKwargs remains importable from advanced_alchemy.mixins.sentinel with DeprecationWarning."""
+    import advanced_alchemy.mixins.sentinel as sentinel_mod
+
+    with pytest.warns(DeprecationWarning, match=r"Deprecated in advanced-alchemy 1\.13\.0.*2\.0\.0"):
+        cls = sentinel_mod.SentinelKwargs
+
+    assert cls is not None

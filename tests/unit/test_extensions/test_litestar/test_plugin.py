@@ -175,3 +175,47 @@ def test_provide_session_does_not_call_deprecated_set_async_context(tmp_path: Pa
     with TestClient(app=app) as client:
         response = client.get("/")
         assert response.status_code == 200
+
+
+@pytest.mark.parametrize("is_async", [True, False])
+def test_litestar_lifespan_disposes_engine_with_custom_app_state_key(
+    is_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Litestar lifespan disposes engines keyed by engine_app_state_key (not engine_dependency_key)."""
+    disposed_engines: list[Any] = []
+    config: Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]
+    engine: Any
+    if is_async:
+        config = SQLAlchemyAsyncConfig(
+            connection_string="sqlite+aiosqlite:///:memory:",
+            engine_dependency_key="custom_engine_dep",
+            engine_app_state_key="custom_engine_state",
+        )
+        engine = config.get_engine()
+        orig_dispose = type(engine).dispose
+
+        async def _track_async_dispose(self: Any, *args: Any, **kwargs: Any) -> Any:
+            disposed_engines.append(self)
+            return await orig_dispose(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(engine), "dispose", _track_async_dispose)
+    else:
+        config = SQLAlchemySyncConfig(
+            connection_string="sqlite:///:memory:",
+            engine_dependency_key="custom_engine_dep",
+            engine_app_state_key="custom_engine_state",
+        )
+        engine = config.get_engine()
+        orig_sync_dispose = type(engine).dispose
+
+        def _track_sync_dispose(self: Any, *args: Any, **kwargs: Any) -> Any:
+            disposed_engines.append(self)
+            return orig_sync_dispose(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(engine), "dispose", _track_sync_dispose)
+
+    app = Litestar(plugins=[SQLAlchemyInitPlugin(config=config)])
+    with TestClient(app=app):
+        pass
+
+    assert engine in disposed_engines

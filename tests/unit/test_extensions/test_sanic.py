@@ -643,3 +643,16 @@ def test_multiple_instances(app: Sanic) -> None:
     assert alchemy_1.get_engine() is not alchemy_2.get_engine()
     assert alchemy_1.get_sessionmaker() is not alchemy_2.get_sessionmaker()
 """
+
+
+def test_sanic_multi_config_default_keys_do_not_collide(app: Sanic[Any, Any]) -> None:
+    """Multiple Sanic configs with default keys reserve unique context keys on init_app."""
+    c1 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="primary")
+    c2 = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", bind_key="secondary")
+    bootstrap = Extend(app)
+    c1.init_app(app, bootstrap)
+    c2.init_app(app, bootstrap)
+
+    assert c1.session_key != c2.session_key
+    assert c1.engine_key != c2.engine_key
+    assert c1.session_maker_key != c2.session_maker_key

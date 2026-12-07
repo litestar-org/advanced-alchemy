@@ -605,3 +605,29 @@ def test_make_unique_state_key_increments_linearly(app: Starlette) -> None:
     setattr(app.state, "db_0", True)
     setattr(app.state, "db_0_1", True)
     assert _make_unique_state_key(app, "db") == "db_0_1_2"
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "connection_string"),
+    [
+        (SQLAlchemySyncConfig, "sqlite:///:memory:"),
+        (SQLAlchemyAsyncConfig, "sqlite+aiosqlite:///:memory:"),
+    ],
+)
+def test_multi_config_reserves_unique_keys_and_populates_app_state(
+    app: Starlette,
+    config_cls: type[Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig]],
+    connection_string: str,
+) -> None:
+    """Multiple Starlette configs with default keys do not collide and populate app.state."""
+    c1 = config_cls(connection_string=connection_string, bind_key="primary")
+    c2 = config_cls(connection_string=connection_string, bind_key="secondary")
+    _ = AdvancedAlchemy(config=[c1, c2], app=app)
+
+    assert c1.session_key != c2.session_key
+    assert c1.engine_key != c2.engine_key
+    assert c1.session_maker_key != c2.session_maker_key
+    assert getattr(app.state, c1.engine_key) is c1.get_engine()
+    assert getattr(app.state, c2.engine_key) is c2.get_engine()
+    assert getattr(app.state, c1.session_maker_key) is c1.session_maker
+    assert getattr(app.state, c2.session_maker_key) is c2.session_maker

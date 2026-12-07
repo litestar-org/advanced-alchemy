@@ -27,23 +27,17 @@ from advanced_alchemy.filters import (
     StatementTypeT,
 )
 from advanced_alchemy.repository._util import resolve_generic_type_args
-from advanced_alchemy.utils.dependencies import (
-    CursorDefaults,
-    CursorSettings,
-    FilterConfig,
-    FilterFieldSpec,
-    FilterFieldsSpec,
-    build_field_filter,
-    build_order_by_filters,
-    normalize_sort_field,
-    normalize_sort_fields,
-    resolve_cursor_settings,
-    resolve_filter_fields,
-    resolve_pagination_bounds,
-)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.base import ExecutableOption
+
+    from advanced_alchemy.utils.dependencies import (
+        CursorDefaults,
+        CursorSettings,
+        FilterConfig,
+        FilterFieldSpec,
+        FilterFieldsSpec,
+    )
 
 __all__ = ("FilterSet",)
 
@@ -105,6 +99,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     @classmethod
     def filter_config(cls) -> FilterConfig:
         """Return a copy of the declared framework filter configuration."""
+        from advanced_alchemy.utils.dependencies import FilterConfig
+
         config = dict(cls.config)
         for name in FilterConfig.__annotations__:
             if name in {"filter_fields", "sort_fields", "search"}:
@@ -123,6 +119,13 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     @lru_cache(maxsize=128)
     def parameter_specs(cls) -> tuple[FilterFieldSpec, ...]:
         """Return query parameter metadata shared by framework adapters."""
+        from advanced_alchemy.utils.dependencies import (
+            FilterFieldSpec,
+            normalize_sort_fields,
+            resolve_filter_fields,
+            resolve_pagination_bounds,
+        )
+
         model = cls._model()
         config = cls.filter_config()
         resolve_pagination_bounds(config)
@@ -285,6 +288,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         Raises:
             ValueError: Pagination or ordering values are invalid.
         """
+        from advanced_alchemy.utils.dependencies import build_field_filter
+
         result: list[StatementFilter | ColumnElement[bool]] = []
         config = self.filter_config()
         model = self._model()
@@ -356,6 +361,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return (paths,) if isinstance(paths, str) else paths
 
     def _ordering_filters(self, config: FilterConfig) -> list[StatementFilter]:
+        from advanced_alchemy.utils.dependencies import build_order_by_filters, normalize_sort_field
+
         result: list[StatementFilter] = []
         model = self._model()
         ordering = self._value("orderBy", "order_by")
@@ -366,17 +373,20 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             allowed = (normalize_sort_field(default_sort),)
 
         if ordering is not None:
-            tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
+            raw_tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
             token_values: list[str] = []
-            for token in tokens:
+            for raw_token in raw_tokens:
+                token = raw_token.strip()
+                if not token:
+                    continue
                 sign = token[:1] if token[:1] in {"-", "+"} else ""
-                raw = token[1:] if sign else token
+                raw = token[1:].strip() if sign else token
                 path = raw.replace("__", ".")
                 if path not in allowed:
                     msg = f"Invalid sort field {path!r}"
                     raise ValueError(msg)
                 token_values.append(sign + _resolved_path(model, path))
-            normalized_tokens = token_values
+            normalized_tokens = token_values or None
         else:
             normalized_tokens = None
         if allowed:
@@ -424,9 +434,13 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     @classmethod
     @lru_cache(maxsize=128)
     def _cursor_settings(cls) -> CursorSettings:
+        from advanced_alchemy.utils.dependencies import resolve_cursor_settings
+
         return resolve_cursor_settings(cls.filter_config(), cls._model())
 
     def _page_size(self, config: FilterConfig) -> int:
+        from advanced_alchemy.utils.dependencies import resolve_pagination_bounds
+
         default_size, max_size = resolve_pagination_bounds(config)
         size = self._value("pageSize", "page_size", default=default_size)
         if not isinstance(size, int) or isinstance(size, bool) or size < 1:

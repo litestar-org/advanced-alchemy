@@ -94,3 +94,47 @@ def test_load_dialect_impl_returns_type_engine(fake_oracle_boolean: type[Boolean
     result: Any = instance.load_dialect_impl(dialect)
     assert result is not None
     assert dialect.type_descriptor.called
+
+
+def test_bool_repr_and_alembic_rendering() -> None:
+    from alembic.autogenerate import render_python_code
+    from alembic.operations.ops import AddColumnOp, UpgradeOps
+    from sqlalchemy import Column
+
+    assert Bool.__name__ == "Bool"
+    assert repr(Bool()) == "Bool()"
+
+    upgrade_ops = UpgradeOps(ops=[AddColumnOp("flags", Column("active", Bool(), nullable=False))])
+    code = render_python_code(upgrade_ops, user_module_prefix="sa.")
+    assert "sa.Bool()" in code
+    assert "_OracleAwareBoolean" not in code
+
+
+def test_bool_and_custom_decorator_filter_field_resolution() -> None:
+    from sqlalchemy import Integer, String, TypeDecorator
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    from advanced_alchemy.utils.dependencies import resolve_filter_fields
+
+    class _CustomImplInstanceType(TypeDecorator[Any]):
+        impl = String
+        cache_ok = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.impl_instance = Boolean()
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _FlagModel(_Base):
+        __tablename__ = "flag_filter_resolution"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        active: Mapped[bool] = mapped_column(Bool(), nullable=False)
+        custom_flag: Mapped[bool] = mapped_column(_CustomImplInstanceType(), nullable=False)
+
+    specs = {spec.field_path: spec for spec in resolve_filter_fields(("active", "custom_flag"), _FlagModel)}
+    assert specs["active"].value_type is bool
+    assert specs["active"].operator == "eq"
+    assert specs["custom_flag"].value_type is bool
+    assert specs["custom_flag"].operator == "eq"

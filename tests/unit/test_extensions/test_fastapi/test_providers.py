@@ -1844,3 +1844,86 @@ def test_provide_sync_service_generator_lifecycle(service_class: type[Any]) -> N
                 assert service.repository.session is db_session
         finally:
             generator.close()
+
+
+@pytest.mark.asyncio
+async def test_provide_async_service_closes_and_clears_state_when_commit_fails() -> None:
+    """Async provide_service closes session and clears request.state even when commit() raises."""
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:", commit_mode="autocommit")
+    alchemy = AdvancedAlchemy(config=config, app=FastAPI())
+    provider: Any = alchemy.provide_service(_FastAPIAsyncReadService)
+    request = Request({"type": "http", "headers": []})
+    session_key = config.session_key
+    setattr(request.state, f"{session_key}_response_status", 200)
+
+    from unittest.mock import AsyncMock
+
+    db_session = MagicMock()
+    db_session.commit = AsyncMock(side_effect=RuntimeError("commit failed"))
+    db_session.rollback = AsyncMock()
+    db_session.close = AsyncMock()
+
+    gen = provider(request=request, db_session=db_session)
+    _ = await gen.__anext__()
+    with pytest.raises(RuntimeError, match="commit failed"):
+        await gen.__anext__()
+
+    db_session.close.assert_awaited_once()
+    assert not hasattr(request.state, session_key)
+    assert not hasattr(request.state, f"{session_key}_response_status")
+    assert not hasattr(request.state, f"{session_key}_generator_managed")
+
+
+def test_provide_sync_service_closes_and_clears_state_when_commit_fails() -> None:
+    """Sync provide_service closes session and clears request.state even when commit() raises."""
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", commit_mode="autocommit")
+    alchemy = AdvancedAlchemy(config=config, app=FastAPI())
+    provider = cast("Callable[..., Generator[Any, None, None]]", alchemy.provide_service(_FastAPISyncReadService))
+    request = Request({"type": "http", "headers": []})
+    session_key = config.session_key
+    setattr(request.state, f"{session_key}_response_status", 200)
+
+    db_session = MagicMock()
+    db_session.commit.side_effect = RuntimeError("commit failed")
+
+    gen = provider(request=request, db_session=db_session)
+    _ = next(gen)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        next(gen)
+
+    db_session.close.assert_called_once()
+    assert not hasattr(request.state, session_key)
+    assert not hasattr(request.state, f"{session_key}_response_status")
+    assert not hasattr(request.state, f"{session_key}_generator_managed")
+
+
+def test_provide_service_forwards_config_to_service_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """provide_service forwards the FastAPI extension config into ServiceGroup.new."""
+    seen: dict[str, Any] = {}
+
+    class _ConfigCapturingGroup(ServiceGroup):
+        articles: _FastAPISyncReadService
+
+    original_new = ServiceGroup.new
+
+    def _wrapped_new(cls: type[Any], *args: Any, **kwargs: Any) -> Any:
+        seen["config"] = kwargs.get("config")
+        return original_new.__func__(cls, *args, **kwargs)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(_ConfigCapturingGroup, "new", classmethod(_wrapped_new))
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    alchemy = AdvancedAlchemy(config=config, app=FastAPI())
+    provider = cast("Callable[..., Generator[Any, None, None]]", alchemy.provide_service(_ConfigCapturingGroup))
+    request = Request({"type": "http", "headers": []})
+    db_session = config.create_session_maker()()
+
+    try:
+        gen = provider(request=request, db_session=db_session)
+        group = next(gen)
+        assert isinstance(group, _ConfigCapturingGroup)
+        assert seen["config"] is config
+        gen.close()
+    finally:
+        db_session.close()
+        config.get_engine().dispose()

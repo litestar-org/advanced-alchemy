@@ -20,6 +20,7 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
+from advanced_alchemy.utils.dependencies import claim_unique_attr_key
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 if TYPE_CHECKING:
@@ -52,7 +53,8 @@ def _echo(message: str) -> None:  # pragma: no cover
 def _make_unique_state_key(app: "Starlette", key: str) -> str:  # pragma: no cover
     """Generates a unique state key for the Starlette application.
 
-    Ensures that the key does not already exist in the application's state.
+    Ensures that the key does not already exist in the application's state
+    and reserves it immediately so multiple configs on the same app do not collide.
 
     Args:
         app: The Starlette application instance.
@@ -61,12 +63,7 @@ def _make_unique_state_key(app: "Starlette", key: str) -> str:  # pragma: no cov
     Returns:
         A unique key name.
     """
-    i = 0
-    while True:
-        if not hasattr(app.state, key):
-            return key
-        key = f"{key}_{i}"
-        i += 1
+    return claim_unique_attr_key(app.state, key)
 
 
 class SessionMiddleware:
@@ -227,12 +224,14 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
-        _ = self.create_session_maker()
+        session_maker = self.create_session_maker()
         self.session_key = _make_unique_state_key(app, f"advanced_alchemy_async_session_{self.session_key}")
         self.engine_key = _make_unique_state_key(app, f"advanced_alchemy_async_engine_{self.engine_key}")
         self.session_maker_key = _make_unique_state_key(
             app, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
         )
+        setattr(app.state, self.engine_key, self.get_engine())
+        setattr(app.state, self.session_maker_key, session_maker)
 
         app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
 
@@ -387,12 +386,14 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
+        session_maker = self.create_session_maker()
         self.session_key = _make_unique_state_key(app, f"advanced_alchemy_sync_session_{self.session_key}")
         self.engine_key = _make_unique_state_key(app, f"advanced_alchemy_sync_engine_{self.engine_key}")
         self.session_maker_key = _make_unique_state_key(
             app, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
         )
-        _ = self.create_session_maker()
+        setattr(app.state, self.engine_key, self.get_engine())
+        setattr(app.state, self.session_maker_key, session_maker)
         app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
 
     async def on_startup(self) -> None:

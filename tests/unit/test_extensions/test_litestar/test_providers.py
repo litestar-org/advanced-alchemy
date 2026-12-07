@@ -1406,7 +1406,7 @@ def test_custom_query_aliases_match_requests_and_openapi() -> None:
 
     @get("/aliased")
     def handler(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> dict[str, Any]:
-        return {type(item).__name__: asdict(item) for item in filters}
+        return {type(item).__name__: asdict(cast("Any", item)) for item in filters}
 
     app = Litestar(route_handlers=[handler], dependencies=create_filter_dependencies(config))
     with TestClient(app) as client:
@@ -1539,8 +1539,8 @@ def test_create_service_dependencies_merge_collision_prevented() -> None:
             course_service_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
         ) -> dict[str, Any]:
             return {
-                "user_filters": {type(f).__name__: asdict(f) for f in user_service_filters},
-                "course_filters": {type(f).__name__: asdict(f) for f in course_service_filters},
+                "user_filters": {type(f).__name__: asdict(cast("Any", f)) for f in user_service_filters},
+                "course_filters": {type(f).__name__: asdict(cast("Any", f)) for f in course_service_filters},
             }
 
         app = Litestar(route_handlers=[handler], dependencies=merged_deps, debug=True)
@@ -1586,8 +1586,8 @@ def test_scoped_filters_prefix_subclass_and_pagination_isolation() -> None:
         roles_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
     ) -> dict[str, Any]:
         return {
-            "users": {type(f).__name__: asdict(f) for f in users_filters},
-            "roles": {type(f).__name__: asdict(f) for f in roles_filters},
+            "users": {type(f).__name__: asdict(cast("Any", f)) for f in users_filters},
+            "roles": {type(f).__name__: asdict(cast("Any", f)) for f in roles_filters},
         }
 
     app = Litestar(route_handlers=[handler], dependencies={**user_filters_deps, **role_filters_deps}, debug=True)
@@ -2111,3 +2111,57 @@ def test_litestar_pagination_max_size_validation_and_openapi() -> None:
         )
     with pytest.raises(ImproperConfigurationError, match="pagination_max_size"):
         create_filter_dependencies({"pagination_type": "limit_offset", "pagination_max_size": 0})
+
+
+def test_prefixed_filterset_dependencies_do_not_collide() -> None:
+    """Two prefixed FilterSet dependencies can coexist on the same Litestar route without DI collisions."""
+    from sqlalchemy import Column, Integer, String
+    from sqlalchemy.orm import DeclarativeBase
+
+    from advanced_alchemy.filters import FilterSet
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _PrefixedModel(_Base):
+        __tablename__ = "prefixed_fs_model"
+        id = Column(Integer, primary_key=True)
+        name = Column(String(50))
+
+    class _ItemFS(FilterSet[_PrefixedModel]):
+        config = {"pagination_type": "limit_offset", "search": "name"}
+
+    deps = {
+        **create_filter_dependencies(_ItemFS, dep_defaults=DependencyDefaults(prefix="primary_")),
+        **create_filter_dependencies(_ItemFS, dep_defaults=DependencyDefaults(prefix="secondary_")),
+    }
+
+    @get("/dual-fs", dependencies=deps, sync_to_thread=False)
+    def handler(
+        primary_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
+        secondary_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
+    ) -> dict[str, int]:
+        return {"primary": len(primary_filters), "secondary": len(secondary_filters)}
+
+    app = Litestar(route_handlers=[handler], signature_namespace=signature_namespace_values)
+    with TestClient(app) as client:
+        resp = client.get("/dual-fs", params={"primary_searchString": "a", "secondary_searchString": "b"})
+        assert resp.status_code == 200
+        assert resp.json() == {"primary": 1, "secondary": 1}
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "FilterSet",
+        "ServiceGroup",
+        "BooleanFilter",
+        "ChoicesFilter",
+        "NullFilter",
+        "NotNullFilter",
+        "RelationshipFilter",
+    ),
+)
+def test_signature_namespace_includes_new_filter_and_service_types(name: str) -> None:
+    """Litestar signature_namespace_values exposes FilterSet, ServiceGroup, and new filter classes."""
+    assert name in signature_namespace_values

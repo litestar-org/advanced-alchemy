@@ -177,7 +177,9 @@ class SQLAlchemyAsyncRepositoryReadService(ResultConverter, Generic[ModelT, SQLA
                     "class attribute 'repository_type = Repo', or keyword argument 'model_type=Model'."
                 )
                 raise ImproperConfigurationError(msg)
-        if resolved_model_type is not None and getattr(resolved_repo_type, "model_type", None) is None:
+        if model_type is not None:
+            repo_kwargs.setdefault("model_type", model_type)
+        elif resolved_model_type is not None and getattr(resolved_repo_type, "model_type", None) is None:
             repo_kwargs.setdefault("model_type", resolved_model_type)
         self.repository_type = resolved_repo_type
         repository_instance: Any = resolved_repo_type(

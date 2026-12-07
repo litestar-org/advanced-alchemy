@@ -35,6 +35,7 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
+from advanced_alchemy.utils.dependencies import claim_unique_attr_key
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 logger = logging.getLogger("advanced_alchemy.extensions.sanic")
@@ -53,7 +54,8 @@ def _echo(message: str) -> None:  # pragma: no cover
 def _make_unique_context_key(app: "Sanic[Any, Any]", key: str) -> str:  # pragma: no cover
     """Generates a unique context key for the Sanic application.
 
-    Ensures that the key does not already exist in the application's state.
+    Ensures that the key does not already exist in the application's state
+    and reserves it immediately so multiple configs on the same app do not collide.
 
     Args:
         app (sanic.Sanic): The Sanic application instance.
@@ -62,12 +64,7 @@ def _make_unique_context_key(app: "Sanic[Any, Any]", key: str) -> str:  # pragma
     Returns:
         str: A unique key name.
     """
-    i = 0
-    while True:
-        if not hasattr(app.ctx, key):
-            return key
-        key = f"{key}_{i}"
-        i += 1
+    return claim_unique_attr_key(app.ctx, key)
 
 
 def serializer(value: Any) -> str:

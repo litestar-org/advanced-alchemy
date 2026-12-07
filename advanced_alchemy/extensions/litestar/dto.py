@@ -10,6 +10,8 @@ from typing import (
     Literal,
     Optional,
     Union,
+    get_args,
+    get_origin,
 )
 
 from litestar.dto.base_dto import AbstractDTO
@@ -374,7 +376,12 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
         model_type_hints = cls.get_model_type_hints(model_type, namespace=namespace)
         model_name = model_type.__name__
         include_implicit_fields = cls.config.include_implicit_fields
-        is_root_model = getattr(cls, "model_type", model_type) is model_type
+        root_model = getattr(cls, "model_type", model_type)
+        if get_origin(root_model) is not None:
+            type_args = get_args(root_model)
+            if len(type_args) == 1:
+                root_model = type_args[0]
+        is_root_model = root_model is model_type
         excluded_keys: set[str] = {k for k in cls.config.exclude if isinstance(k, str)} if is_root_model else set()
         included_keys: set[str] = (
             {k.split(".", 1)[0] for k in cls.config.include if isinstance(k, str)}

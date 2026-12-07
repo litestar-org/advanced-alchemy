@@ -333,3 +333,15 @@ def test_pagination_max_size_invalid_config_raises(cfg: dict[str, object], match
 
     with pytest.raises(ImproperConfigurationError, match=match):
         BadPaged()
+
+
+def test_filterset_ordering_strips_whitespace_tokens() -> None:
+    """Whitespace around comma-separated orderBy tokens is stripped cleanly."""
+    from advanced_alchemy.filters import OrderByFilter
+
+    class _OrderedFS(FilterSet[Customer]):
+        config = {"sort_fields": ("name", "id")}
+
+    fs = _OrderedFS(orderBy=" name , -id ")
+    order_filters = [f for f in fs.to_statement_filters() if isinstance(f, OrderByFilter)]
+    assert [(f.field_name, f.sort_order) for f in order_filters] == [("name", "asc"), ("id", "desc")]

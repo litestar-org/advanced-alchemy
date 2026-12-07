@@ -4,7 +4,6 @@ This module provides session maker classes that create routing-aware sessions
 with properly configured primary and replica engines.
 """
 
-import warnings
 from typing import Any, Callable, Optional
 
 import sqlalchemy
@@ -17,6 +16,7 @@ from advanced_alchemy.config.routing import RoutingConfig, RoutingStrategy
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.routing.selectors import EngineSelector, RandomSelector, RoundRobinSelector
 from advanced_alchemy.routing.session import RoutingAsyncSession, RoutingSyncSession
+from advanced_alchemy.utils.deprecation import warn_deprecation
 
 __all__ = (
     "RoutingAsyncSessionMaker",
@@ -80,6 +80,7 @@ class RoutingSyncSessionMaker:
         session_maker_kwargs = self._session_config.copy()
         session_maker_kwargs.pop("bind", None)
         session_maker_kwargs.pop("binds", None)
+        session_maker_kwargs.pop("class_", None)
         self._session_maker: sessionmaker[RoutingSyncSession] = sessionmaker(
             class_=RoutingSyncSession,
             **session_maker_kwargs,
@@ -167,6 +168,7 @@ class RoutingSyncSessionMaker:
         """
         session_config = self._session_config.copy()
         session_config.pop("bind", None)
+        session_config.pop("class_", None)
         return self._session_maker(
             routing_config=self._routing_config,
             selectors=self._selectors,
@@ -180,10 +182,13 @@ class RoutingSyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        self._session_config.update(kwargs)
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
         maker_kwargs = kwargs.copy()
         maker_kwargs.pop("bind", None)
         maker_kwargs.pop("binds", None)
+        maker_kwargs.pop("class_", None)
         self._session_maker.configure(**maker_kwargs)
 
     @property
@@ -205,10 +210,13 @@ class RoutingSyncSessionMaker:
         Returns:
             The underlying :class:`sqlalchemy.orm.sessionmaker` instance.
         """
-        warnings.warn(
-            "RoutingSyncSessionMaker.sync_session_maker is deprecated; use session_maker instead.",
-            DeprecationWarning,
-            stacklevel=2,
+        warn_deprecation(
+            version="1.13.0",
+            deprecated_name="RoutingSyncSessionMaker.sync_session_maker",
+            kind="property",
+            removal_in="2.0.0",
+            alternative="session_maker",
+            stacklevel=3,
         )
         return self._session_maker
 
@@ -295,7 +303,8 @@ class RoutingAsyncSessionMaker:
         """
         self._routing_config = routing_config
         self._engine_config = engine_config or {}
-        self._session_config = session_config or {}
+        self._session_config = (session_config or {}).copy()
+        self._session_config.pop("class_", None)
 
         self._engines: dict[str, list[AsyncEngine]] = {}
         self._selectors: dict[str, EngineSelector[AsyncEngine]] = {}
@@ -377,6 +386,7 @@ class RoutingAsyncSessionMaker:
         """
         session_config = self._session_config.copy()
         session_config.pop("bind", None)
+        session_config.pop("class_", None)
         return RoutingAsyncSession(
             routing_config=self._routing_config,
             selectors=self._selectors,
@@ -390,7 +400,9 @@ class RoutingAsyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        self._session_config.update(kwargs)
+        maker_kwargs = kwargs.copy()
+        maker_kwargs.pop("class_", None)
+        self._session_config.update(maker_kwargs)
 
     @property
     def primary_engine(self) -> AsyncEngine:
