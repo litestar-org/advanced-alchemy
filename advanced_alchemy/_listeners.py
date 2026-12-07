@@ -33,8 +33,8 @@ if TYPE_CHECKING:
     from advanced_alchemy.cache import CacheManager
 
 _active_file_operations: set[asyncio.Task[Any]] = set()
-_MAPPER_STORED_OBJECT_ATTRS_CACHE: "WeakKeyDictionary[Any, tuple[tuple[str, bool], ...]]" = WeakKeyDictionary()
 """Stores active file operations to prevent them from being garbage collected."""
+_MAPPER_STORED_OBJECT_ATTRS_CACHE: "WeakKeyDictionary[Any, tuple[tuple[str, bool], ...]]" = WeakKeyDictionary()
 _active_cache_operations: set[asyncio.Task[Any]] = set()
 """Stores active cache invalidation operations to prevent them from being garbage collected."""
 

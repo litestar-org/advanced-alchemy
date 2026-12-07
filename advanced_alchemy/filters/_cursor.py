@@ -19,7 +19,6 @@ import secrets
 import time
 from decimal import Decimal
 from enum import Enum
-from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Final, Optional, Union, cast
 from uuid import UUID
 
@@ -325,12 +324,10 @@ def _b64(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
-@lru_cache(maxsize=16)
 def _derive_signing_key(secret: bytes) -> bytes:
     return hmac.new(secret, _SIGNING_KEY_INFO, hashlib.sha256).digest()
 
 
-@lru_cache(maxsize=16)
 def _derive_encryption_key(secret: bytes) -> bytes:
     return hmac.new(secret, _ENCRYPTION_KEY_INFO, hashlib.sha256).digest()
 
