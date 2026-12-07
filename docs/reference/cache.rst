@@ -38,7 +38,7 @@ Types for building a custom region supplied through
 
     .. note::
 
-        ``CacheManager`` currently requires a synchronous region, even for its
+        ``CacheManager`` requires a synchronous region, even for its
         async methods, which run the sync operations in a worker thread.
 
 .. autoclass:: advanced_alchemy.cache.NullRegion

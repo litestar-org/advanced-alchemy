@@ -83,6 +83,7 @@ from advanced_alchemy.filters import (
     RelationshipFilter,
     SearchFilter,
 )
+from advanced_alchemy.filters._base import can_bind_as_array
 from advanced_alchemy.mixins import SlugKey
 from advanced_alchemy.operations import UpsertStrategy
 from advanced_alchemy.repository import (
@@ -1321,145 +1322,49 @@ class MockTypeWithoutPythonType(TypeEngine[Any]):
         raise NotImplementedError("This type doesn't have a python_type")
 
 
-async def test_type_must_use_in_empty_list(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that empty list returns False."""
-    result = mock_repo._type_must_use_in_instead_of_any([])
-    assert result is False
+@pytest.mark.parametrize(
+    ("values", "field_type", "expected"),
+    [
+        ([], None, True),
+        ([1, 2, 3], None, True),
+        (["a", "b", "c"], None, True),
+        ([True, False], None, True),
+        ([1.1, 2.2], None, True),
+        ([b"test", b"data"], None, True),
+        ([dt.date(2024, 1, 1)], None, True),
+        ([dt.datetime.now()], None, True),
+        ([dt.time(12, 30)], None, True),
+        ([dt.timedelta(days=1)], None, True),
+        ([decimal.Decimal("10.5")], None, True),
+        ([MockPostgreSQLRange(1, 10), MockPostgreSQLRange(20, 30)], None, False),
+        ([MockComplexType("test")], None, False),
+        ([1, "test", MockComplexType("complex")], None, False),
+        ([{"key": "value"}, [1, 2, 3], {"nested": {"data": True}}], None, False),
+        (["string", 42, {"unsafe": "dict"}], None, False),
+        ([1, None, 3], None, True),
+        ([None, None], None, True),
+        ([None, "string", None, 42], None, True),
+        ([1, 2, 3], Integer(), True),
+        (["a", "b"], String(), True),
+        (["not_an_int"], Integer(), False),
+        ([123], String(), False),
+        ([1, 2, 3], MockTypeWithoutPythonType(), False),
+        ([1, 2, 3], type("MockType", (), {})(), True),
+        ([{"complex": "object"}], object(), False),
+    ],
+)
+def test_can_bind_as_array_matrix(values: list[Any], field_type: Any, expected: bool) -> None:
+    """Verify can_bind_as_array classifies scalar, complex, None, and typed inputs accurately."""
+    assert can_bind_as_array(values, field_type) is expected
 
 
-async def test_type_must_use_in_standard_python_types(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that standard Python types can use ANY() operator."""
-    # Test integers
-    result = mock_repo._type_must_use_in_instead_of_any([1, 2, 3])
-    assert result is False
-
-    # Test strings
-    result = mock_repo._type_must_use_in_instead_of_any(["a", "b", "c"])
-    assert result is False
-
-    # Test booleans
-    result = mock_repo._type_must_use_in_instead_of_any([True, False])
-    assert result is False
-
-    # Test floats
-    result = mock_repo._type_must_use_in_instead_of_any([1.1, 2.2])
-    assert result is False
-
-    # Test bytes
-    result = mock_repo._type_must_use_in_instead_of_any([b"test", b"data"])
-    assert result is False
-
-
-async def test_type_must_use_in_safe_datetime_decimal_types(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that datetime and decimal types can use ANY() operator."""
-    # Test datetime.date
-    result = mock_repo._type_must_use_in_instead_of_any([dt.date(2024, 1, 1)])
-    assert result is False
-
-    # Test datetime.datetime
-    result = mock_repo._type_must_use_in_instead_of_any([dt.datetime.now()])
-    assert result is False
-
-    # Test datetime.time
-    result = mock_repo._type_must_use_in_instead_of_any([dt.time(12, 30)])
-    assert result is False
-
-    # Test datetime.timedelta
-    result = mock_repo._type_must_use_in_instead_of_any([dt.timedelta(days=1)])
-    assert result is False
-
-    # Test decimal.Decimal
-    result = mock_repo._type_must_use_in_instead_of_any([decimal.Decimal("10.5")])
-    assert result is False
-
-
-async def test_type_must_use_in_complex_types(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that complex types must use IN() operator."""
-    # Test mock PostgreSQL Range
-    ranges = [MockPostgreSQLRange(1, 10), MockPostgreSQLRange(20, 30)]
-    result = mock_repo._type_must_use_in_instead_of_any(ranges)
-    assert result is True
-
-    # Test custom complex type
-    complex_types = [MockComplexType("test")]
-    result = mock_repo._type_must_use_in_instead_of_any(complex_types)
-    assert result is True
-
-
-async def test_type_must_use_in_mixed_types_with_complex(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that mixed types containing complex types use IN() operator."""
-    mixed_values = [1, "test", MockComplexType("complex")]
-    result = mock_repo._type_must_use_in_instead_of_any(mixed_values)
-    assert result is True
-
-
-async def test_type_must_use_in_none_values_ignored(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that None values are properly ignored."""
-    values_with_none = [1, None, 3]
-    result = mock_repo._type_must_use_in_instead_of_any(values_with_none)
-    assert result is False
-
-    # Test only None values
-    only_none = [None, None]
-    result = mock_repo._type_must_use_in_instead_of_any(only_none)
-    assert result is False
-
-
-async def test_type_must_use_in_sqlalchemy_type_matching(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test SQLAlchemy type introspection with matching types."""
-    # Test Integer type with integer values
-    int_type = Integer()
-    result = mock_repo._type_must_use_in_instead_of_any([1, 2, 3], int_type)
-    assert result is False
-
-    # Test String type with string values
-    str_type = String()
-    result = mock_repo._type_must_use_in_instead_of_any(["a", "b"], str_type)
-    assert result is False
-
-
-async def test_type_must_use_in_sqlalchemy_type_mismatched(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test SQLAlchemy type introspection with mismatched types."""
-    # Test Integer type with string values (mismatch)
-    int_type = Integer()
-    result = mock_repo._type_must_use_in_instead_of_any(["not_an_int"], int_type)
-    assert result is True
-
-    # Test String type with integer values (mismatch)
-    str_type = String()
-    result = mock_repo._type_must_use_in_instead_of_any([123], str_type)
-    assert result is True
-
-
-async def test_type_must_use_in_sqlalchemy_type_without_python_type(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test SQLAlchemy type that doesn't implement python_type."""
-    mock_type: MockTypeWithoutPythonType = MockTypeWithoutPythonType()
-    result = mock_repo._type_must_use_in_instead_of_any([1, 2, 3], mock_type)
-    assert result is True  # Should use IN() for safety
-
-
-async def test_type_must_use_in_sqlalchemy_type_with_none_python_type(
-    mock_repo: SQLAlchemyAsyncRepository[Any],
-) -> None:
-    """Test SQLAlchemy type that has None as python_type."""
+def test_can_bind_as_array_none_python_type() -> None:
+    """Verify SQLAlchemy types with python_type=None fall back to inspecting runtime values."""
     mock_type = MagicMock()
     mock_type.python_type = None
-
-    # Should fall back to Python type checking
-    result = mock_repo._type_must_use_in_instead_of_any([1, 2, 3], mock_type)
-    assert result is False  # Standard integers should use ANY()
-
-    result = mock_repo._type_must_use_in_instead_of_any([MockComplexType("test")], mock_type)
-    assert result is True  # Complex types should use IN()
-
-
-async def test_type_must_use_in_missing_python_type_attribute(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test fallback when python_type attribute is missing from type."""
-    # Create a mock that doesn't have python_type attribute at all
-    mock_type = type("MockType", (), {})()  # Empty object with no attributes
-
-    result = mock_repo._type_must_use_in_instead_of_any([1, 2, 3], mock_type)
-    assert result is False  # Should fall back to Python type checking for safe types
+    assert can_bind_as_array([1, 2, 3], mock_type) is True
+    assert can_bind_as_array([MockComplexType("test")], mock_type) is False
+    assert can_bind_as_array([{"complex": "object"}], mock_type) is False
 
 
 class MyModel(BaseModel):
@@ -1522,109 +1427,6 @@ def test_is_schema_or_dict() -> None:
     assert not is_schema_or_dict_with_field(msgspec_struct, "name2")
     assert is_schema_or_dict_without_field(pydantic_model, "name2")
     assert not is_schema_or_dict_without_field(msgspec_struct, "name")
-
-
-# Tests for new methods added in id-attribute-update branch
-
-
-def test_async_type_must_use_in_empty_values(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test that empty values return False."""
-    assert mock_repo._type_must_use_in_instead_of_any([]) is False
-
-
-def test_sync_type_must_use_in_empty_values(sync_mock_repo: SQLAlchemySyncRepository[Any]) -> None:
-    """Test that empty values return False."""
-    assert sync_mock_repo._type_must_use_in_instead_of_any([]) is False
-
-
-def test_async_safe_types_with_field_type(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test safe types with valid field type."""
-    # Mock field type with python_type
-    mock_field_type = MagicMock()
-    mock_field_type.python_type = str
-
-    values = ["test", "another_string"]
-    result = mock_repo._type_must_use_in_instead_of_any(values, mock_field_type)
-    assert result is False
-
-
-def test_sync_type_mismatch_with_field_type(sync_mock_repo: SQLAlchemySyncRepository[Any]) -> None:
-    """Test type mismatch triggers IN() usage."""
-    # Mock field type expecting strings
-    mock_field_type = MagicMock()
-    mock_field_type.python_type = str
-
-    # Pass integers when expecting strings
-    values = [1, 2, 3]
-    result = sync_mock_repo._type_must_use_in_instead_of_any(values, mock_field_type)
-    assert result is True
-
-
-def test_async_field_type_none_python_type(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test behavior when field_type.python_type is None."""
-    mock_field_type = MagicMock()
-    mock_field_type.python_type = None
-
-    values = [{"complex": "object"}]  # Non-safe type
-    result = mock_repo._type_must_use_in_instead_of_any(values, mock_field_type)
-    assert result is True  # Should use fallback logic
-
-
-def test_sync_field_type_no_python_type_attr(sync_mock_repo: SQLAlchemySyncRepository[Any]) -> None:
-    """Test behavior when field_type has no python_type attribute."""
-    # Create object without python_type attribute
-    mock_field_type = object()
-
-    values = [{"complex": "object"}]  # Non-safe type
-    result = sync_mock_repo._type_must_use_in_instead_of_any(values, mock_field_type)
-    assert result is True  # Should use fallback logic for non-safe types
-
-
-def test_async_no_field_type_safe_values(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test safe values without field type information."""
-    # Test all safe types
-    safe_values = [
-        42,
-        3.14,
-        "string",
-        True,
-        b"bytes",
-        decimal.Decimal("10.5"),
-        dt.date.today(),
-        dt.datetime.now(),
-        dt.time(12, 30),
-        dt.timedelta(days=1),
-    ]
-
-    result = mock_repo._type_must_use_in_instead_of_any(safe_values)
-    assert result is False
-
-
-def test_sync_no_field_type_unsafe_values(sync_mock_repo: SQLAlchemySyncRepository[Any]) -> None:
-    """Test unsafe values without field type information."""
-    # Test unsafe types (complex objects)
-    unsafe_values = [{"key": "value"}, [1, 2, 3], {"nested": {"data": True}}]
-
-    result = sync_mock_repo._type_must_use_in_instead_of_any(unsafe_values)
-    assert result is True
-
-
-def test_async_mixed_safe_unsafe_values(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:
-    """Test mixed safe and unsafe values."""
-    # Mix safe and unsafe types
-    mixed_values = ["string", 42, {"unsafe": "dict"}]
-
-    result = mock_repo._type_must_use_in_instead_of_any(mixed_values)
-    assert result is True
-
-
-def test_sync_none_values_handling(sync_mock_repo: SQLAlchemySyncRepository[Any]) -> None:
-    """Test handling of None values."""
-    # None values should be ignored in type checking
-    values_with_none = [None, "string", None, 42]
-
-    result = sync_mock_repo._type_must_use_in_instead_of_any(values_with_none)
-    assert result is False
 
 
 def test_async_empty_values(mock_repo: SQLAlchemyAsyncRepository[Any]) -> None:

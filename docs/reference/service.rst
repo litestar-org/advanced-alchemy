@@ -4,43 +4,29 @@ Services
 
 .. py:module:: advanced_alchemy.service
 
-Async Services
---------------
+Full CRUD services extend :class:`SQLAlchemyAsyncRepositoryReadService` and :class:`SQLAlchemySyncRepositoryReadService`. See also :doc:`service_read`, :doc:`service_conversion`, and :doc:`service_composition`.
 
-.. autoclass:: advanced_alchemy.service.SQLAlchemyAsyncRepositoryReadService
-    :members: repository_type, get, count, list, list_and_count
-    :no-inherited-members:
-    :show-inheritance:
+Async Repository Service
+------------------------
 
 .. autoclass:: advanced_alchemy.service.SQLAlchemyAsyncRepositoryService
-    :members: create, update, upsert, delete, to_model
+    :members: create, create_many, update, update_many, upsert, upsert_many, get_or_upsert, get_and_update, delete, delete_many, delete_where
     :no-inherited-members:
     :show-inheritance:
 
-.. autoclass:: advanced_alchemy.service.SQLAlchemyAsyncQueryService
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
+Sync Repository Service
+-----------------------
 
-Sync Services
--------------
-
-.. autoclass:: advanced_alchemy.service.SQLAlchemySyncRepositoryReadService
-    :members: repository_type
-    :no-inherited-members:
-    :show-inheritance:
+:class:`SQLAlchemySyncRepositoryService` mirrors the full method surface of :class:`SQLAlchemyAsyncRepositoryService` using synchronous SQLAlchemy sessions.
 
 .. autoclass:: advanced_alchemy.service.SQLAlchemySyncRepositoryService
     :no-members:
     :no-inherited-members:
     :show-inheritance:
 
-.. autoclass:: advanced_alchemy.service.SQLAlchemySyncQueryService
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
+.. toctree::
+    :hidden:
 
-Conversion, Pagination & Helpers
---------------------------------
-
-:class:`ResultConverter`, :class:`OffsetPagination`, schema helpers, and the service type variables are documented in :doc:`service_conversion`.
+    Read & Query Services <service_read>
+    Schema Conversion & Pagination <service_conversion>
+    Service Composition <service_composition>

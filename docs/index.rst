@@ -64,7 +64,7 @@ Advanced Alchemy provides declarative bases with primary keys and audit timestam
       :link: usage/repositories/index
       :link-type: doc
 
-      Fetch, filter, paginate, and bulk-upsert records in one call, then convert rows directly into Pydantic or Msgspec schemas.
+      Fetch, filter, paginate, and bulk-upsert records in one call, then convert rows directly into Pydantic, Msgspec, dataclass, attrs, or SQLModel schemas.
 
     .. grid-item-card:: :octicon:`plug` Web Framework Integrations
       :link: usage/frameworks/index
@@ -122,11 +122,9 @@ Advanced Alchemy provides declarative bases with primary keys and audit timestam
     Mixins <reference/mixins/index>
     Configuration <reference/config/index>
     Repositories <reference/repository>
-    Memory Repositories <reference/repository_memory>
     Services <reference/service>
-    Schema Conversion & Pagination <reference/service_conversion>
-    Service Composition <reference/service_composition>
     Filters <reference/filters>
+    FilterSet <reference/filterset>
     Cursor Pagination <reference/cursor_pagination>
     Bulk Operations <reference/operations>
     Custom Types <reference/types>

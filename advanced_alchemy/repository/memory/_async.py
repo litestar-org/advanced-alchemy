@@ -1,4 +1,3 @@
-import datetime as dt
 from collections.abc import Iterable, Sequence
 from typing import Any, List, Optional, Union, cast, overload
 from unittest.mock import create_autospec
@@ -585,24 +584,6 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
     def _exclude_unused_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         return {key: value for key, value in kwargs.items() if key not in self._exclude_kwargs}
 
-    def _filter_on_datetime_field(
-        self,
-        result: List[ModelT],
-        field_name: "Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]",
-        before: Optional[dt.datetime] = None,
-        after: Optional[dt.datetime] = None,
-        on_or_before: Optional[dt.datetime] = None,
-        on_or_after: Optional[dt.datetime] = None,
-    ) -> List[ModelT]:
-        return InMemoryFilterEvaluator.filter_on_datetime_field(
-            result,
-            field_name,
-            before=before,
-            after=after,
-            on_or_before=on_or_before,
-            on_or_after=on_or_after,
-        )
-
     def _filter_result_by_kwargs(
         self,
         result: Iterable[ModelT],
@@ -640,13 +621,6 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
         filtered = self._apply_filters(filtered, *filters, apply_pagination=False)
         total_count = len(filtered)
         return InMemoryFilterEvaluator.paginate_items(filtered, *filters, model=self.model_type), total_count
-
-    async def _get_many_and_count_window(
-        self,
-        *filters: Union[StatementFilter, ColumnElement[bool]],
-        **kwargs: Any,
-    ) -> tuple[List[ModelT], int]:
-        return await self._get_many_and_count_basic(*filters, **kwargs)
 
     def _find_or_raise_not_found(
         self,
@@ -691,16 +665,6 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
             obj for obj in self._get_collection_items() if getattr(obj, str(resolved_attr), MISSING) in target_values
         )
         return matched
-
-    @staticmethod
-    def _find_one_or_raise_error(result: List[ModelT]) -> ModelT:
-        if not result:
-            msg = "No item found when one was expected"
-            raise IntegrityError(msg)
-        if len(result) > 1:
-            msg = "Multiple objects when one was expected"
-            raise IntegrityError(msg)
-        return result[0]  # pyright: ignore
 
     def _get_update_many_statement(
         self,

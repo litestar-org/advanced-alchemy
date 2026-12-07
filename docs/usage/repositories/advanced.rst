@@ -120,7 +120,7 @@ When the active dialect supports ``DELETE ... RETURNING`` (with ``implicit_retur
 Handling Database Exceptions
 ----------------------------
 
-Database drivers raise backend-specific DBAPI error codes when unique or foreign-key constraints fail. Repositories translate native constraint errors across PostgreSQL, CockroachDB, SQLite, MySQL, MariaDB, DuckDB, Oracle, SQL Server, and Spanner into typed Python exceptions:
+Database drivers raise backend-specific DBAPI error codes when unique or foreign-key constraints fail. Repositories translate native constraint errors across PostgreSQL, CockroachDB, SQLite, MySQL, MariaDB, DuckDB, Oracle, SQL Server, and Spanner into typed Python exceptions (``DuplicateKeyError``, ``ForeignKeyError``, ``CheckConstraintError``, ``IntegrityError``). Non-integrity SQLAlchemy ``StatementError`` subclasses (such as ``OperationalError``, ``ProgrammingError``, ``DataError``, and ``InterfaceError``) raise ``RepositoryError`` instead of ``IntegrityError``:
 
 .. code-block:: python
 

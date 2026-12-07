@@ -1,7 +1,5 @@
 """Litestar extension lazy re-exports for ``advanced_alchemy.base``."""
 
-from __future__ import annotations
-
 import importlib
 from typing import TYPE_CHECKING
 

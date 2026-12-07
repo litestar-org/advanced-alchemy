@@ -4,6 +4,8 @@ Custom Types
 
 .. py:module:: advanced_alchemy.types
 
+Dialect-aware SQLAlchemy column types. See also :doc:`types_storage` for object storage types and :doc:`types_security` for encrypted columns, password hashes, one-time codes, and TOTP secrets.
+
 Identifiers, Timestamps & JSON Types
 ------------------------------------
 
@@ -37,6 +39,9 @@ Identifiers, Timestamps & JSON Types
     :no-inherited-members:
     :show-inheritance:
 
+Vectors, Collections & Feature Flags
+------------------------------------
+
 .. autoclass:: advanced_alchemy.types.Vector
     :no-members:
     :no-inherited-members:
@@ -57,137 +62,8 @@ Identifiers, Timestamps & JSON Types
 
     Boolean flag indicating whether ``fastnanoid`` is installed.
 
-Object Storage Types & Registry
--------------------------------
+.. toctree::
+    :hidden:
 
-.. autoclass:: advanced_alchemy.types.StoredObject
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.FileObject
-    :members: save, save_async, get_content, get_content_async, delete, delete_async, sign, sign_async
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.FileObjectList
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.StorageBackend
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.StorageRegistry
-    :members: register_backend, get_backend, set_default_backend, is_registered, unregister_backend, clear_backends
-    :no-inherited-members:
-    :show-inheritance:
-
-.. py:data:: storages
-    :type: StorageRegistry
-
-    Default global :class:`~advanced_alchemy.types.StorageRegistry` singleton.
-
-.. autodata:: advanced_alchemy.types.StorageBackendT
-    :no-value:
-
-Encryption & Password Hashing
------------------------------
-
-.. autoclass:: advanced_alchemy.types.EncryptedString
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.EncryptedText
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.EncryptionBackend
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.FernetBackend
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.PGCryptoBackend
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. py:data:: DEFAULT_ENCRYPTION_KEY_ENV
-    :type: str
-
-    Default environment variable name (``ADVANCED_ALCHEMY_ENCRYPTION_KEY``) consulted by encrypted column types when no explicit or default key is configured.
-
-.. autofunction:: advanced_alchemy.types.get_default_encryption_key
-
-.. autofunction:: advanced_alchemy.types.set_default_encryption_key
-
-.. autoclass:: advanced_alchemy.types.PasswordHash
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.password_hash.base.HashingBackend
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.HashedPassword
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.password_hash.argon2.Argon2Hasher
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.password_hash.bcrypt.BcryptHasher
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.password_hash.passlib.PasslibHasher
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.password_hash.pwdlib.PwdlibHasher
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-One-Time Codes & TOTP
----------------------
-
-.. autoclass:: advanced_alchemy.types.OneTimeCode
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.HashedOneTimeCode
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autofunction:: advanced_alchemy.types.generate_one_time_code
-
-.. autoclass:: advanced_alchemy.types.TOTPSecret
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autoclass:: advanced_alchemy.types.TOTPProvider
-    :no-members:
-    :no-inherited-members:
-    :show-inheritance:
-
-.. autofunction:: advanced_alchemy.types.generate_totp_secret
+    Object Storage <types_storage>
+    Encryption & Auth <types_security>

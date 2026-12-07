@@ -262,16 +262,6 @@ class ObstoreBackend(StorageBackend):
 
         await self.fs.delete_async(path_list)
 
-    def _ensure_sign_capable_store(self, target: str) -> "_SignCapableStore":
-        """Validate and narrow ``self.fs`` to a store backend supporting URL signing."""
-        if isinstance(self.fs, (AzureStore, GCSStore, S3Store)):
-            return self.fs
-        msg = (
-            f"Error signing {target}: signing is not supported for "
-            f"{type(self.fs).__name__} (protocol={self.protocol!r})"
-        )
-        raise NotImplementedError(msg)
-
     def sign(
         self,
         paths: "Union[PathLike, Sequence[PathLike]]",
@@ -367,3 +357,13 @@ class ObstoreBackend(StorageBackend):
         except ValueError as e:
             msg = f"Error signing paths {path_list}: {e}"
             raise NotImplementedError(msg) from e
+
+    def _ensure_sign_capable_store(self, target: str) -> "_SignCapableStore":
+        """Validate and narrow ``self.fs`` to a store backend supporting URL signing."""
+        if isinstance(self.fs, (AzureStore, GCSStore, S3Store)):
+            return self.fs
+        msg = (
+            f"Error signing {target}: signing is not supported for "
+            f"{type(self.fs).__name__} (protocol={self.protocol!r})"
+        )
+        raise NotImplementedError(msg)

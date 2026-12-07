@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 
 __all__ = ("ResultConverter", "configure_service_subclass", "find_filter", "resolve_item_ids")
 
+_MISSING: Any = object()
+
 DEFAULT_TYPE_DECODERS = [  # pyright: ignore[reportUnknownVariableType]
     (lambda x: x is UUID, lambda t, v: t(v.hex)),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
     (lambda x: x is dt.datetime, lambda t, v: t(v.isoformat())),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
@@ -352,7 +354,7 @@ class ResultConverter:
             ImproperConfigurationError: If ``pagination_type`` does not match the pagination filter in ``filters``.
 
         Returns:
-            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class | dataclass
+            :class:`~advanced_alchemy.base.ModelProtocol` | :class:`~sqlalchemy.engine.RowMapping` | :class:`~advanced_alchemy.service.pagination.OffsetPagination` | :class:`~advanced_alchemy.service.pagination.CursorPagination` | :class:`msgspec.Struct` | :class:`pydantic.BaseModel` | ``attrs`` class | dataclass
         """
         if filters is None:
             filters = []
@@ -590,7 +592,7 @@ def _unsupported_schema_type_error() -> AdvancedAlchemyError:
         The error naming the missing libraries, or the supported schema kinds when one is installed.
     """
     if not MSGSPEC_INSTALLED and not PYDANTIC_INSTALLED and not ATTRS_INSTALLED:
-        return AdvancedAlchemyError("Either Msgspec, Pydantic, or attrs must be installed to use schema conversion")
+        return AdvancedAlchemyError("Unsupported schema_type; pass a dataclass or install Msgspec, Pydantic, or attrs.")
     return AdvancedAlchemyError("`schema_type` should be a valid Pydantic, Msgspec, attrs, or dataclass schema")
 
 
@@ -649,7 +651,12 @@ def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, 
     if isinstance(source, Mapping):
         mapping = cast("Mapping[str, Any]", source)
         return {name: mapping[name] for name in field_names if name in mapping}
-    return {name: getattr(item, name) for name in field_names if hasattr(item, name)}
+    values: dict[str, Any] = {}
+    for name in field_names:
+        value = getattr(item, name, _MISSING)
+        if value is not _MISSING:
+            values[name] = value
+    return values
 
 
 def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "Optional[int]") -> Any:

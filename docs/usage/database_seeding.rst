@@ -176,7 +176,7 @@ Files are written to temporary names first. Only after every record is written d
 Safe Re-Runs Across Deployments
 -------------------------------
 
-Use ``upsert_many`` instead of ``add_many`` when a seed script runs on every deployment so existing rows are updated cleanly without duplicate errors:
+Use ``upsert_many`` instead of ``add_many`` when a seed script runs on every deployment so existing rows are updated in place without duplicate errors:
 
 .. code-block:: python
 

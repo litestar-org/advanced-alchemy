@@ -336,8 +336,9 @@ async def test_store_delete_all_async(
     """Test deleting all values using async store."""
     await async_store.delete_all()
 
-    mock_async_session.execute.assert_called_once()
-    await mock_async_session.commit()
+    mock_async_session.begin.assert_called_once()
+    mock_async_session.execute.assert_awaited_once()
+    mock_async_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -347,8 +348,9 @@ async def test_store_delete_all_sync(
     """Test deleting all values using sync store."""
     await sync_store_with_mock_async.delete_all()
 
+    mock_sync_session.begin.assert_called_once()
     mock_sync_session.execute.assert_called_once()
-    mock_sync_session.commit.assert_called_once()
+    mock_sync_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -371,22 +373,24 @@ async def test_store_delete_all_no_namespace_sync(mock_sync_config: MagicMock) -
 async def test_store_delete_expired_async(
     async_store: SQLAlchemyStore[SQLAlchemyAsyncConfig], mock_async_session: AsyncMock
 ) -> None:
-    """Expired-entry cleanup executes and commits with an async session."""
+    """Expired-entry cleanup executes inside a managed transaction with an async session."""
     await async_store.delete_expired()
 
+    mock_async_session.begin.assert_called_once()
     mock_async_session.execute.assert_awaited_once()
-    mock_async_session.commit.assert_awaited_once()
+    mock_async_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
 async def test_store_delete_expired_sync(
     sync_store_with_mock_async: SQLAlchemyStore[SQLAlchemySyncConfig], mock_sync_session: MagicMock
 ) -> None:
-    """Expired-entry cleanup executes and commits with a sync session."""
+    """Expired-entry cleanup executes inside a managed transaction with a sync session."""
     await sync_store_with_mock_async.delete_expired()
 
+    mock_sync_session.begin.assert_called_once()
     mock_sync_session.execute.assert_called_once()
-    mock_sync_session.commit.assert_called_once()
+    mock_sync_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()

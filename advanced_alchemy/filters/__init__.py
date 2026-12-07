@@ -1553,8 +1553,8 @@ class MultiFilter(StatementFilter):
         _rel_depth: int = 0,
         _rel_prefix: tuple[str, ...] = (),
     ) -> Optional[FilterGroup]:
-        logical_keys = set(self._logical_map.keys())
-        intersect = logical_keys.intersection(condition.keys())
+        logical_keys = self._logical_map.keys()
+        intersect = logical_keys & condition.keys()
         if not intersect:
             return None
 
@@ -1562,7 +1562,7 @@ class MultiFilter(StatementFilter):
             msg = "Filter group condition cannot specify multiple logical operators."
             raise ValueError(msg)
 
-        if self.strict and not set(condition.keys()).issubset(logical_keys):
+        if self.strict and not (condition.keys() <= logical_keys):
             msg = "Filter group condition cannot mix logical operators with extra keys."
             raise ValueError(msg)
 

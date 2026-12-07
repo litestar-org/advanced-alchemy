@@ -1,11 +1,10 @@
 """Declarative query filters with inferred relationship loading."""
 
-from __future__ import annotations
-
 import inspect as pyinspect
 from collections.abc import Collection, Mapping
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast, get_type_hints
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Optional, Union, cast, get_type_hints
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import ColumnElement, Select, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
@@ -42,6 +41,7 @@ if TYPE_CHECKING:
 __all__ = ("FilterSet",)
 
 ModelT = TypeVar("ModelT")
+_DEFAULT_DIALECT = DefaultDialect()
 _HOOK_PARAMETER_COUNT = 2
 _CONSTRUCTOR_OPTIONS = {"cursor_defaults", "require_cursor_secret"}
 _STANDARD_PARAMETERS = {
@@ -57,6 +57,10 @@ _STANDARD_PARAMETERS = {
     "searchString",
     "search_string",
 }
+_PARAMETER_SPECS_CACHE: "WeakKeyDictionary[type[Any], tuple[FilterFieldSpec, ...]]" = WeakKeyDictionary()
+_CUSTOM_HOOKS_CACHE: "WeakKeyDictionary[type[Any], Mapping[str, Any]]" = WeakKeyDictionary()
+_CURSOR_SETTINGS_CACHE: "WeakKeyDictionary[type[Any], CursorSettings]" = WeakKeyDictionary()
+_RESOLVED_PATH_CACHE: "WeakKeyDictionary[type[Any], dict[str, str]]" = WeakKeyDictionary()
 
 
 class FilterSet(StatementFilter, Generic[ModelT]):
@@ -78,14 +82,18 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     """
 
     model_type: ClassVar[type[Any]]
-    filter_fields: ClassVar[FilterFieldsSpec] = ()
+    filter_fields: "ClassVar[FilterFieldsSpec]" = ()
     sort_fields: ClassVar[Collection[str]] = ()
     search_fields: ClassVar[Collection[str]] = ()
-    config: ClassVar[FilterConfig] = {}
+    config: "ClassVar[FilterConfig]" = {}
     auto_load: ClassVar[bool] = True
 
     def __init__(
-        self, *, cursor_defaults: CursorDefaults | None = None, require_cursor_secret: bool = False, **values: Any
+        self,
+        *,
+        cursor_defaults: "Optional[CursorDefaults]" = None,
+        require_cursor_secret: bool = False,
+        **values: Any,
     ) -> None:
         specs = self.parameter_specs()
         accepted = {s.param_name for s in specs} | _STANDARD_PARAMETERS
@@ -97,7 +105,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         self._filters = tuple(self._compile_filters(cursor_defaults, require_cursor_secret))
 
     @classmethod
-    def filter_config(cls) -> FilterConfig:
+    def filter_config(cls) -> "FilterConfig":
         """Return a copy of the declared framework filter configuration."""
         from advanced_alchemy.utils.dependencies import FilterConfig
 
@@ -116,9 +124,12 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return cast("FilterConfig", config)
 
     @classmethod
-    @lru_cache(maxsize=128)
-    def parameter_specs(cls) -> tuple[FilterFieldSpec, ...]:
+    def parameter_specs(cls) -> "tuple[FilterFieldSpec, ...]":
         """Return query parameter metadata shared by framework adapters."""
+        cached = _PARAMETER_SPECS_CACHE.get(cls)
+        if cached is not None:
+            return cached
+
         from advanced_alchemy.utils.dependencies import (
             FilterFieldSpec,
             normalize_sort_fields,
@@ -162,9 +173,11 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             normalize_sort_fields([_resolved_path(model, path) for path in sort_fields], model)
         if config.get("pagination_type") == "cursor":
             cls._cursor_settings()
-        return tuple(specs)
+        result = tuple(specs)
+        _PARAMETER_SPECS_CACHE[cls] = result
+        return result
 
-    def to_statement_filters(self) -> list[StatementFilter | ColumnElement[bool]]:
+    def to_statement_filters(self) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
         """Return the compiled primitive filters for explicit query integration.
 
         Returns:
@@ -172,7 +185,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         """
         return list(self._filters)
 
-    def inferred_load(self, dialect: Any = None) -> list[ExecutableOption]:
+    def inferred_load(self, dialect: Any = None) -> "list[ExecutableOption]":
         """Infer loading options for active relationship paths.
 
         Args:
@@ -181,18 +194,18 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         Returns:
             Joined to-one, select-in collection, or composite SQL Server subquery options.
         """
+        is_mssql = getattr(dialect, "name", dialect) == "mssql"
         options: list[ExecutableOption] = []
         for path in self._active_relationship_paths():
             current: Any = self._model()
             option = None
             for segment in path:
-                prop: Any = inspect(current).mapper.relationships[segment]
+                mapper = inspect(current).mapper
+                prop: Any = mapper.relationships[segment]
                 if prop.lazy in {"write_only", "dynamic"}:
                     break
                 attr = getattr(current, segment)
-                composite_mssql = (
-                    getattr(dialect, "name", dialect) == "mssql" and len(inspect(current).mapper.primary_key) > 1
-                )
+                composite_mssql = is_mssql and len(mapper.primary_key) > 1
                 strategy = (
                     subqueryload if prop.uselist and composite_mssql else selectinload if prop.uselist else joinedload
                 )
@@ -203,7 +216,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return options
 
     @property
-    def load(self) -> list[ExecutableOption]:
+    def load(self) -> "list[ExecutableOption]":
         """Inferred loading options for explicit statement-filter expansion."""
         return self.inferred_load()
 
@@ -240,7 +253,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
                 _filterset_loader_options(
                     statement,
                     [self],
-                    kwargs.get("dialect") or DefaultDialect(),
+                    kwargs.get("dialect") or _DEFAULT_DIALECT,
                     paginated=any(isinstance(filter_, PaginationFilter) for filter_ in self._filters)
                     or getattr(statement, "_limit_clause", None) is not None
                     or getattr(statement, "_offset_clause", None) is not None,
@@ -257,7 +270,10 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return model
 
     @classmethod
-    def _custom_hooks(cls) -> dict[str, Any]:
+    def _custom_hooks(cls) -> Mapping[str, Any]:
+        cached = _CUSTOM_HOOKS_CACHE.get(cls)
+        if cached is not None:
+            return cached
         hooks: dict[str, Any] = {}
         for attr in dir(cls):
             if not attr.startswith("filter_") or attr in {"filter_config", "filter_fields"}:
@@ -275,11 +291,13 @@ class FilterSet(StatementFilter, Generic[ModelT]):
                 msg = f"{attr} must annotate its value parameter"
                 raise ImproperConfigurationError(msg)
             hooks[attr[len("filter_") :]] = hint
-        return hooks
+        frozen = MappingProxyType(hooks)
+        _CUSTOM_HOOKS_CACHE[cls] = frozen
+        return frozen
 
     def _compile_filters(
-        self, cursor_defaults: CursorDefaults | None, require_cursor_secret: bool
-    ) -> list[StatementFilter | ColumnElement[bool]]:
+        self, cursor_defaults: "Optional[CursorDefaults]", require_cursor_secret: bool
+    ) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
         """Build flat native filters, retaining explicit false and zero values.
 
         Returns:
@@ -290,7 +308,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         """
         from advanced_alchemy.utils.dependencies import build_field_filter
 
-        result: list[StatementFilter | ColumnElement[bool]] = []
+        result: list[Union[StatementFilter, ColumnElement[bool]]] = []
         config = self.filter_config()
         model = self._model()
         groups: dict[str, tuple[tuple[str, ...], list[StatementFilter]]] = {}
@@ -305,7 +323,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
                     if not isinstance(condition, (StatementFilter, ColumnElement)):
                         msg = f"Custom filter {spec.param_name!r} must return a filter or SQL expression"
                         raise ValueError(msg)
-                    result.append(cast("StatementFilter | ColumnElement[bool]", condition))
+                    result.append(cast("Union[StatementFilter, ColumnElement[bool]]", condition))
                 continue
             built = build_field_filter(
                 spec,
@@ -356,11 +374,11 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         return default
 
     @staticmethod
-    def _search_paths(config: FilterConfig) -> Collection[str]:
+    def _search_paths(config: "FilterConfig") -> Collection[str]:
         paths = config.get("search", ())
         return (paths,) if isinstance(paths, str) else paths
 
-    def _ordering_filters(self, config: FilterConfig) -> list[StatementFilter]:
+    def _ordering_filters(self, config: "FilterConfig") -> list[StatementFilter]:
         from advanced_alchemy.utils.dependencies import build_order_by_filters, normalize_sort_field
 
         result: list[StatementFilter] = []
@@ -408,8 +426,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     def _cursor_filter(
         self,
         ordering: list[StatementFilter],
-        config: FilterConfig,
-        cursor_defaults: CursorDefaults | None,
+        config: "FilterConfig",
+        cursor_defaults: "Optional[CursorDefaults]",
         require_cursor_secret: bool,
     ) -> CursorFilter:
         """Build the cursor filter from the validated ordering, page size, and cursor values."""
@@ -432,13 +450,17 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         )
 
     @classmethod
-    @lru_cache(maxsize=128)
-    def _cursor_settings(cls) -> CursorSettings:
+    def _cursor_settings(cls) -> "CursorSettings":
+        cached = _CURSOR_SETTINGS_CACHE.get(cls)
+        if cached is not None:
+            return cached
         from advanced_alchemy.utils.dependencies import resolve_cursor_settings
 
-        return resolve_cursor_settings(cls.filter_config(), cls._model())
+        settings = resolve_cursor_settings(cls.filter_config(), cls._model())
+        _CURSOR_SETTINGS_CACHE[cls] = settings
+        return settings
 
-    def _page_size(self, config: FilterConfig) -> int:
+    def _page_size(self, config: "FilterConfig") -> int:
         from advanced_alchemy.utils.dependencies import resolve_pagination_bounds
 
         default_size, max_size = resolve_pagination_bounds(config)
@@ -484,6 +506,10 @@ class FilterSet(StatementFilter, Generic[ModelT]):
 
 def _resolved_path(model: type[Any], path: str) -> str:
     """Expand association proxies into mapped relationship and column paths."""
+    model_cache = _RESOLVED_PATH_CACHE.get(model)
+    if model_cache is not None and path in model_cache:
+        return model_cache[path]
+
     parts = path.split(".")
     if not parts or any(not p or not p.isidentifier() for p in parts):
         msg = f"Invalid field path {path!r}"
@@ -513,4 +539,9 @@ def _resolved_path(model: type[Any], path: str) -> str:
         else:
             msg = f"Unknown field {part!r} in {path!r}"
             raise ImproperConfigurationError(msg)
-    return ".".join(resolved)
+    result = ".".join(resolved)
+    if model_cache is None:
+        model_cache = {}
+        _RESOLVED_PATH_CACHE[model] = model_cache
+    model_cache[path] = result
+    return result

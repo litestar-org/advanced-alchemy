@@ -2,6 +2,7 @@
 import builtins
 import contextlib
 import datetime as dt
+import functools
 import re
 from collections import abc, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -964,6 +965,7 @@ class InMemoryFilterEvaluator:
         raise RepositoryError(msg)
 
     @classmethod
+    @functools.lru_cache(maxsize=256)
     def _build_search_regex(
         cls,
         value: str,
@@ -977,6 +979,7 @@ class InMemoryFilterEvaluator:
         return cls._like_to_regex(f"%{value}%", ignore_case=ignore_case)
 
     @staticmethod
+    @functools.lru_cache(maxsize=256)
     def _like_to_regex(pattern_str: str, ignore_case: bool = False, escape: Optional[str] = None) -> re.Pattern[str]:
         parts: List[str] = ["^"]
         characters = iter(pattern_str)

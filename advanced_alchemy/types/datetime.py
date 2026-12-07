@@ -28,10 +28,6 @@ class DateTimeUTC(TypeDecorator[dt.datetime]):
     impl = DateTime(timezone=True)
     cache_ok = True
 
-    @property
-    def python_type(self) -> type[dt.datetime]:
-        return dt.datetime
-
     def __init__(
         self,
         *args: Any,
@@ -57,6 +53,10 @@ class DateTimeUTC(TypeDecorator[dt.datetime]):
         self.fsp = fsp if fsp is not None else precision
         self.timezone = timezone
         super().__init__(*args, **kwargs)
+
+    @property
+    def python_type(self) -> type[dt.datetime]:
+        return dt.datetime
 
     def load_dialect_impl(self, dialect: Dialect) -> Any:
         """Resolve the dialect-specific type descriptor.

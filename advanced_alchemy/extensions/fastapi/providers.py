@@ -55,7 +55,6 @@ from advanced_alchemy.service import (
     ServiceGroup,
     SQLAlchemyAsyncQueryService,
     SQLAlchemyAsyncRepositoryReadService,
-    SQLAlchemyAsyncRepositoryService,
     SQLAlchemySyncQueryService,
     SQLAlchemySyncRepositoryReadService,
 )
@@ -167,7 +166,6 @@ def _should_commit_for_status(status_code: int, commit_mode: str) -> bool:
 _ASYNC_SERVICE_BASES: tuple[type[Any], ...] = (
     SQLAlchemyAsyncQueryService,
     SQLAlchemyAsyncRepositoryReadService,
-    SQLAlchemyAsyncRepositoryService,
 )
 
 

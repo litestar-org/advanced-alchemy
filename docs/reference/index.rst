@@ -2,11 +2,6 @@
 API Reference
 =============
 
-.. toctree::
-    :hidden:
-
-    filterset
-
 .. py:module:: advanced_alchemy
 
 Complete class, function, and module reference for Advanced Alchemy. Browse any module in the left sidebar or select a section below.
@@ -28,13 +23,13 @@ Models, Types & Configuration
       :link: mixins/index
       :link-type: doc
 
-      Primary key, audit timestamp, soft-delete, slug, optimistic locking sentinel, and unique key mixins.
+      Primary key, audit timestamp, slug, optimistic locking sentinel, and unique key mixins.
 
     .. grid-item-card:: :octicon:`code-square` Custom Types
       :link: types
       :link-type: doc
 
-      ``GUID``, ``DateTimeUTC``, ``JsonB``, ``EncryptedString``, ``PasswordHash``, ``FileObject``, and ``StoredObject``.
+      Core column types (``GUID``, ``DateTimeUTC``, ``JsonB``, ``Vector``), :doc:`object storage <types_storage>`, and :doc:`encryption & auth <types_security>`.
 
     .. grid-item-card:: :octicon:`gear` Configuration
       :link: config/index
@@ -53,7 +48,7 @@ Repositories, Services & Scaling
       :link: repository
       :link-type: doc
 
-      Async and sync SQLAlchemy repositories, slug repositories, and raw SQL query repositories.
+      CRUD repositories, :doc:`slug & query repositories <repository_query>`, and :doc:`protocols & helpers <repository_protocols>`.
 
     .. grid-item-card:: :octicon:`beaker` Memory Repositories
       :link: repository_memory
@@ -65,7 +60,7 @@ Repositories, Services & Scaling
       :link: service
       :link-type: doc
 
-      ``SQLAlchemyAsyncRepositoryService``, ``OffsetPagination``, and schema conversion utilities.
+      CRUD services, :doc:`read & query services <service_read>`, :doc:`schema conversion <service_conversion>`, and :doc:`composition <service_composition>`.
 
     .. grid-item-card:: :octicon:`filter` Filters & Bulk Operations
       :link: filters
