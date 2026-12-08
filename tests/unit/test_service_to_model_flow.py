@@ -11,7 +11,7 @@ import datetime as dt
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Generic, Optional, TypeVar, Union, cast
+from typing import Any, Generic, Optional, Protocol, TypeVar, Union, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,14 +25,29 @@ from advanced_alchemy.base import UUIDAuditBase
 from advanced_alchemy.exceptions import IntegrityError
 from advanced_alchemy.repository import (
     SQLAlchemyAsyncRepository,
+    SQLAlchemyAsyncRepositoryProtocol,
     SQLAlchemyAsyncSlugRepository,
+    SQLAlchemyAsyncSlugRepositoryProtocol,
     SQLAlchemySyncRepository,
+    SQLAlchemySyncRepositoryProtocol,
     SQLAlchemySyncSlugRepository,
+    SQLAlchemySyncSlugRepositoryProtocol,
 )
 from advanced_alchemy.repository._util import get_primary_key_info, supports_partial_hydration
-from advanced_alchemy.repository.memory import SQLAlchemyAsyncMockRepository, SQLAlchemySyncMockRepository
+from advanced_alchemy.repository.memory import (
+    SQLAlchemyAsyncMockRepository,
+    SQLAlchemyAsyncMockSlugRepository,
+    SQLAlchemySyncMockRepository,
+    SQLAlchemySyncMockSlugRepository,
+)
 from advanced_alchemy.repository.typing import PrimaryKeyType
-from advanced_alchemy.service import SchemaDumpConfig, SQLAlchemyAsyncRepositoryService, SQLAlchemySyncRepositoryService
+from advanced_alchemy.service import (
+    SchemaDumpConfig,
+    SQLAlchemyAsyncRepositoryReadService,
+    SQLAlchemyAsyncRepositoryService,
+    SQLAlchemySyncRepositoryReadService,
+    SQLAlchemySyncRepositoryService,
+)
 from advanced_alchemy.utils.serialization import ATTRS_INSTALLED, MSGSPEC_INSTALLED, PYDANTIC_INSTALLED, ModelDictT
 from tests.helpers import maybe_async
 
@@ -1188,3 +1203,157 @@ def test_pydantic_dataclass_to_schema_nested_orm_from_attributes() -> None:
         ParentSchema(id=1, child=NestedChild(label="a")),
         ParentSchema(id=2, child=NestedChild(label="b")),
     ]
+
+
+async def test_service_accepts_repository_protocols_and_mock_overrides() -> None:
+    """Services parameterized by repository protocols support concrete and mock implementations."""
+
+    class CustomAsyncRepoProtocol(SQLAlchemyAsyncRepositoryProtocol[MockModel], Protocol):
+        async def get_by_name(self, name: str) -> Optional[MockModel]: ...
+
+    class CustomSyncRepoProtocol(SQLAlchemySyncRepositoryProtocol[MockModel], Protocol):
+        def get_by_name(self, name: str) -> Optional[MockModel]: ...
+
+    class RealAsyncRepo(SQLAlchemyAsyncRepository[MockModel]):
+        model_type = MockModel
+
+        async def get_by_name(self, name: str) -> Optional[MockModel]:
+            return await self.get_one_or_none(name=name)
+
+    class FakeAsyncRepo(SQLAlchemyAsyncMockRepository[MockModel]):
+        model_type = MockModel
+
+        async def get_by_name(self, name: str) -> Optional[MockModel]:
+            return await self.get_one_or_none(name=name)
+
+    class RealSyncRepo(SQLAlchemySyncRepository[MockModel]):
+        model_type = MockModel
+
+        def get_by_name(self, name: str) -> Optional[MockModel]:
+            return self.get_one_or_none(name=name)
+
+    class FakeSyncRepo(SQLAlchemySyncMockRepository[MockModel]):
+        model_type = MockModel
+
+        def get_by_name(self, name: str) -> Optional[MockModel]:
+            return self.get_one_or_none(name=name)
+
+    class ProtocolAsyncService(SQLAlchemyAsyncRepositoryService[MockModel, CustomAsyncRepoProtocol]):
+        repository_type: type[CustomAsyncRepoProtocol] = RealAsyncRepo
+
+        async def find_by_name(self, name: str) -> Optional[MockModel]:
+            return await self.repository.get_by_name(name)
+
+    class FakeAsyncService(ProtocolAsyncService):
+        repository_type = FakeAsyncRepo
+
+    class ProtocolSyncService(SQLAlchemySyncRepositoryService[MockModel, CustomSyncRepoProtocol]):
+        repository_type: type[CustomSyncRepoProtocol] = RealSyncRepo
+
+        def find_by_name(self, name: str) -> Optional[MockModel]:
+            return self.repository.get_by_name(name)
+
+    class FakeSyncService(ProtocolSyncService):
+        repository_type = FakeSyncRepo
+
+    class BuiltinAsyncProtocolService(
+        SQLAlchemyAsyncRepositoryService[MockModel, SQLAlchemyAsyncRepositoryProtocol[MockModel]]
+    ):
+        pass
+
+    class BuiltinSyncProtocolService(
+        SQLAlchemySyncRepositoryService[MockModel, SQLAlchemySyncRepositoryProtocol[MockModel]]
+    ):
+        pass
+
+    class SlugAsyncRepo(SQLAlchemyAsyncSlugRepository[MockModel]):
+        model_type = MockModel
+
+    class FakeSlugAsyncRepo(SQLAlchemyAsyncMockSlugRepository[MockModel]):
+        model_type = MockModel
+
+    class SlugSyncRepo(SQLAlchemySyncSlugRepository[MockModel]):
+        model_type = MockModel
+
+    class FakeSlugSyncRepo(SQLAlchemySyncMockSlugRepository[MockModel]):
+        model_type = MockModel
+
+    class SlugAsyncService(
+        SQLAlchemyAsyncRepositoryService[MockModel, SQLAlchemyAsyncSlugRepositoryProtocol[MockModel]]
+    ):
+        repository_type: type[SQLAlchemyAsyncSlugRepositoryProtocol[MockModel]] = SlugAsyncRepo
+
+    class FakeSlugAsyncService(SlugAsyncService):
+        repository_type = FakeSlugAsyncRepo
+
+    class SlugSyncService(SQLAlchemySyncRepositoryService[MockModel, SQLAlchemySyncSlugRepositoryProtocol[MockModel]]):
+        repository_type: type[SQLAlchemySyncSlugRepositoryProtocol[MockModel]] = SlugSyncRepo
+
+    class FakeSlugSyncService(SlugSyncService):
+        repository_type = FakeSlugSyncRepo
+
+    class ProtocolAsyncReadService(SQLAlchemyAsyncRepositoryReadService[MockModel, CustomAsyncRepoProtocol]):
+        repository_type: type[CustomAsyncRepoProtocol] = RealAsyncRepo
+
+    class FakeAsyncReadService(ProtocolAsyncReadService):
+        repository_type = FakeAsyncRepo
+
+    class ProtocolSyncReadService(SQLAlchemySyncRepositoryReadService[MockModel, CustomSyncRepoProtocol]):
+        repository_type: type[CustomSyncRepoProtocol] = RealSyncRepo
+
+    class FakeSyncReadService(ProtocolSyncReadService):
+        repository_type = FakeSyncRepo
+
+    async_session = AsyncMock(spec=AsyncSession, bind=MagicMock(), info={})
+    sync_session = MagicMock(spec=Session, bind=MagicMock(), info={})
+
+    FakeAsyncRepo.__database_clear__()
+    FakeSyncRepo.__database_clear__()
+    try:
+        real_async_svc = ProtocolAsyncService(session=async_session)
+        fake_async_svc = FakeAsyncService(session=async_session)
+        override_async_svc = ProtocolAsyncService(session=async_session, repository_type=FakeAsyncRepo)
+        assert isinstance(real_async_svc.repository, RealAsyncRepo)
+        assert isinstance(fake_async_svc.repository, FakeAsyncRepo)
+        assert isinstance(override_async_svc.repository, FakeAsyncRepo)
+        assert isinstance(FakeAsyncReadService(session=async_session).repository, FakeAsyncRepo)
+
+        created_async = await fake_async_svc.create(MockModel(name="alice"))
+        found_async = await fake_async_svc.find_by_name("alice")
+        assert found_async is created_async
+        assert (
+            await fake_async_svc.repository.get_or_none(created_async.id, uniquify=True, use_cache=False)
+            is created_async
+        )
+
+        async with ProtocolAsyncService.new(session=async_session, repository_type=FakeAsyncRepo) as new_async_svc:
+            assert isinstance(new_async_svc.repository, FakeAsyncRepo)
+
+        real_sync_svc = ProtocolSyncService(session=sync_session)
+        fake_sync_svc = FakeSyncService(session=sync_session)
+        override_sync_svc = ProtocolSyncService(session=sync_session, repository_type=FakeSyncRepo)
+        assert isinstance(real_sync_svc.repository, RealSyncRepo)
+        assert isinstance(fake_sync_svc.repository, FakeSyncRepo)
+        assert isinstance(override_sync_svc.repository, FakeSyncRepo)
+        assert isinstance(FakeSyncReadService(session=sync_session).repository, FakeSyncRepo)
+
+        created_sync = fake_sync_svc.create(MockModel(name="bob"))
+        found_sync = fake_sync_svc.find_by_name("bob")
+        assert found_sync is created_sync
+        assert fake_sync_svc.repository.get_or_none(created_sync.id, uniquify=True, use_cache=False) is created_sync
+
+        with ProtocolSyncService.new(session=sync_session, repository_type=FakeSyncRepo) as new_sync_svc:
+            assert isinstance(new_sync_svc.repository, FakeSyncRepo)
+
+        builtin_async_svc = BuiltinAsyncProtocolService(session=async_session)
+        builtin_sync_svc = BuiltinSyncProtocolService(session=sync_session)
+        assert isinstance(builtin_async_svc.repository, SQLAlchemyAsyncRepository)
+        assert isinstance(builtin_sync_svc.repository, SQLAlchemySyncRepository)
+
+        assert isinstance(SlugAsyncService(session=async_session).repository, SlugAsyncRepo)
+        assert isinstance(FakeSlugAsyncService(session=async_session).repository, FakeSlugAsyncRepo)
+        assert isinstance(SlugSyncService(session=sync_session).repository, SlugSyncRepo)
+        assert isinstance(FakeSlugSyncService(session=sync_session).repository, FakeSlugSyncRepo)
+    finally:
+        FakeAsyncRepo.__database_clear__()
+        FakeSyncRepo.__database_clear__()
