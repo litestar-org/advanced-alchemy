@@ -94,7 +94,7 @@ if TYPE_CHECKING:
 
 @runtime_checkable
 class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Protocol[ModelT]):
-    """Base Protocol"""
+    """Protocol defining the interface for SQLAlchemy repositories."""
 
     id_attribute: str
     match_fields: Optional[Union[List[str], str]] = None
@@ -133,6 +133,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         wrap_exceptions: bool = True,
+        uniquify: Optional[bool] = None,
         **kwargs: Any,
     ) -> None: ...
 
@@ -185,6 +186,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> ModelT: ...
 
@@ -199,6 +201,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> Sequence[ModelT]: ...
 
@@ -211,6 +214,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         execution_options: Optional[dict[str, Any]] = None,
         sanity_check: bool = True,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> Sequence[ModelT]: ...
@@ -221,6 +225,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> bool: ...
@@ -235,7 +240,9 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         with_for_update: ForUpdateParameter = None,
+        use_cache: bool = True,
         bind_group: Optional[str] = None,
     ) -> ModelT: ...
 
@@ -248,8 +255,8 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         id_attribute: Optional[Union[str, InstrumentedAttribute[Any]]] = None,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
-        with_for_update: ForUpdateParameter = None,
         uniquify: Optional[bool] = None,
+        with_for_update: ForUpdateParameter = None,
         use_cache: bool = True,
         bind_group: Optional[str] = None,
     ) -> Optional[ModelT]: ...
@@ -262,6 +269,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         with_for_update: ForUpdateParameter = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -275,6 +283,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         with_for_update: ForUpdateParameter = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -293,6 +302,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]: ...
@@ -309,6 +319,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> tuple[ModelT, bool]: ...
@@ -320,6 +331,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> int: ...
@@ -337,6 +349,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> ModelT: ...
 
@@ -349,6 +362,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> List[ModelT]: ...
 
@@ -373,6 +387,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> ModelT: ...
 
@@ -402,6 +417,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
         order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        uniquify: Optional[bool] = None,
         use_cache: bool = True,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -417,6 +433,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
         order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        uniquify: Optional[bool] = None,
         use_cache: bool = True,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -436,6 +453,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
         order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        uniquify: Optional[bool] = None,
         use_cache: bool = True,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -450,6 +468,7 @@ class SQLAlchemyAsyncRepositoryProtocol(FilterableRepositoryProtocol[ModelT], Pr
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
         order_by: Optional[Union[List[OrderingPair], OrderingPair]] = None,
+        uniquify: Optional[bool] = None,
         use_cache: bool = True,
         bind_group: Optional[str] = None,
         **kwargs: Any,
@@ -481,6 +500,7 @@ class SQLAlchemyAsyncSlugRepositoryProtocol(SQLAlchemyAsyncRepositoryProtocol[Mo
         error_messages: Optional[Union[ErrorMessages, EmptyType]] = Empty,
         load: Optional[LoadSpec] = None,
         execution_options: Optional[dict[str, Any]] = None,
+        uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
         **kwargs: Any,
     ) -> Optional[ModelT]:
@@ -491,6 +511,7 @@ class SQLAlchemyAsyncSlugRepositoryProtocol(SQLAlchemyAsyncRepositoryProtocol[Mo
             error_messages: Optional custom error message templates.
             load: Specification for eager loading of relationships.
             execution_options: Options for statement execution.
+            uniquify: Optionally apply the ``unique()`` method to results before returning.
             bind_group: Optional routing group to use for the operation.
             **kwargs: Additional filtering criteria.
 
