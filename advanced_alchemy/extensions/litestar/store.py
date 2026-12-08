@@ -106,7 +106,9 @@ class StoreModelMixin(UUIDv7Base):
         Returns:
             `True` if the session has expired, otherwise `False`
         """
-        return dt.datetime.now(dt.timezone.utc) > self.expires_at
+        if self.expires_at is None:  # pyright: ignore[reportUnnecessaryComparison]
+            return False
+        return dt.datetime.now(dt.timezone.utc) >= self.expires_at
 
     @is_expired.expression  # type: ignore[no-redef]
     def is_expired(cls) -> "BooleanClauseList":  # noqa: N805
@@ -115,7 +117,8 @@ class StoreModelMixin(UUIDv7Base):
         Returns:
             SQL-Expression to check if the session has expired.
         """
-        return cast("BooleanClauseList", func.now() > cls.expires_at)
+        expires_at: Any = cls.expires_at
+        return cast("BooleanClauseList", (expires_at.is_not(None)) & (expires_at <= func.now()))
 
 
 class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
@@ -216,6 +219,9 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         serialized_value = value if isinstance(value, bytes) else value.encode("utf-8")
         if expires_in is not None:
             delta = expires_in if isinstance(expires_in, dt.timedelta) else dt.timedelta(seconds=expires_in)
+            if delta <= dt.timedelta(0):
+                self._delete_sync(key)
+                return
             expires_at = dt.datetime.now(dt.timezone.utc) + delta
 
         with self._get_sync_session() as session, session.begin():
@@ -286,6 +292,9 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         expires_at: Optional[dt.datetime] = None
         if expires_in is not None:
             delta = expires_in if isinstance(expires_in, dt.timedelta) else dt.timedelta(seconds=expires_in)
+            if delta <= dt.timedelta(0):
+                await self._delete_async(key)
+                return
             expires_at = dt.datetime.now(dt.timezone.utc) + delta
 
         async with self._get_async_session() as session, session.begin():
@@ -380,7 +389,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 )
             ).scalar_one_or_none()
 
-            if value:
+            if value is not None:
                 if renew_for:
                     delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
                     session.execute(
@@ -415,7 +424,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 )
             ).scalar_one_or_none()
 
-            if value:
+            if value is not None:
                 if renew_for:
                     delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
                     await session.execute(

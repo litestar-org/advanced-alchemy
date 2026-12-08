@@ -43,6 +43,7 @@ from sqlalchemy.orm import (
     InstrumentedAttribute,
     Mapped,
     Session,
+    attribute_keyed_dict,
     defer,
     joinedload,
     mapped_column,
@@ -95,6 +96,7 @@ from advanced_alchemy.repository import (
 from advanced_alchemy.repository._util import (
     DEFAULT_ERROR_MESSAGE_TEMPLATES,
     _build_cache_key,
+    _convert_relationship_value,
     _normalize_cache_key_value,
     column_has_defaults,
     get_abstract_loader_options,
@@ -2605,6 +2607,148 @@ def test_convert_relationship_value_helper() -> None:
     # Test existing instance in collection
     result = _convert_relationship_value([existing], UUIDBook, is_collection=True)
     assert result[0] is existing
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "collection_class", "expected_type", "expected_titles"),
+    [
+        pytest.param(
+            [{"title": "A"}, {"title": "B"}],
+            set,
+            set,
+            {"A", "B"},
+            id="list-of-dicts-into-set-collection",
+        ),
+        pytest.param(
+            ({"title": "A"},),
+            set,
+            set,
+            {"A"},
+            id="tuple-of-dicts-into-set-collection",
+        ),
+        pytest.param(
+            {"title": "Single"},
+            set,
+            set,
+            {"Single"},
+            id="single-dict-into-set-collection",
+        ),
+        pytest.param(
+            lambda: set(),
+            None,
+            set,
+            set(),
+            id="empty-set-without-collection-class",
+        ),
+    ],
+)
+def test_convert_relationship_value_set_collections(
+    raw_value: Any,
+    collection_class: Any,
+    expected_type: type[Any],
+    expected_titles: set[str],
+) -> None:
+    """Verify _convert_relationship_value hydrates set and frozenset relationship collections."""
+    from tests.fixtures.uuid.models import UUIDBook
+
+    value = raw_value() if callable(raw_value) else raw_value
+    result = _convert_relationship_value(value, UUIDBook, is_collection=True, collection_class=collection_class)
+    assert isinstance(result, expected_type)
+    assert {item.title for item in result} == expected_titles
+
+
+def test_convert_relationship_value_set_and_mapping_collections() -> None:
+    """Verify set, frozenset, and Mapping hydration with and without explicit collection_class."""
+    from tests.fixtures.uuid.models import UUIDBook
+
+    existing_a = UUIDBook(title="Alpha")
+    existing_b = UUIDBook(title="Beta")
+
+    set_result = _convert_relationship_value({existing_a}, UUIDBook, is_collection=True)
+    assert isinstance(set_result, set)
+    assert set_result == {existing_a}
+
+    frozenset_result = _convert_relationship_value(frozenset({existing_a}), UUIDBook, is_collection=True)
+    assert isinstance(frozenset_result, set)
+    assert frozenset_result == {existing_a}
+
+    explicit_map = _convert_relationship_value(
+        {"first": {"title": "First"}, "second": existing_b},
+        UUIDBook,
+        is_collection=True,
+        collection_class=attribute_keyed_dict("title"),
+    )
+    assert isinstance(explicit_map, dict)
+    assert isinstance(explicit_map["first"], UUIDBook)
+    assert explicit_map["first"].title == "First"
+    assert explicit_map["second"] is existing_b
+
+    empty_map = _convert_relationship_value(
+        {},
+        UUIDBook,
+        is_collection=True,
+        collection_class=dict,
+    )
+    assert empty_map == {}
+
+    inferred_map = _convert_relationship_value(
+        {"k1": {"title": "One"}, "k2": existing_a},
+        UUIDBook,
+        is_collection=True,
+    )
+    assert isinstance(inferred_map, dict)
+    assert isinstance(inferred_map["k1"], UUIDBook)
+    assert inferred_map["k1"].title == "One"
+    assert inferred_map["k2"] is existing_a
+
+
+@pytest.mark.parametrize("hydrator", [model_from_dict, partial_model_from_dict], ids=["full", "partial"])
+def test_hydrate_model_dict_with_set_and_keyed_dict_relationships(hydrator: Any) -> None:
+    """Verify model_from_dict and partial_model_from_dict hydrate set and attribute_keyed_dict relationships."""
+
+    class LocalBase(DeclarativeBase):
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class TagChild(LocalBase):
+        __tablename__ = "hydrate_tag_child"
+        name: Mapped[str] = mapped_column(String(50))
+        parent_id: Mapped[int] = mapped_column(ForeignKey("hydrate_parent.id"))
+
+    class MetaChild(LocalBase):
+        __tablename__ = "hydrate_meta_child"
+        key: Mapped[str] = mapped_column(String(50))
+        val: Mapped[str] = mapped_column(String(50))
+        parent_id: Mapped[int] = mapped_column(ForeignKey("hydrate_parent.id"))
+
+    class Parent(LocalBase):
+        __tablename__ = "hydrate_parent"
+        title: Mapped[str] = mapped_column(String(50))
+        tags: Mapped[set[TagChild]] = relationship(TagChild, collection_class=set)
+        metas: Mapped[dict[str, MetaChild]] = relationship(MetaChild, collection_class=attribute_keyed_dict("key"))
+
+    from_dicts = hydrator(
+        Parent,
+        title="from-dicts",
+        tags=[{"name": "t1"}, {"name": "t2"}],
+        metas={"k1": {"key": "k1", "val": "v1"}},
+    )
+    assert isinstance(from_dicts.tags, set)
+    assert {tag.name for tag in from_dicts.tags} == {"t1", "t2"}
+    assert isinstance(from_dicts.metas, dict)
+    assert isinstance(from_dicts.metas["k1"], MetaChild)
+    assert from_dicts.metas["k1"].val == "v1"
+
+    existing_tag = TagChild(name="existing-tag")
+    existing_meta = MetaChild(key="k2", val="v2")
+    from_instances = hydrator(
+        Parent,
+        title="from-instances",
+        tags={existing_tag},
+        metas={"k2": existing_meta},
+    )
+    assert isinstance(from_instances.tags, set)
+    assert existing_tag in from_instances.tags
+    assert from_instances.metas["k2"] is existing_meta
 
 
 def test_repository_and_service_annotations_are_accessible() -> None:

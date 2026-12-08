@@ -9,14 +9,24 @@ import pytest
 import sqlalchemy
 from litestar import Request, get
 from litestar.dto import DTOField, Mark
-from litestar.dto.field import DTO_FIELD_META_KEY
+from litestar.dto.field import DTO_FIELD_META_KEY, dto_field
 from litestar.enums import MediaType
+from litestar.exceptions import ImproperlyConfiguredException
 from litestar.plugins.pydantic import PydanticInitPlugin
 from litestar.serialization import encode_json
 from litestar.testing import RequestFactory, create_test_client
 from litestar.typing import FieldDefinition
-from sqlalchemy import ForeignKey, func, null, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, declared_attr, mapped_column, relationship
+from sqlalchemy import ForeignKey, String, func, null, text
+from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    MappedAsDataclass,
+    declared_attr,
+    mapped_column,
+    relationship,
+)
 from typing_extensions import TypeVar
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
@@ -1188,3 +1198,184 @@ def list_nodes() -> list[Node]:
                 "children": [{"id": 2, "name": "child", "parent_id": 1}],
             }
         ]
+
+
+@pytest.mark.parametrize("mark_name", ["READ_ONLY", "WRITE_ONLY", "PRIVATE"])
+def test_dto_extracts_annotated_dto_field_on_columns_and_relationships(
+    create_module: Callable[[str], ModuleType],
+    mark_name: str,
+) -> None:
+    """Verify SQLAlchemyDTO extracts Annotated DTOField metadata on columns and relationships."""
+    module = create_module(
+        f"""
+from __future__ import annotations
+
+from typing import Annotated
+
+from litestar.dto import DTOField, Mark
+from sqlalchemy import ForeignKey, String
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
+
+
+class Base(DeclarativeBase):
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Child(Base):
+    __tablename__ = "annotated_child"
+    title: Mapped[str] = mapped_column(String(50))
+    parent_id: Mapped[int] = mapped_column(ForeignKey("annotated_parent.id"))
+
+
+class Parent(Base):
+    __tablename__ = "annotated_parent"
+    col_field: Mapped[Annotated[str, DTOField(mark=Mark.{mark_name})]] = mapped_column(String(50))
+    rel_field: Mapped[Annotated[list[Child], DTOField(mark=Mark.{mark_name})]] = relationship(Child)
+
+
+dto_cls = SQLAlchemyDTO[Annotated[Parent, SQLAlchemyDTOConfig()]]
+""",
+    )
+
+    expected_mark = getattr(Mark, mark_name)
+    field_defs = {f.name: f for f in module.dto_cls.generate_field_definitions(module.Parent)}
+
+    assert field_defs["col_field"].dto_field == DTOField(mark=expected_mark)
+    assert field_defs["rel_field"].dto_field == DTOField(mark=expected_mark)
+
+
+def test_dto_info_field_takes_precedence_over_annotated_dto_field(base: type[DeclarativeBase]) -> None:
+    """Verify mapped_column(info=dto_field(...)) overrides Annotated[..., DTOField(...)]."""
+
+    class Model(base):  # type: ignore[valid-type, misc]
+        secret: Mapped[Annotated[str, DTOField(mark=Mark.READ_ONLY)]] = mapped_column(
+            String(50),
+            info=dto_field(mark=Mark.PRIVATE),
+        )
+
+    dto_cls = SQLAlchemyDTO[Annotated[Model, SQLAlchemyDTOConfig()]]
+    field_defs = {f.name: f for f in dto_cls.generate_field_definitions(Model)}
+
+    assert field_defs["secret"].dto_field == DTOField(mark=Mark.PRIVATE)
+
+
+def test_dto_invalid_info_dto_field_raises_improperly_configured(base: type[DeclarativeBase]) -> None:
+    """Verify non-DTOField values under DTO_FIELD_META_KEY raise ImproperlyConfiguredException."""
+
+    class Model(base):  # type: ignore[valid-type, misc]
+        bad: Mapped[str] = mapped_column(String(50), info={DTO_FIELD_META_KEY: "not-a-dto-field"})
+
+    dto_cls = SQLAlchemyDTO[Annotated[Model, SQLAlchemyDTOConfig()]]
+    with pytest.raises(ImproperlyConfiguredException, match="DTO field info must be an instance of DTOField"):
+        list(dto_cls.generate_field_definitions(Model))
+
+
+def test_dto_extracts_annotated_dto_field_on_descriptors_and_properties(base: type[DeclarativeBase]) -> None:
+    """Verify Annotated DTOField extraction on association proxies, hybrid properties, and properties."""
+
+    class Tag(base):  # type: ignore[valid-type, misc]
+        name: Mapped[str] = mapped_column(String(50))
+        item_id: Mapped[UUID] = mapped_column(ForeignKey("item.id"))
+
+    class Item(base):  # type: ignore[valid-type, misc]
+        name: Mapped[str] = mapped_column(String(50))
+        assigned_tags: Mapped[list[Tag]] = relationship(Tag)
+        private_tag_names: AssociationProxy[Annotated[list[str], DTOField(mark=Mark.PRIVATE)]] = association_proxy(
+            "assigned_tags", "name"
+        )
+        writable_tag_names: AssociationProxy[Annotated[list[str], DTOField()]] = association_proxy(
+            "assigned_tags", "name"
+        )
+        default_tag_names: AssociationProxy[list[str]] = association_proxy("assigned_tags", "name")
+
+        @hybrid_property
+        def private_hybrid(self) -> Annotated[str, DTOField(mark=Mark.PRIVATE)]:
+            return self.name
+
+        @property
+        def private_prop(self) -> Annotated[str, DTOField(mark=Mark.PRIVATE)]:
+            return self.name
+
+        @property
+        def default_prop(self) -> str:
+            return self.name
+
+    dto_cls = SQLAlchemyDTO[Annotated[Item, SQLAlchemyDTOConfig()]]
+    field_defs = {f.name: f for f in dto_cls.generate_field_definitions(Item)}
+
+    assert field_defs["private_tag_names"].dto_field == DTOField(mark=Mark.PRIVATE)
+    assert field_defs["writable_tag_names"].dto_field == DTOField(mark=None)
+    assert field_defs["default_tag_names"].dto_field == DTOField(mark=Mark.READ_ONLY)
+    assert field_defs["private_hybrid"].dto_field == DTOField(mark=Mark.PRIVATE)
+    assert field_defs["private_prop"].dto_field == DTOField(mark=Mark.PRIVATE)
+    assert field_defs["default_prop"].dto_field == DTOField(mark=Mark.READ_ONLY)
+
+
+def test_dto_data_partial_update_hydrates_set_and_keyed_dict_relationships(
+    create_module: Callable[[str], ModuleType],
+) -> None:
+    """Verify DTOData.as_builtins() hydrates set and attribute_keyed_dict relationships via partial_model_from_dict."""
+    module = create_module(
+        """
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from litestar import patch
+from litestar.dto import DTOData
+from sqlalchemy import ForeignKey, String
+from sqlalchemy.orm import DeclarativeBase, Mapped, attribute_keyed_dict, mapped_column, relationship
+
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
+from advanced_alchemy.repository._util import partial_model_from_dict
+
+
+class LocalBase(DeclarativeBase):
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+
+class Tag(LocalBase):
+    __tablename__ = "dto_partial_tag"
+    name: Mapped[str] = mapped_column(String(50))
+    item_id: Mapped[int] = mapped_column(ForeignKey("dto_partial_item.id"))
+
+
+class Meta(LocalBase):
+    __tablename__ = "dto_partial_meta"
+    key: Mapped[str] = mapped_column(String(50))
+    val: Mapped[str] = mapped_column(String(50))
+    item_id: Mapped[int] = mapped_column(ForeignKey("dto_partial_item.id"))
+
+
+class Item(LocalBase):
+    __tablename__ = "dto_partial_item"
+    title: Mapped[str] = mapped_column(String(50))
+    tags: Mapped[set[Tag]] = relationship(Tag, collection_class=set)
+    metas: Mapped[dict[str, Meta]] = relationship(Meta, collection_class=attribute_keyed_dict("key"))
+
+
+patch_dto = SQLAlchemyDTO[Annotated[Item, SQLAlchemyDTOConfig(partial=True)]]
+
+
+@patch("/items", dto=patch_dto, sync_to_thread=False)
+def update_item(data: DTOData[Item]) -> dict[str, Any]:
+    model = partial_model_from_dict(Item, **data.as_builtins())
+    return {
+        "tags": sorted(tag.name for tag in model.tags),
+        "metas": {k: v.val for k, v in model.metas.items()},
+    }
+""",
+    )
+
+    with create_test_client(route_handlers=[module.update_item]) as client:
+        response = client.patch(
+            "/items",
+            json={
+                "tags": [{"id": 1, "name": "alpha", "item_id": 1}],
+                "metas": {"env": {"id": 1, "key": "env", "val": "prod", "item_id": 1}},
+            },
+        )
+        assert response.status_code == 200
+        assert response.json() == {"tags": ["alpha"], "metas": {"env": "prod"}}
