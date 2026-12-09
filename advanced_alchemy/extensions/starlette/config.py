@@ -55,22 +55,6 @@ def _echo(message: str) -> None:  # pragma: no cover
             toolkit.print(message, tag="INFO")
 
 
-def _make_unique_state_key(app: "Starlette", key: str) -> str:  # pragma: no cover
-    """Generates a unique state key for the Starlette application.
-
-    Ensures that the key does not already exist in the application's state
-    and reserves it immediately so multiple configs on the same app do not collide.
-
-    Args:
-        app: The Starlette application instance.
-        key: The base key name.
-
-    Returns:
-        A unique key name.
-    """
-    return claim_unique_attr_key(app.state, key)
-
-
 class SessionMiddleware:
     """Pure ASGI middleware for database session lifecycle management.
 
@@ -80,9 +64,22 @@ class SessionMiddleware:
     known Starlette issues with BaseHTTPMiddleware and generator dependencies.
     """
 
+    __slots__ = (
+        "_generator_managed_key",
+        "_is_async",
+        "_response_status_key",
+        "_session_key",
+        "app",
+        "config",
+    )
+
     def __init__(self, app: "ASGIApp", config: Union["SQLAlchemyAsyncConfig", "SQLAlchemySyncConfig"]) -> None:
         self.app = app
         self.config = config
+        self._is_async = isinstance(config, SQLAlchemyAsyncConfig)
+        self._session_key = config.session_key
+        self._response_status_key = f"{config.session_key}_response_status"
+        self._generator_managed_key = f"{config.session_key}_generator_managed"
 
     async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
         if scope["type"] != "http":
@@ -94,16 +91,18 @@ class SessionMiddleware:
 
         status_code = 500
         response_started = False
+        finalized = False
 
         async def send_wrapper(message: Any) -> None:
-            nonlocal status_code, response_started
+            nonlocal status_code, response_started, finalized
             if message["type"] == "http.response.start":
                 status_code = message["status"]
-                setattr(request.state, f"{self.config.session_key}_response_status", status_code)
-                session = getattr(request.state, self.config.session_key, None)
-                is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
+                setattr(request.state, self._response_status_key, status_code)
+                session = getattr(request.state, self._session_key, None)
+                is_generator_managed = getattr(request.state, self._generator_managed_key, False)
                 if session is not None and not is_generator_managed:
-                    await self._handle_session_cleanup(session, request, status_code)
+                    finalized = True
+                    await self._handle_session_cleanup(session, request, status_code, close=False)
                 response_started = True
             await send(message)
 
@@ -113,36 +112,53 @@ class SessionMiddleware:
         except Exception as exc:  # noqa: BLE001
             exc_to_raise = exc
             if not response_started:
-                setattr(request.state, f"{self.config.session_key}_response_status", 500)
+                setattr(request.state, self._response_status_key, 500)
         finally:
-            session = getattr(request.state, self.config.session_key, None)
-            is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
+            session = getattr(request.state, self._session_key, None)
+            is_generator_managed = getattr(request.state, self._generator_managed_key, False)
             if session is not None and not is_generator_managed:
-                cleanup_status = 500 if exc_to_raise is not None else status_code
-                await self._handle_session_cleanup(session, request, cleanup_status)
+                if finalized and not session.in_transaction():
+                    await self._close_session(session, request)
+                else:
+                    cleanup_status = 500 if exc_to_raise is not None else status_code
+                    await self._handle_session_cleanup(session, request, cleanup_status, close=True)
 
         if exc_to_raise is not None:
             raise exc_to_raise
 
+    async def _close_session(self, session: Any, request: "Request") -> None:
+        """Close an already-finalized session and clear its request-state attribute."""
+        try:
+            if self._is_async:
+                await session.close()
+            else:
+                await run_in_threadpool(session.close)
+        except Exception:
+            logger.debug("Session close failed during cleanup", exc_info=True)
+        finally:
+            with contextlib.suppress(AttributeError, KeyError):
+                delattr(request.state, self._session_key)
+
     async def _handle_session_cleanup(
-        self, session: Any, request: "Request", status_code: int
+        self, session: Any, request: "Request", status_code: int, *, close: bool
     ) -> None:  # pragma: no cover
         """Clean up a non-generator-managed session before response headers are sent or on exit."""
-        config = self.config
-        should_commit = should_commit_for_status(config.commit_mode, status_code)
+        should_commit = should_commit_for_status(self.config.commit_mode, status_code)
         try:
-            if isinstance(config, SQLAlchemyAsyncConfig):
-                await finalize_async_session(session, should_commit=should_commit, logger=logger)
+            if self._is_async:
+                await finalize_async_session(session, should_commit=should_commit, logger=logger, close=close)
             else:
                 await finalize_sync_session_async(
                     session,
                     should_commit=should_commit,
                     logger=logger,
                     run_sync=run_in_threadpool,
+                    close=close,
                 )
         finally:
-            with contextlib.suppress(AttributeError, KeyError):
-                delattr(request.state, config.session_key)
+            if close:
+                with contextlib.suppress(AttributeError, KeyError):
+                    delattr(request.state, self._session_key)
 
 
 def serializer(value: Any) -> str:
@@ -178,7 +194,7 @@ class EngineConfig(_EngineConfig):
     By default, By default, the built-in serializer is used."""
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """SQLAlchemy Async config for Starlette."""
 
@@ -224,10 +240,10 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         self.app = app
         self.bind_key = self.bind_key or "default"
         session_maker = self.create_session_maker()
-        self.session_key = _make_unique_state_key(app, f"advanced_alchemy_async_session_{self.session_key}")
-        self.engine_key = _make_unique_state_key(app, f"advanced_alchemy_async_engine_{self.engine_key}")
-        self.session_maker_key = _make_unique_state_key(
-            app, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
+        self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_session_{self.session_key}")
+        self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_engine_{self.engine_key}")
+        self.session_maker_key = claim_unique_attr_key(
+            app.state, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
         )
         setattr(app.state, self.engine_key, self.get_engine())
         setattr(app.state, self.session_maker_key, session_maker)
@@ -251,7 +267,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 
@@ -331,7 +347,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 delattr(self.app.state, self.session_key)
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """SQLAlchemy Sync config for Starlette."""
 
@@ -376,10 +392,10 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         self.app = app
         self.bind_key = self.bind_key or "default"
         session_maker = self.create_session_maker()
-        self.session_key = _make_unique_state_key(app, f"advanced_alchemy_sync_session_{self.session_key}")
-        self.engine_key = _make_unique_state_key(app, f"advanced_alchemy_sync_engine_{self.engine_key}")
-        self.session_maker_key = _make_unique_state_key(
-            app, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
+        self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_session_{self.session_key}")
+        self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_engine_{self.engine_key}")
+        self.session_maker_key = claim_unique_attr_key(
+            app.state, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
         )
         setattr(app.state, self.engine_key, self.get_engine())
         setattr(app.state, self.session_maker_key, session_maker)
@@ -402,7 +418,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 

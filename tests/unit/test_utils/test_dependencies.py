@@ -3,6 +3,7 @@
 import datetime as dt
 from decimal import Decimal
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Optional, cast
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -30,6 +31,7 @@ from advanced_alchemy.utils.dependencies import (
     build_field_filter,
     build_field_filters,
     build_order_by_filters,
+    claim_unique_attr_key,
     filter_parameter_type,
     group_filter_fields,
     make_hashable,
@@ -38,6 +40,7 @@ from advanced_alchemy.utils.dependencies import (
     normalize_sort_fields,
     resolve_filter_fields,
     resolve_pagination_bounds,
+    should_commit_for_status,
 )
 from advanced_alchemy.utils.singleton import SingletonMeta
 
@@ -506,3 +509,34 @@ def test_filter_cache_separates_pagination_max_size_across_frameworks() -> None:
         assert unbounded is not capped_10
         assert capped_10 is not capped_20
         assert capped_10 is factory({"pagination_type": "limit_offset", "pagination_max_size": 10})
+
+
+@pytest.mark.parametrize(
+    ("commit_mode", "status_code", "expected"),
+    [
+        ("autocommit", 200, True),
+        ("autocommit", 201, True),
+        ("autocommit", 299, True),
+        ("autocommit", 300, False),
+        ("autocommit", 404, False),
+        ("autocommit", 500, False),
+        ("autocommit_include_redirect", 200, True),
+        ("autocommit_include_redirect", 301, True),
+        ("autocommit_include_redirect", 399, True),
+        ("autocommit_include_redirect", 400, False),
+        ("autocommit_include_redirect", 503, False),
+        ("manual", 200, False),
+        ("manual", 301, False),
+        ("manual", 500, False),
+        ("unknown", 200, False),
+    ],
+)
+def test_should_commit_for_status(commit_mode: str, status_code: int, expected: bool) -> None:
+    """Verify commit-mode status classification across redirect and error boundaries."""
+    assert should_commit_for_status(commit_mode, status_code) is expected
+
+
+def test_claim_unique_attr_key_increments_linearly() -> None:
+    """Verify claim_unique_attr_key appends incrementing suffixes on attribute collisions."""
+    namespace = SimpleNamespace(db=True, db_0=True, db_0_1=True)
+    assert claim_unique_attr_key(namespace, "db") == "db_0_1_2"

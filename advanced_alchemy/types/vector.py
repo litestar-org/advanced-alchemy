@@ -18,6 +18,7 @@ never requires ``pgvector`` or ``oracledb`` to be installed.
 """
 
 from typing import TYPE_CHECKING, Any, Optional
+from typing import cast as type_cast
 
 from sqlalchemy import Float, cast, literal
 from sqlalchemy.engine import Dialect
@@ -37,15 +38,10 @@ __all__ = ("Vector",)
 
 _PGVECTOR_OPERATORS = {"cosine": "<=>", "l2": "<->", "l1": "<+>", "inner_product": "<#>"}
 _ORACLE_METRICS = {"cosine": "COSINE", "l2": "EUCLIDEAN", "l1": "MANHATTAN", "inner_product": "DOT"}
-_DUCKDB_FUNCTIONS = {
-    "cosine": "array_cosine_distance",
-    "l2": "array_distance",
-    "inner_product": "array_negative_inner_product",
-}
-_DUCKDB_LIST_FUNCTIONS = {
-    "cosine": "list_cosine_distance",
-    "l2": "list_distance",
-    "inner_product": "list_negative_inner_product",
+_DUCKDB_METRICS = {
+    "cosine": "cosine_distance",
+    "l2": "distance",
+    "inner_product": "negative_inner_product",
 }
 
 
@@ -94,11 +90,14 @@ class Vector(TypeDecorator[list[float]]):
     def process_result_value(self, value: Any, dialect: Dialect) -> Optional[list[float]]:
         if value is None:
             return None
+        if type(value) is list:
+            return type_cast("list[float]", value)
         if isinstance(value, (str, bytes)):
             decoded = decode_json(value)
             return [float(item) for item in decoded]
         if hasattr(value, "tolist"):
-            return list(value.tolist())
+            converted = value.tolist()
+            return type_cast("list[float]", converted) if type(converted) is list else list(converted)
         return list(value)
 
     def __repr__(self) -> str:
@@ -207,14 +206,14 @@ def compile_vector_distance_duckdb(element: _VectorDistance, compiler: "SQLCompi
     dim = getattr(element.left.type, "dim", None)
     if dim is None:
         dim = getattr(element.right.type, "dim", None)
-    functions = _DUCKDB_LIST_FUNCTIONS if dim is None else _DUCKDB_FUNCTIONS
-    func_name = functions.get(element.metric)
-    if func_name is None:
+    suffix = _DUCKDB_METRICS.get(element.metric)
+    if suffix is None:
         msg = (
             f"DuckDB does not provide a native {element.metric!r} vector distance function. "
             "Supported DuckDB metrics are: cosine, l2, inner_product."
         )
         raise NotImplementedError(msg)
+    func_name = f"{'list' if dim is None else 'array'}_{suffix}"
     left_sql = compiler.process(element.left, **kw)
     right_sql = compiler.process(cast(element.right, element.right.type), **kw)
     return f"{func_name}({left_sql}, {right_sql})"

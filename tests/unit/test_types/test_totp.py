@@ -151,6 +151,22 @@ def test_totp_secret_repr_includes_params_without_leaking_key() -> None:
 def test_totp_secret_distinct_params_distinct_cache_key() -> None:
     from advanced_alchemy.types import TOTPSecret
 
-    a = TOTPSecret(key="k", digits=6)
-    b = TOTPSecret(key="k", digits=8)
-    assert a._static_cache_key != b._static_cache_key
+    base = TOTPSecret(key="secret-k", digits=6, interval=30, issuer="ACME")
+    diff_digits = TOTPSecret(key="secret-k", digits=8, interval=30, issuer="ACME")
+    diff_interval = TOTPSecret(key="secret-k", digits=6, interval=60, issuer="ACME")
+    diff_issuer = TOTPSecret(key="secret-k", digits=6, interval=30, issuer="Other")
+    assert base._static_cache_key != diff_digits._static_cache_key
+    assert base._static_cache_key != diff_interval._static_cache_key
+    assert base._static_cache_key != diff_issuer._static_cache_key
+    assert "secret-k" not in repr(base._static_cache_key)
+    assert "_static_cache_key" not in base.__dict__
+
+
+@pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
+def test_totp_secret_repr_keeps_explicit_default_key_env() -> None:
+    """Verify explicit key_env matching DEFAULT_ENCRYPTION_KEY_ENV stays in TOTPSecret repr."""
+    from advanced_alchemy.types.totp import TOTPSecret
+
+    col = TOTPSecret(key_env=DEFAULT_ENCRYPTION_KEY_ENV)
+    assert f"key_env={DEFAULT_ENCRYPTION_KEY_ENV!r}" in repr(col)
+    assert "key_env=" not in repr(TOTPSecret())

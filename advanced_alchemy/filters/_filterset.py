@@ -3,7 +3,7 @@
 import inspect as pyinspect
 from collections.abc import Collection, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Optional, Union, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, Optional, Union, cast, get_type_hints
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import ColumnElement, Select, inspect, or_
@@ -32,10 +32,10 @@ if TYPE_CHECKING:
 
     from advanced_alchemy.utils.dependencies import (
         CursorDefaults,
-        CursorSettings,
         FilterConfig,
         FilterFieldSpec,
         FilterFieldsSpec,
+        SortOrder,
     )
 
 __all__ = ("FilterSet",)
@@ -57,10 +57,162 @@ _STANDARD_PARAMETERS = {
     "searchString",
     "search_string",
 }
-_PARAMETER_SPECS_CACHE: "WeakKeyDictionary[type[Any], tuple[FilterFieldSpec, ...]]" = WeakKeyDictionary()
-_CUSTOM_HOOKS_CACHE: "WeakKeyDictionary[type[Any], Mapping[str, Any]]" = WeakKeyDictionary()
-_CURSOR_SETTINGS_CACHE: "WeakKeyDictionary[type[Any], CursorSettings]" = WeakKeyDictionary()
 _RESOLVED_PATH_CACHE: "WeakKeyDictionary[type[Any], dict[str, str]]" = WeakKeyDictionary()
+
+
+class _FilterSetPlan:
+    """Cached per-class configuration and parameter metadata for a :class:`FilterSet`."""
+
+    __slots__ = (
+        "accepted_params",
+        "allowed_resolved_sort_fields",
+        "cursor_settings",
+        "custom_hooks",
+        "default_page_size",
+        "default_sort_field",
+        "max_page_size",
+        "model",
+        "pagination_type",
+        "resolved_sort_map",
+        "search_escape_wildcards",
+        "search_ignore_case",
+        "search_rel_paths",
+        "search_targets",
+        "sort_nulls",
+        "sort_order",
+        "specs",
+    )
+
+    def __init__(self, cls: "type[FilterSet[Any]]", model: type[Any], config: "FilterConfig") -> None:
+        from advanced_alchemy.utils.dependencies import resolve_cursor_settings, resolve_pagination_bounds
+
+        default_page_size, max_page_size = resolve_pagination_bounds(config)
+        custom_hooks = _inspect_custom_hooks(cls)
+        specs = _build_filter_specs(model, config, custom_hooks)
+        search_targets, search_rel_paths = _resolve_search_targets(model, config)
+        resolved_sort_map, default_sort_field = _resolve_sort_config(model, config)
+        pagination_type = config.get("pagination_type")
+
+        self.model = model
+        self.specs = specs
+        self.accepted_params = frozenset(s.param_name for s in specs) | _STANDARD_PARAMETERS
+        self.custom_hooks = custom_hooks
+        self.search_ignore_case: bool = bool(config.get("search_ignore_case", True))
+        self.search_escape_wildcards: bool = bool(config.get("search_escape_wildcards", False))
+        self.search_targets = search_targets
+        self.search_rel_paths = search_rel_paths
+        self.pagination_type = pagination_type
+        self.default_page_size = default_page_size
+        self.max_page_size = max_page_size
+        self.resolved_sort_map: Mapping[str, str] = MappingProxyType(resolved_sort_map)
+        self.allowed_resolved_sort_fields = frozenset(resolved_sort_map.values())
+        self.default_sort_field = default_sort_field
+        self.sort_order: SortOrder = config.get("sort_order", "desc")
+        self.sort_nulls: Optional[Literal["first", "last"]] = config.get("sort_nulls")
+        self.cursor_settings = resolve_cursor_settings(config, model) if pagination_type == "cursor" else None
+
+
+_PLAN_CACHE: "WeakKeyDictionary[type[Any], _FilterSetPlan]" = WeakKeyDictionary()
+
+
+def _build_filter_specs(
+    model: type[Any],
+    config: "FilterConfig",
+    custom_hooks: Mapping[str, Any],
+) -> "tuple[FilterFieldSpec, ...]":
+    """Resolve declared field operators and custom hook parameters into validated specs."""
+    from advanced_alchemy.utils.dependencies import FilterFieldSpec, resolve_filter_fields
+
+    fields = config.get("filter_fields", ())
+    entries = fields.items() if isinstance(fields, Mapping) else ((f, None) for f in fields)
+    specs: list[FilterFieldSpec] = []
+    for path, operators in entries:
+        normalized = _resolved_path(model, path)
+        declaration = {normalized: operators} if operators is not None else (normalized,)
+        specs.extend(
+            FilterFieldSpec(
+                field_path=spec.field_path,
+                rel_path=spec.rel_path,
+                leaf_field=spec.leaf_field,
+                operator=spec.operator,
+                param_name=path.replace(".", "__") + "__" + spec.operator,
+                value_type=spec.value_type,
+            )
+            for spec in resolve_filter_fields(cast("Any", declaration), model)
+        )
+    for name, hint in custom_hooks.items():
+        specs.append(
+            FilterFieldSpec(
+                field_path=name,
+                rel_path=(),
+                leaf_field=name,
+                operator="eq",
+                param_name=name,
+                value_type=hint,
+            )
+        )
+    names = [s.param_name for s in specs]
+    if len(names) != len(set(names)) or set(names) & (_STANDARD_PARAMETERS | _CONSTRUCTOR_OPTIONS):
+        msg = "FilterSet query parameter names must be distinct"
+        raise ImproperConfigurationError(msg)
+    return tuple(specs)
+
+
+def _resolve_search_targets(
+    model: type[Any],
+    config: "FilterConfig",
+) -> tuple[tuple[tuple[tuple[str, ...], str], ...], tuple[tuple[str, ...], ...]]:
+    """Precompute search targets and deduplicated relationship paths."""
+    raw_search = config.get("search", ())
+    raw_search_paths = (raw_search,) if isinstance(raw_search, str) else raw_search
+    search_targets: list[tuple[tuple[str, ...], str]] = []
+    search_rel_paths: list[tuple[str, ...]] = []
+    for path in raw_search_paths:
+        *rels, leaf = _resolved_path(model, path).split(".")
+        rel_tuple = tuple(rels)
+        search_targets.append((rel_tuple, leaf))
+        if rel_tuple and rel_tuple not in search_rel_paths:
+            search_rel_paths.append(rel_tuple)
+    return tuple(search_targets), tuple(search_rel_paths)
+
+
+def _resolve_sort_config(model: type[Any], config: "FilterConfig") -> tuple[dict[str, str], Optional[str]]:
+    """Validate declared sort fields and resolve dotted/association-proxy paths."""
+    from advanced_alchemy.utils.dependencies import normalize_sort_field, normalize_sort_fields
+
+    default_sort = config.get("sort_field")
+    default_sort_field = _resolved_path(model, normalize_sort_field(default_sort)) if default_sort else None
+    raw_sort_fields = config.get("sort_fields", ())
+    if raw_sort_fields:
+        normalize_sort_fields([_resolved_path(model, path) for path in raw_sort_fields], model)
+        allowed_sort = tuple(raw_sort_fields)
+    elif default_sort:
+        allowed_sort = (normalize_sort_field(default_sort),)
+    else:
+        allowed_sort = ()
+    return {path: _resolved_path(model, path) for path in allowed_sort}, default_sort_field
+
+
+def _inspect_custom_hooks(cls: type[Any]) -> Mapping[str, Any]:
+    """Validate and collect typed ``filter_*`` hook annotations for a :class:`FilterSet` class."""
+    hooks: dict[str, Any] = {}
+    for attr in dir(cls):
+        if not attr.startswith("filter_") or attr in {"filter_config", "filter_fields"}:
+            continue
+        method = getattr(cls, attr)
+        if not callable(method):
+            continue
+        parameters = list(pyinspect.signature(method).parameters.values())
+        if len(parameters) != _HOOK_PARAMETER_COUNT:
+            msg = f"{attr} must accept self and one typed value"
+            raise ImproperConfigurationError(msg)
+        hints = get_type_hints(method)
+        hint = hints.get(parameters[1].name)
+        if hint is None:
+            msg = f"{attr} must annotate its value parameter"
+            raise ImproperConfigurationError(msg)
+        hooks[attr[len("filter_") :]] = hint
+    return MappingProxyType(hooks)
 
 
 class FilterSet(StatementFilter, Generic[ModelT]):
@@ -95,14 +247,22 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         require_cursor_secret: bool = False,
         **values: Any,
     ) -> None:
-        specs = self.parameter_specs()
-        accepted = {s.param_name for s in specs} | _STANDARD_PARAMETERS
-        unknown = values.keys() - accepted
-        if unknown:
+        cls = type(self)
+        plan = cls._plan()
+        if values and not plan.accepted_params.issuperset(values):
+            unknown = values.keys() - plan.accepted_params
             msg = f"Unknown filter parameters: {', '.join(sorted(unknown))}"
             raise ValueError(msg)
         self._values = dict(values)
-        self._filters = tuple(self._compile_filters(cursor_defaults, require_cursor_secret))
+        self._filters = tuple(self._compile_filters(plan, cursor_defaults, require_cursor_secret))
+
+    @classmethod
+    def _plan(cls) -> _FilterSetPlan:
+        plan = _PLAN_CACHE.get(cls)
+        if plan is None:
+            plan = _FilterSetPlan(cls, cls._model(), cls.filter_config())
+            _PLAN_CACHE[cls] = plan
+        return plan
 
     @classmethod
     def filter_config(cls) -> "FilterConfig":
@@ -126,56 +286,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     @classmethod
     def parameter_specs(cls) -> "tuple[FilterFieldSpec, ...]":
         """Return query parameter metadata shared by framework adapters."""
-        cached = _PARAMETER_SPECS_CACHE.get(cls)
-        if cached is not None:
-            return cached
-
-        from advanced_alchemy.utils.dependencies import (
-            FilterFieldSpec,
-            normalize_sort_fields,
-            resolve_filter_fields,
-            resolve_pagination_bounds,
-        )
-
-        model = cls._model()
-        config = cls.filter_config()
-        resolve_pagination_bounds(config)
-        fields = config.get("filter_fields", ())
-        entries = fields.items() if isinstance(fields, Mapping) else ((f, None) for f in fields)
-        specs: list[FilterFieldSpec] = []
-        for path, operators in entries:
-            normalized = _resolved_path(model, path)
-            declaration = {normalized: operators} if operators is not None else (normalized,)
-            specs.extend(
-                FilterFieldSpec(
-                    field_path=spec.field_path,
-                    rel_path=spec.rel_path,
-                    leaf_field=spec.leaf_field,
-                    operator=spec.operator,
-                    param_name=path.replace(".", "__") + "__" + spec.operator,
-                    value_type=spec.value_type,
-                )
-                for spec in resolve_filter_fields(cast("Any", declaration), model)
-            )
-        for name, hint in cls._custom_hooks().items():
-            specs.append(
-                FilterFieldSpec(
-                    field_path=name, rel_path=(), leaf_field=name, operator="eq", param_name=name, value_type=hint
-                )
-            )
-        names = [s.param_name for s in specs]
-        if len(names) != len(set(names)) or set(names) & (_STANDARD_PARAMETERS | _CONSTRUCTOR_OPTIONS):
-            msg = "FilterSet query parameter names must be distinct"
-            raise ImproperConfigurationError(msg)
-        for path in cls._search_paths(config):
-            _resolved_path(model, path)
-        if sort_fields := config.get("sort_fields"):
-            normalize_sort_fields([_resolved_path(model, path) for path in sort_fields], model)
-        if config.get("pagination_type") == "cursor":
-            cls._cursor_settings()
-        result = tuple(specs)
-        _PARAMETER_SPECS_CACHE[cls] = result
-        return result
+        return cls._plan().specs
 
     def to_statement_filters(self) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
         """Return the compiled primitive filters for explicit query integration.
@@ -195,9 +306,10 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             Joined to-one, select-in collection, or composite SQL Server subquery options.
         """
         is_mssql = getattr(dialect, "name", dialect) == "mssql"
+        model = self._plan().model
         options: list[ExecutableOption] = []
         for path in self._active_relationship_paths():
-            current: Any = self._model()
+            current: Any = model
             option = None
             for segment in path:
                 mapper = inspect(current).mapper
@@ -234,7 +346,7 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         Returns:
             Filtered statement with inferred loaders for entity selects.
         """
-        if model is not self._model():
+        if model is not self._plan().model:
             msg = "FilterSet model does not match the query model"
             raise ValueError(msg)
         for filter_ in self.to_statement_filters():
@@ -271,32 +383,13 @@ class FilterSet(StatementFilter, Generic[ModelT]):
 
     @classmethod
     def _custom_hooks(cls) -> Mapping[str, Any]:
-        cached = _CUSTOM_HOOKS_CACHE.get(cls)
-        if cached is not None:
-            return cached
-        hooks: dict[str, Any] = {}
-        for attr in dir(cls):
-            if not attr.startswith("filter_") or attr in {"filter_config", "filter_fields"}:
-                continue
-            method = getattr(cls, attr)
-            if not callable(method):
-                continue
-            parameters = list(pyinspect.signature(method).parameters.values())
-            if len(parameters) != _HOOK_PARAMETER_COUNT:
-                msg = f"{attr} must accept self and one typed value"
-                raise ImproperConfigurationError(msg)
-            hints = get_type_hints(method)
-            hint = hints.get(parameters[1].name)
-            if hint is None:
-                msg = f"{attr} must annotate its value parameter"
-                raise ImproperConfigurationError(msg)
-            hooks[attr[len("filter_") :]] = hint
-        frozen = MappingProxyType(hooks)
-        _CUSTOM_HOOKS_CACHE[cls] = frozen
-        return frozen
+        return cls._plan().custom_hooks
 
     def _compile_filters(
-        self, cursor_defaults: "Optional[CursorDefaults]", require_cursor_secret: bool
+        self,
+        plan: _FilterSetPlan,
+        cursor_defaults: "Optional[CursorDefaults]",
+        require_cursor_secret: bool,
     ) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
         """Build flat native filters, retaining explicit false and zero values.
 
@@ -306,15 +399,35 @@ class FilterSet(StatementFilter, Generic[ModelT]):
         Raises:
             ValueError: Pagination or ordering values are invalid.
         """
+        values = self._values
+        pagination_type = plan.pagination_type
+        if not values and pagination_type is None and plan.default_sort_field is None:
+            return []
+
+        result: list[Union[StatementFilter, ColumnElement[bool]]] = self._compile_value_filters(plan) if values else []
+        ordering = self._ordering_filters(plan)
+        if pagination_type == "cursor":
+            result.append(self._cursor_filter(plan, ordering, cursor_defaults, require_cursor_secret))
+        else:
+            result.extend(ordering)
+        if pagination_type == "limit_offset":
+            page = self._value("page", default=1)
+            size = self._page_size(plan)
+            if not isinstance(page, int) or isinstance(page, bool) or page < 1:
+                msg = "Pagination page and page size must be positive integers"
+                raise ValueError(msg)
+            result.append(LimitOffsetFilter(limit=size, offset=(page - 1) * size))
+        return result
+
+    def _compile_value_filters(self, plan: _FilterSetPlan) -> "list[Union[StatementFilter, ColumnElement[bool]]]":
         from advanced_alchemy.utils.dependencies import build_field_filter
 
+        values = self._values
         result: list[Union[StatementFilter, ColumnElement[bool]]] = []
-        config = self.filter_config()
-        model = self._model()
         groups: dict[str, tuple[tuple[str, ...], list[StatementFilter]]] = {}
-        hooks = self._custom_hooks()
-        for spec in self.parameter_specs():
-            value = self._values.get(spec.param_name)
+        hooks = plan.custom_hooks
+        for spec in plan.specs:
+            value = values.get(spec.param_name)
             if value is None:
                 continue
             if spec.param_name in hooks:
@@ -328,8 +441,8 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             built = build_field_filter(
                 spec,
                 value,
-                ignore_case=config.get("search_ignore_case", True),
-                escape_wildcards=config.get("search_escape_wildcards", False),
+                ignore_case=plan.search_ignore_case,
+                escape_wildcards=plan.search_escape_wildcards,
             )
             if built is not None:
                 groups.setdefault(spec.field_path, (spec.rel_path, []))[1].append(built)
@@ -339,101 +452,82 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             else:
                 result.extend(filters)
         search = self._value("search", "searchString", "search_string")
-        if search is not None and config.get("search"):
+        if search is not None and plan.search_targets:
             branches: list[StatementFilter] = []
-            for path in self._search_paths(config):
-                normalized = _resolved_path(model, path)
-                *rels, leaf = normalized.split(".")
+            for rels, leaf in plan.search_targets:
                 branch: StatementFilter = SearchFilter(
                     field_name=leaf,
                     value=search,
-                    ignore_case=config.get("search_ignore_case", True),
-                    escape_wildcards=config.get("search_escape_wildcards", False),
+                    ignore_case=plan.search_ignore_case,
+                    escape_wildcards=plan.search_escape_wildcards,
                 )
-                branches.append(RelationshipFilter(tuple(rels), [branch]) if rels else branch)
+                branches.append(RelationshipFilter(rels, [branch]) if rels else branch)
             result.append(FilterGroup(logical_operator=or_, filters=branches))
-        ordering = self._ordering_filters(config)
-        pagination_type = config.get("pagination_type")
-        if pagination_type == "cursor":
-            result.append(self._cursor_filter(ordering, config, cursor_defaults, require_cursor_secret))
-        else:
-            result.extend(ordering)
-        if pagination_type == "limit_offset":
-            page = self._value("page", default=1)
-            size = self._page_size(config)
-            if not isinstance(page, int) or isinstance(page, bool) or page < 1:
-                msg = "Pagination page and page size must be positive integers"
-                raise ValueError(msg)
-            result.append(LimitOffsetFilter(limit=size, offset=(page - 1) * size))
         return result
 
     def _value(self, *names: str, default: Any = None) -> Any:
+        values = self._values
+        if not values:
+            return default
         for name in names:
-            if name in self._values and self._values[name] is not None:
-                return self._values[name]
+            value = values.get(name)
+            if value is not None:
+                return value
         return default
 
-    @staticmethod
-    def _search_paths(config: "FilterConfig") -> Collection[str]:
-        paths = config.get("search", ())
-        return (paths,) if isinstance(paths, str) else paths
-
-    def _ordering_filters(self, config: "FilterConfig") -> list[StatementFilter]:
-        from advanced_alchemy.utils.dependencies import build_order_by_filters, normalize_sort_field
-
-        result: list[StatementFilter] = []
-        model = self._model()
+    def _ordering_filters(self, plan: _FilterSetPlan) -> list[StatementFilter]:
+        resolved_sort_map = plan.resolved_sort_map
         ordering = self._value("orderBy", "order_by")
-        default_sort = config.get("sort_field")
-        default_field = _resolved_path(model, normalize_sort_field(default_sort)) if default_sort else None
-        allowed = config.get("sort_fields", ())
-        if not allowed and default_sort:
-            allowed = (normalize_sort_field(default_sort),)
+        if ordering is None:
+            if not resolved_sort_map or plan.default_sort_field is None:
+                return []
+            sort_order = self._value("sortOrder", "sort_order") or plan.sort_order
+            return [OrderByFilter(field_name=plan.default_sort_field, sort_order=sort_order, nulls=plan.sort_nulls)]
 
-        if ordering is not None:
-            raw_tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
-            token_values: list[str] = []
-            for raw_token in raw_tokens:
-                token = raw_token.strip()
-                if not token:
-                    continue
-                sign = token[:1] if token[:1] in {"-", "+"} else ""
-                raw = token[1:].strip() if sign else token
-                path = raw.replace("__", ".")
-                if path not in allowed:
-                    msg = f"Invalid sort field {path!r}"
-                    raise ValueError(msg)
-                token_values.append(sign + _resolved_path(model, path))
-            normalized_tokens = token_values or None
-        else:
-            normalized_tokens = None
-        if allowed:
-            result.extend(
-                build_order_by_filters(
-                    normalized_tokens,
-                    self._value("sortOrder", "sort_order"),
-                    allowed_fields={_resolved_path(model, path) for path in allowed},
-                    default_field=default_field,
-                    default_order=config.get("sort_order", "desc"),
-                    nulls=config.get("sort_nulls"),
-                )
-            )
-        elif ordering is not None:
+        if not resolved_sort_map:
             msg = "No sort fields are configured"
             raise ValueError(msg)
-        return result
+
+        from advanced_alchemy.utils.dependencies import build_order_by_filters
+
+        raw_tokens: list[str] = ordering.split(",") if isinstance(ordering, str) else list(ordering)
+        token_values: list[str] = []
+        for raw_token in raw_tokens:
+            token = raw_token.strip()
+            if not token:
+                continue
+            sign = token[:1] if token[:1] in {"-", "+"} else ""
+            raw = token[1:].strip() if sign else token
+            path = raw.replace("__", ".")
+            resolved = resolved_sort_map.get(path)
+            if resolved is None:
+                msg = f"Invalid sort field {path!r}"
+                raise ValueError(msg)
+            token_values.append(sign + resolved)
+        return list(
+            build_order_by_filters(
+                token_values or None,
+                self._value("sortOrder", "sort_order"),
+                allowed_fields=plan.allowed_resolved_sort_fields,
+                default_field=plan.default_sort_field,
+                default_order=plan.sort_order,
+                nulls=plan.sort_nulls,
+            )
+        )
 
     def _cursor_filter(
         self,
+        plan: _FilterSetPlan,
         ordering: list[StatementFilter],
-        config: "FilterConfig",
         cursor_defaults: "Optional[CursorDefaults]",
         require_cursor_secret: bool,
     ) -> CursorFilter:
         """Build the cursor filter from the validated ordering, page size, and cursor values."""
-        secret, ttl, encrypted = self._cursor_settings().token_options(
-            cursor_defaults, require_secret=require_cursor_secret
-        )
+        cursor_settings = plan.cursor_settings
+        if cursor_settings is None:
+            msg = "Cursor pagination is not configured for this FilterSet"
+            raise ImproperConfigurationError(msg)
+        secret, ttl, encrypted = cursor_settings.token_options(cursor_defaults, require_secret=require_cursor_secret)
         keys: list[CursorKey] = []
         for order in cast("list[OrderByFilter]", ordering):
             if isinstance(order.field_name, str) and "." in order.field_name:
@@ -442,51 +536,32 @@ class FilterSet(StatementFilter, Generic[ModelT]):
             keys.append(CursorKey(order.field_name, order.sort_order, order.nulls))
         return CursorFilter(
             keys,
-            self._page_size(config),
+            self._page_size(plan),
             self._value("cursor"),
             secret,
             ttl=ttl,
             encrypted=encrypted,
         )
 
-    @classmethod
-    def _cursor_settings(cls) -> "CursorSettings":
-        cached = _CURSOR_SETTINGS_CACHE.get(cls)
-        if cached is not None:
-            return cached
-        from advanced_alchemy.utils.dependencies import resolve_cursor_settings
-
-        settings = resolve_cursor_settings(cls.filter_config(), cls._model())
-        _CURSOR_SETTINGS_CACHE[cls] = settings
-        return settings
-
-    def _page_size(self, config: "FilterConfig") -> int:
-        from advanced_alchemy.utils.dependencies import resolve_pagination_bounds
-
-        default_size, max_size = resolve_pagination_bounds(config)
-        size = self._value("pageSize", "page_size", default=default_size)
+    def _page_size(self, plan: _FilterSetPlan) -> int:
+        size = self._value("pageSize", "page_size", default=plan.default_page_size)
         if not isinstance(size, int) or isinstance(size, bool) or size < 1:
             msg = "Pagination page and page size must be positive integers"
             raise ValueError(msg)
-        if max_size is not None and size > max_size:
-            msg = f"Pagination page size {size} exceeds maximum allowed size {max_size}"
+        if plan.max_page_size is not None and size > plan.max_page_size:
+            msg = f"Pagination page size {size} exceeds maximum allowed size {plan.max_page_size}"
             raise ValueError(msg)
         return size
 
     def _active_relationship_paths(self) -> tuple[tuple[str, ...], ...]:
         if not self.auto_load:
             return ()
+        plan = self._plan()
         paths = {
-            spec.rel_path
-            for spec in self.parameter_specs()
-            if spec.rel_path and self._values.get(spec.param_name) is not None
+            spec.rel_path for spec in plan.specs if spec.rel_path and self._values.get(spec.param_name) is not None
         }
-        config = self.filter_config()
-        if self._value("search", "searchString", "search_string") is not None:
-            for path in self._search_paths(config):
-                rels = tuple(_resolved_path(self._model(), path).split(".")[:-1])
-                if rels:
-                    paths.add(rels)
+        if plan.search_rel_paths and self._value("search", "searchString", "search_string") is not None:
+            paths.update(plan.search_rel_paths)
         for filter_ in self._filters:
             if isinstance(filter_, OrderByFilter) and isinstance(filter_.field_name, str) and "." in filter_.field_name:
                 paths.add(tuple(filter_.field_name.split(".")[:-1]))
@@ -540,8 +615,6 @@ def _resolved_path(model: type[Any], path: str) -> str:
             msg = f"Unknown field {part!r} in {path!r}"
             raise ImproperConfigurationError(msg)
     result = ".".join(resolved)
-    if model_cache is None:
-        model_cache = {}
-        _RESOLVED_PATH_CACHE[model] = model_cache
+    model_cache = _RESOLVED_PATH_CACHE.setdefault(model, {})
     model_cache[path] = result
     return result

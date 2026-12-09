@@ -557,19 +557,21 @@ def test_scalar_count_has_no_inferred_loader_options(filterset_int_session: Sess
         event.remove(engine, "before_execute", record)
 
 
-def test_wrong_model_is_rejected_for_sql_and_mock(filterset_int_session: Session) -> None:
+@pytest.mark.parametrize("repo_kind", ["sql", "mock"])
+def test_wrong_model_is_rejected_for_sql_and_mock(filterset_int_session: Session, repo_kind: str) -> None:
     class Wrong(FilterSet[_IntOrder]):
         filter_fields = {"price": {"ge"}}
 
     class MockRepository(SQLAlchemySyncMockRepository[_IntCustomer]):
         pass
 
-    for repo in (
-        _IntCustomerRepository(session=filterset_int_session),
-        MockRepository(session=MagicMock(spec=Session)),
-    ):
-        with pytest.raises(ValueError, match="model does not match"):
-            repo.get_many(Wrong(price__ge=10))
+    repo: Any = (
+        _IntCustomerRepository(session=filterset_int_session)
+        if repo_kind == "sql"
+        else MockRepository(session=MagicMock(spec=Session))
+    )
+    with pytest.raises(ValueError, match="model does not match"):
+        repo.get_many(Wrong(price__ge=10))
 
 
 def test_mssql_composite_paging_keeps_user_order_first() -> None:
@@ -750,3 +752,28 @@ def test_filterset_pagination_max_size_litestar_and_fastapi() -> None:
         }
         assert _extract_numeric_bounds(params["pageSize"]) == (1, 5)
         assert _extract_numeric_bounds(params["currentPage"]) == (1, None)
+
+
+def test_filterset_subclass_plans_stay_isolated_and_empty_fast_path() -> None:
+    """Verify subclass overrides isolate cached plans and empty FilterSet compilation succeeds."""
+
+    class ParentFilters(FilterSet[Customer]):
+        filter_fields = {"name": {"eq"}}
+        config = {"pagination_type": "limit_offset", "pagination_max_size": 10}
+
+    class ChildFilters(ParentFilters):
+        filter_fields = {"name": {"eq"}, "orders.price": {"ge"}}
+        config = {"pagination_type": "limit_offset", "pagination_max_size": 25}
+
+    class UnboundedFilters(FilterSet[Customer]):
+        filter_fields = {"name": {"eq"}}
+
+    assert UnboundedFilters().to_statement_filters() == []
+    with pytest.raises(ValueError, match="Unknown filter parameters"):
+        UnboundedFilters(unknown__eq="x")
+
+    assert {s.param_name for s in ParentFilters.parameter_specs()} == {"name__eq"}
+    assert {s.param_name for s in ChildFilters.parameter_specs()} == {"name__eq", "orders__price__ge"}
+    assert ChildFilters(pageSize=20).to_statement_filters()
+    with pytest.raises(ValueError, match="exceeds maximum allowed size 10"):
+        ParentFilters(pageSize=20)

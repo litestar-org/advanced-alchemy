@@ -26,7 +26,6 @@ from advanced_alchemy.extensions.sanic import (
     SQLAlchemyAsyncConfig,
     SQLAlchemySyncConfig,
 )
-from advanced_alchemy.extensions.sanic.config import _make_unique_context_key
 
 AnyConfig = Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]
 
@@ -96,12 +95,6 @@ def test_infer_types_from_config(async_config: SQLAlchemyAsyncConfig, sync_confi
 
         assert_type(sync_alchemy.get_sync_engine(), Engine)
         assert_type(async_alchemy.get_async_engine(), AsyncEngine)
-
-
-def test_make_unique_context_key_increments_linearly() -> None:
-    """Verify _make_unique_context_key increments counter by 1 on each collision."""
-    app_stub = SimpleNamespace(ctx=SimpleNamespace(db=True, db_0=True, db_0_1=True))
-    assert _make_unique_context_key(cast("Any", app_stub), "db") == "db_0_1_2"
 
 
 @pytest.mark.asyncio
@@ -656,3 +649,135 @@ def test_sanic_multi_config_default_keys_do_not_collide(app: Sanic[Any, Any]) ->
     assert c1.session_key != c2.session_key
     assert c1.engine_key != c2.engine_key
     assert c1.session_maker_key != c2.session_maker_key
+
+
+def test_sanic_response_stream_autocommit_commits_pre_stream_writes_async(app: Sanic[Any, Any], tmp_path: Path) -> None:
+    """Verify async ResponseStream commits pre-stream writes under autocommit and cleans up afterward."""
+    db_path = tmp_path / "sanic_stream_commit_async.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_path}", commit_mode="autocommit")
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+    captured_request: list[Request] = []
+
+    @app.get("/stream-write")  # type: ignore[misc]
+    async def stream_write(request: Request) -> ResponseStream:
+        captured_request.append(request)
+        session = alchemy.get_async_session(request)
+        await session.execute(text("INSERT INTO items (name) VALUES ('persisted')"))
+
+        async def streaming_fn(response: Any) -> None:
+            result = await session.execute(text("SELECT name FROM items"))
+            names = [row[0] for row in result.fetchall()]
+            await response.write(",".join(names))
+
+        return ResponseStream(streaming_fn)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/stream-write")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert response.text == "persisted"
+    assert not hasattr(captured_request[0].ctx, config.session_key)
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT name FROM items").fetchall() == [("persisted",)]
+
+
+def test_sanic_response_stream_autocommit_commits_pre_stream_writes_sync(app: Sanic[Any, Any], tmp_path: Path) -> None:
+    """Verify sync ResponseStream commits pre-stream writes under autocommit and cleans up afterward."""
+    db_path = tmp_path / "sanic_stream_commit_sync.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{db_path}", commit_mode="autocommit")
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+    captured_request: list[Request] = []
+
+    @app.get("/stream-write-sync")  # type: ignore[misc]
+    async def stream_write_sync(request: Request) -> ResponseStream:
+        captured_request.append(request)
+        session = alchemy.get_sync_session(request)
+        session.execute(text("INSERT INTO items (name) VALUES ('persisted-sync')"))
+
+        async def streaming_fn(response: Any) -> None:
+            result = session.execute(text("SELECT name FROM items"))
+            names = [row[0] for row in result.fetchall()]
+            await response.write(",".join(names))
+
+        return ResponseStream(streaming_fn)
+
+    client = SanicTestClient(app=app)
+    _, response = client.get("/stream-write-sync")  # pyright: ignore[reportUnknownMemberType]
+    assert response.status == 200
+    assert response.text == "persisted-sync"
+    assert not hasattr(captured_request[0].ctx, config.session_key)
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT name FROM items").fetchall() == [("persisted-sync",)]
+
+
+@pytest.mark.parametrize("mode", ["async", "sync"])
+def test_sanic_response_stream_first_open_and_error_rollback(
+    app: Sanic[Any, Any],
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    """Verify Sanic ResponseStream commits sessions opened in streaming_fn and rolls back mid-stream errors."""
+    db_path = tmp_path / f"sanic_stream_{mode}.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.commit()
+
+    config: AnyConfig = (
+        SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_path}", commit_mode="autocommit")
+        if mode == "async"
+        else SQLAlchemySyncConfig(connection_string=f"sqlite:///{db_path}", commit_mode="autocommit")
+    )
+    alchemy = AdvancedAlchemy(sqlalchemy_config=config)
+    alchemy.register(app)
+    captured_requests: list[Request] = []
+
+    @app.get("/stream-first-open")  # type: ignore[misc]
+    async def stream_first_open(request: Request) -> ResponseStream:
+        captured_requests.append(request)
+
+        async def streaming_fn(response: Any) -> None:
+            if isinstance(config, SQLAlchemyAsyncConfig):
+                async_session = alchemy.get_async_session(request)
+                await async_session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
+            else:
+                sync_session = alchemy.get_sync_session(request)
+                sync_session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
+            await response.write("ok")
+
+        return ResponseStream(streaming_fn)
+
+    @app.get("/stream-mid-fail")  # type: ignore[misc]
+    async def stream_mid_fail(request: Request) -> ResponseStream:
+        captured_requests.append(request)
+
+        async def streaming_fn(response: Any) -> None:
+            if isinstance(config, SQLAlchemyAsyncConfig):
+                async_session = alchemy.get_async_session(request)
+                await async_session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
+            else:
+                sync_session = alchemy.get_sync_session(request)
+                sync_session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
+            msg = "stream crash"
+            raise RuntimeError(msg)
+
+        return ResponseStream(streaming_fn)
+
+    client = SanicTestClient(app=app)
+    _, ok_response = client.get("/stream-first-open")  # pyright: ignore[reportUnknownMemberType]
+    assert ok_response.status == 200
+    assert ok_response.text == "ok"
+
+    client.get("/stream-mid-fail")  # pyright: ignore[reportUnknownMemberType]
+
+    assert all(not hasattr(req.ctx, config.session_key) for req in captured_requests)
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT name FROM items").fetchall() == [("stream-open",)]

@@ -1,4 +1,3 @@
-import contextlib
 import copy
 import math
 import os
@@ -7,14 +6,13 @@ from dataclasses import dataclass, field, fields
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
-from weakref import WeakKeyDictionary, finalize
 
 from typing_extensions import Self, TypeVar
 
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.engine import EngineConfig
 from advanced_alchemy.config.routing import redact_connection_string
-from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.exceptions import ImproperConfigurationError, MissingDependencyError
 from advanced_alchemy.utils.dataclass import Empty, simple_asdict
 
 if TYPE_CHECKING:
@@ -529,7 +527,7 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         alembic_explicit: frozenset[str]
         if isinstance(provided, GenericAlembicConfig):
             base_config = provided
-            alembic_explicit = _get_explicit_fields(base_config)
+            alembic_explicit = getattr(base_config, "_explicit_fields", frozenset())
         elif provided is None and callable(field_def.default_factory):
             base_config = cast("GenericAlembicConfig", field_def.default_factory())
             alembic_explicit = frozenset()
@@ -549,9 +547,8 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
             if resolved is not None:
                 alembic_updates[field_name] = resolved
         if not alembic_updates:
-            return provided if isinstance(provided, GenericAlembicConfig) else None
+            return base_config if provided is not None else None
         alembic_copy = copy.copy(base_config)
-        _clear_explicit_fields(alembic_copy)
         for field_name, value in alembic_updates.items():
             setattr(alembic_copy, field_name, value)
         return alembic_copy
@@ -561,9 +558,12 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
 class GenericAlembicConfig:
     """Configuration for Alembic's :class:`Config <alembic.config.Config>`.
 
-    Scalar fields can also be configured via ``ADVANCED_ALCHEMY_ALEMBIC_*`` environment
-    variables or ``[tool.advanced-alchemy.alembic_config]`` in ``pyproject.toml``, with
-    explicit constructor arguments taking precedence.
+    When loaded via :meth:`GenericSQLAlchemyConfig.from_env` or
+    :meth:`GenericSQLAlchemyConfig.from_pyproject`, unset scalar fields are also
+    populated from ``ADVANCED_ALCHEMY_ALEMBIC_*`` environment variables or
+    ``[tool.advanced-alchemy.alembic_config]`` in ``pyproject.toml``, with explicit
+    constructor arguments taking precedence. Plain constructor calls ignore ambient
+    environment variables and ``pyproject.toml``.
 
     For details see: https://alembic.sqlalchemy.org/en/latest/api/config.html
     """
@@ -596,42 +596,19 @@ class GenericAlembicConfig:
 
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         instance = super().__new__(cls)
-        _capture_explicit_fields(cls, instance, args, kwargs)
+        if args or kwargs:
+            explicit = (
+                frozenset((*kwargs.keys(), *(tuple(f.name for f in fields(cls) if f.init)[: len(args)])))
+                if args
+                else frozenset(kwargs)
+            )
+            object.__setattr__(instance, "_explicit_fields", explicit)
         return instance
 
 
 _PYPROJECT_TOOL_SECTIONS: tuple[str, ...] = ("advanced-alchemy", "advanced_alchemy", "alchemy")
 _TRUTHY_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _FALSY_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
-_INIT_FIELDS_CACHE: "WeakKeyDictionary[type[Any], tuple[str, ...]]" = WeakKeyDictionary()
-_EXPLICIT_FIELDS: "dict[int, frozenset[str]]" = {}
-
-
-def _capture_explicit_fields(cls: type[Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-    """Record constructor field names supplied explicitly for external-config precedence."""
-    if not args and not kwargs:
-        return
-    init_fields = _INIT_FIELDS_CACHE.get(cls)
-    if init_fields is None:
-        init_fields = tuple(f.name for f in fields(cls) if f.init)
-        _INIT_FIELDS_CACHE[cls] = init_fields
-    explicit = frozenset((*kwargs.keys(), *init_fields[: len(args)]))
-    obj_id = id(instance)
-    _EXPLICIT_FIELDS[obj_id] = explicit
-    with contextlib.suppress(TypeError):
-        finalize(instance, _EXPLICIT_FIELDS.pop, obj_id, None)
-
-
-def _get_explicit_fields(instance: Any, *, pop: bool = False) -> frozenset[str]:
-    """Return explicitly passed constructor field names for ``instance``."""
-    obj_id = id(instance)
-    stored = _EXPLICIT_FIELDS.pop(obj_id, None) if pop else _EXPLICIT_FIELDS.get(obj_id)
-    return stored if stored is not None else frozenset()
-
-
-def _clear_explicit_fields(instance: Any) -> None:
-    """Remove any tracked explicit-field metadata for ``instance``."""
-    _EXPLICIT_FIELDS.pop(id(instance), None)
 
 
 def _find_pyproject_toml() -> Optional[Path]:
@@ -668,8 +645,8 @@ def _load_pyproject_tool_section(path: "Optional[Union[str, Path]]" = None) -> d
         return {}
     try:
         data = _load_toml_file(pyproject_path)
-    except ImportError:
-        return {}
+    except ImportError as exc:
+        raise MissingDependencyError(package="tomli") from exc
     except Exception as exc:
         msg = f"Failed to parse {pyproject_path}: {exc}"
         raise ImproperConfigurationError(msg) from exc

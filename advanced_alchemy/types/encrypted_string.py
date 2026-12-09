@@ -6,7 +6,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import String, Text, TypeDecorator
+from sqlalchemy import String, Text, TypeDecorator, util
 from sqlalchemy import bindparam as sa_bindparam
 from sqlalchemy import func as sql_func
 from sqlalchemy.sql.cache_key import NO_CACHE
@@ -135,7 +135,7 @@ class PGCryptoBackend(EncryptionBackend):
 
     def __init__(self) -> None:
         self.passphrase: str = ""
-        self._key_resolver: Optional[Callable[[Optional[Dialect]], str]] = None
+        self._key_param_type: Optional[_PGCryptoKeyParam] = None
 
     def set_key_resolver(self, resolver: "Optional[Callable[[Optional[Dialect]], str]]") -> None:
         """Bind a per-execution, dialect-aware passphrase resolver for server-side SQL expressions.
@@ -143,7 +143,7 @@ class PGCryptoBackend(EncryptionBackend):
         Args:
             resolver: Callable receiving the runtime SQLAlchemy dialect and returning the base64 passphrase.
         """
-        self._key_resolver = resolver
+        self._key_param_type = _PGCryptoKeyParam(resolver) if resolver is not None else None
 
     def init_engine(self, key: "Union[bytes, str]") -> None:
         """Initializes the pgcrypto engine with the provided key.
@@ -197,9 +197,9 @@ class PGCryptoBackend(EncryptionBackend):
                 "aa_pgcrypto_key",
                 value=_PGCRYPTO_KEY_SENTINEL,
                 unique=True,
-                type_=_PGCryptoKeyParam(self._key_resolver),
+                type_=self._key_param_type,
             )
-            if self._key_resolver is not None
+            if self._key_param_type is not None
             else self.passphrase
         )
         return sql_func.armor(sql_func.pgp_sym_encrypt(bindvalue, passphrase_expr))
@@ -218,9 +218,9 @@ class PGCryptoBackend(EncryptionBackend):
                 "aa_pgcrypto_key",
                 value=_PGCRYPTO_KEY_SENTINEL,
                 unique=True,
-                type_=_PGCryptoKeyParam(self._key_resolver),
+                type_=self._key_param_type,
             )
-            if self._key_resolver is not None
+            if self._key_param_type is not None
             else self.passphrase
         )
         return sql_func.pgp_sym_decrypt(sql_func.dearmor(column), passphrase_expr)
@@ -325,13 +325,13 @@ class _PGCryptoKeyParam(TypeDecorator[str]):
 
     def __init__(self, resolver: Callable[[Optional["Dialect"]], str]) -> None:
         super().__init__()
-        self._resolver = resolver
+        self.resolver = resolver
 
     def process_bind_param(self, value: Any, dialect: "Dialect") -> str:
-        return self._resolver(dialect)
+        return self.resolver(dialect)
 
     def process_literal_param(self, value: Any, dialect: "Dialect") -> str:
-        return self._resolver(dialect)
+        return self.resolver(dialect)
 
 
 def register_dialect_encryption_key(
@@ -341,16 +341,6 @@ def register_dialect_encryption_key(
     """Associate an encryption key or callable with a specific SQLAlchemy engine dialect."""
     with _default_encryption_key_lock:
         _dialect_encryption_keys[dialect] = key
-
-
-def _get_dialect_encryption_key(
-    dialect: "Optional[Dialect]",
-) -> "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]":
-    """Return the encryption key associated with ``dialect``, if any."""
-    if dialect is None:
-        return None
-    with _default_encryption_key_lock:
-        return _dialect_encryption_keys.get(dialect)
 
 
 def set_default_encryption_key(
@@ -374,6 +364,16 @@ def get_default_encryption_key() -> "Optional[Union[str, bytes, Callable[[], Uni
     """
     with _default_encryption_key_lock:
         return _default_encryption_key_state["key"]
+
+
+class _VaultState:
+    """Mounted-key state shared by an ``EncryptedString`` and its per-dialect copies."""
+
+    __slots__ = ("key", "lock")
+
+    def __init__(self) -> None:
+        self.key: Optional[Union[str, bytes]] = None
+        self.lock = threading.Lock()
 
 
 class EncryptedString(TypeDecorator[str]):
@@ -433,9 +433,8 @@ class EncryptedString(TypeDecorator[str]):
         self.length = length
         self._explicit_key_env = key_env is not None
         self.key_env = DEFAULT_ENCRYPTION_KEY_ENV if key_env is None else key_env
-        self._vault_mounted = False
-        self._last_resolved_key: Optional[Union[str, bytes]] = None
-        self._vault_lock = threading.Lock()
+        self._base_cache_key: Optional[tuple[Any, ...]] = None
+        self._vault = _VaultState()
         if isinstance(self.backend, PGCryptoBackend):
             self.backend.set_key_resolver(self._resolve_pgcrypto_passphrase)
 
@@ -484,11 +483,14 @@ class EncryptedString(TypeDecorator[str]):
         if value is None:
             return value
 
-        if self.length is not None and len(str(value)) > self.length:
+        if self.length is not None and len(value if isinstance(value, str) else str(value)) > self.length:
             msg = f"Unencrypted value exceeds maximum unencrypted length of {self.length}"
             raise IntegrityError(msg)
 
-        with self._vault_lock:
+        vault = self._vault
+        if self.key is not None and self.key is vault.key:
+            return self.backend.encrypt(value)
+        with vault.lock:
             self._mount_vault_unlocked(dialect)
             return self.backend.encrypt(value)
 
@@ -506,7 +508,10 @@ class EncryptedString(TypeDecorator[str]):
         """
         if value is None:
             return value
-        with self._vault_lock:
+        vault = self._vault
+        if self.key is not None and self.key is vault.key:
+            return self.backend.decrypt(value)
+        with vault.lock:
             self._mount_vault_unlocked(dialect)
             return self.backend.decrypt(value)
 
@@ -519,7 +524,7 @@ class EncryptedString(TypeDecorator[str]):
         Args:
             dialect: Optional SQLAlchemy dialect used to look up engine-scoped config keys.
         """
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked(dialect)
 
     def bind_expression(self, bindparam: Any) -> "Optional[Any]":
@@ -539,7 +544,7 @@ class EncryptedString(TypeDecorator[str]):
         if isinstance(self.backend, PGCryptoBackend):
             wrapped = self.backend.bind_expression(bindparam)
             return wrapped if wrapped is not None else bindparam
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.bind_expression(bindparam)
             return wrapped if wrapped is not None else bindparam
@@ -561,16 +566,10 @@ class EncryptedString(TypeDecorator[str]):
         if isinstance(self.backend, PGCryptoBackend):
             wrapped = self.backend.column_expression(column)
             return wrapped if wrapped is not None else column
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.column_expression(column)
             return wrapped if wrapped is not None else column
-
-    def _has_server_side_expressions(self) -> bool:
-        return (
-            type(self.backend).bind_expression is not EncryptionBackend.bind_expression
-            or type(self.backend).column_expression is not EncryptionBackend.column_expression
-        )
 
     def _resolve_pgcrypto_passphrase(self, dialect: "Optional[Dialect]" = None) -> str:
         resolved_key = self._resolve_key(dialect)
@@ -579,17 +578,32 @@ class EncryptedString(TypeDecorator[str]):
 
     def _mount_vault_unlocked(self, dialect: "Optional[Dialect]" = None) -> None:
         resolved_key = self._resolve_key(dialect)
-        if self._vault_mounted and resolved_key == self._last_resolved_key:
+        if self._vault.key is not None and resolved_key == self._vault.key:
             return
         self.backend.mount_vault(resolved_key)
-        self._last_resolved_key = resolved_key
-        self._vault_mounted = True
+        self._vault.key = resolved_key
 
-    @property
-    def _static_cache_key(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
-        if (self.key is None or callable(self.key)) and self._has_server_side_expressions():
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        uses_dynamic_pgcrypto_param = (
+            type(self.backend) is PGCryptoBackend and self.backend._key_param_type is not None  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        )
+        has_unparameterized_server_expr = not uses_dynamic_pgcrypto_param and (
+            type(self.backend).bind_expression is not EncryptionBackend.bind_expression
+            or type(self.backend).column_expression is not EncryptionBackend.column_expression
+        )
+        if (self.key is None or callable(self.key)) and has_unparameterized_server_expr:
             return NO_CACHE
-        return super()._static_cache_key
+        base_key = self._base_cache_key
+        if base_key is None:
+            raw_key: Any = super()._static_cache_key
+            self.__dict__.pop("_static_cache_key", None)
+            if raw_key is NO_CACHE:
+                return NO_CACHE
+            filtered = tuple(item for item in raw_key[1:] if item[0] != "key")
+            base_key = (raw_key[0], *filtered, ("explicit_key_env", self._explicit_key_env))
+            self._base_cache_key = base_key
+        return base_key
 
     def _resolve_key(self, dialect: "Optional[Dialect]" = None) -> "Union[str, bytes]":
         """Resolve the encryption key according to precedence order.
@@ -619,7 +633,10 @@ class EncryptedString(TypeDecorator[str]):
                 raise ImproperConfigurationError(msg)
             return env_key
 
-        dialect_key = _get_dialect_encryption_key(dialect)
+        dialect_key: Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]] = None
+        if dialect is not None:
+            with _default_encryption_key_lock:
+                dialect_key = _dialect_encryption_keys.get(dialect)
         if dialect_key is not None:
             resolved = dialect_key() if callable(dialect_key) else dialect_key
             if not resolved:
@@ -671,7 +688,7 @@ class EncryptedString(TypeDecorator[str]):
         migrations or logs, and includes ``key_env`` when customized.
         """
         parts = [f"backend={self.backend.__class__.__name__}", f"length={self.length}"]
-        if self.key_env != DEFAULT_ENCRYPTION_KEY_ENV:
+        if self._explicit_key_env:
             parts.append(f"key_env={self.key_env!r}")
         return f"{type(self).__name__}({', '.join(parts)})"
 

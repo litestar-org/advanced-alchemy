@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Callable, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Union, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,14 +14,13 @@ from sqlalchemy.orm import Session
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from typing_extensions import Literal, assert_type
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.starlette import AdvancedAlchemy, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
-from advanced_alchemy.extensions.starlette.config import _make_unique_state_key
 
 if TYPE_CHECKING:
     from pytest import FixtureRequest
@@ -607,14 +606,6 @@ def test_async_session_handler_commit_failure_propagates_and_closes(
     assert any("Session commit failed" in rec.message for rec in caplog.records)
 
 
-def test_make_unique_state_key_increments_linearly(app: Starlette) -> None:
-    """Verify _make_unique_state_key increments counter by 1 on each collision."""
-    setattr(app.state, "db", True)
-    setattr(app.state, "db_0", True)
-    setattr(app.state, "db_0_1", True)
-    assert _make_unique_state_key(app, "db") == "db_0_1_2"
-
-
 @pytest.mark.parametrize(
     ("config_cls", "connection_string"),
     [
@@ -639,3 +630,113 @@ def test_multi_config_reserves_unique_keys_and_populates_app_state(
     assert getattr(app.state, c2.engine_key) is c2.get_engine()
     assert getattr(app.state, c1.session_maker_key) is c1.session_maker
     assert getattr(app.state, c2.session_maker_key) is c2.session_maker
+
+
+def test_starlette_streaming_response_keeps_session_open_and_closes_after_stream() -> None:
+    """Verify StreamingResponse commits before headers, stays usable in stream body, and closes afterward."""
+    from sqlalchemy import text
+    from sqlalchemy.pool import StaticPool
+
+    from advanced_alchemy.extensions.starlette.config import EngineConfig
+
+    stream_app = Starlette()
+    cfg = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        commit_mode="autocommit",
+        engine_config=EngineConfig(poolclass=StaticPool, connect_args={"check_same_thread": False}),
+    )
+    alchemy = AdvancedAlchemy(config=cfg, app=stream_app)
+    captured_session: list[Any] = []
+
+    async def setup_route(request: Request) -> JSONResponse:
+        session = alchemy.get_async_session(request)
+        await session.execute(text("CREATE TABLE stream_items (id INTEGER PRIMARY KEY, name TEXT)"))
+        return JSONResponse({"ok": True})
+
+    async def stream_route(request: Request) -> StreamingResponse:
+        session = alchemy.get_async_session(request)
+        captured_session.append(session)
+        await session.execute(text("INSERT INTO stream_items (id, name) VALUES (1, 'before-stream')"))
+
+        async def body() -> Any:
+            row = (await session.execute(text("SELECT name FROM stream_items WHERE id = 1"))).scalar_one()
+            yield f"{row}\n"
+
+        return StreamingResponse(body(), media_type="text/plain")
+
+    stream_app.add_route("/setup", setup_route)
+    stream_app.add_route("/stream", stream_route)
+
+    with TestClient(stream_app) as client:
+        assert client.get("/setup").status_code == 200
+        resp = client.get("/stream")
+        assert resp.status_code == 200
+        assert resp.text == "before-stream\n"
+
+    assert len(captured_session) == 1
+    assert not captured_session[0].in_transaction()
+
+
+def test_starlette_streaming_response_lifecycles(tmp_path: Any) -> None:
+    """Verify Starlette streaming commits stream-opened sessions, rolls back errors, and skips redundant commits."""
+    import sqlite3
+
+    from sqlalchemy import text
+
+    db_path = tmp_path / "starlette_stream.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE stream_events (label TEXT NOT NULL)")
+        conn.commit()
+
+    stream_app = Starlette()
+    cfg = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_path}", commit_mode="autocommit")
+    alchemy = AdvancedAlchemy(config=cfg, app=stream_app)
+    sessions: list[Any] = []
+
+    async def stream_open_commit(request: Request) -> StreamingResponse:
+        async def body() -> Any:
+            session = alchemy.get_async_session(request)
+            sessions.append(session)
+            await session.execute(text("INSERT INTO stream_events (label) VALUES ('in-stream-ok')"))
+            yield "ok\n"
+
+        return StreamingResponse(body(), media_type="text/plain")
+
+    async def stream_open_fail(request: Request) -> StreamingResponse:
+        async def body() -> Any:
+            session = alchemy.get_async_session(request)
+            sessions.append(session)
+            await session.execute(text("INSERT INTO stream_events (label) VALUES ('in-stream-fail')"))
+            yield "partial\n"
+            msg = "stream aborted"
+            raise RuntimeError(msg)
+
+        return StreamingResponse(body(), media_type="text/plain")
+
+    async def prestream_write_stream_read(request: Request) -> StreamingResponse:
+        session = alchemy.get_async_session(request)
+        sessions.append(session)
+        await session.execute(text("INSERT INTO stream_events (label) VALUES ('pre-stream-ok')"))
+
+        async def body() -> Any:
+            row = (
+                await session.execute(text("SELECT label FROM stream_events WHERE label = 'pre-stream-ok'"))
+            ).scalar_one()
+            yield f"{row}\n"
+
+        return StreamingResponse(body(), media_type="text/plain")
+
+    stream_app.add_route("/stream-open-ok", stream_open_commit)
+    stream_app.add_route("/stream-open-fail", stream_open_fail)
+    stream_app.add_route("/pre-write-read", prestream_write_stream_read)
+
+    with TestClient(stream_app) as client:
+        assert client.get("/stream-open-ok").status_code == 200
+        assert client.get("/pre-write-read").text == "pre-stream-ok\n"
+        with pytest.raises(RuntimeError, match="stream aborted"):
+            client.get("/stream-open-fail")
+
+    with sqlite3.connect(db_path) as conn:
+        labels = [row[0] for row in conn.execute("SELECT label FROM stream_events ORDER BY rowid").fetchall()]
+    assert labels == ["in-stream-ok", "pre-stream-ok"]
+    assert all(not session.in_transaction() for session in sessions)

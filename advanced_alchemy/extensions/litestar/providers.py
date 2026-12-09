@@ -37,7 +37,6 @@ from advanced_alchemy.filters import (
     BeforeAfterFilter,
     BooleanFilter,
     ChoicesFilter,
-    CursorFilter,
     FilterSet,
     FilterTypes,
     InCollectionFilter,
@@ -62,7 +61,6 @@ from advanced_alchemy.service import (
 from advanced_alchemy.utils.dependencies import (
     ChoiceField,
     CursorDefaults,
-    CursorSettings,
     DependencyCache,
     FieldNameType,
     FilterConfig,
@@ -609,19 +607,6 @@ def _litestar_query_param(alias: str, **kwargs: Any) -> Any:
     return QueryParameter(name=alias, **kwargs)
 
 
-def _create_filterset_dependency(
-    filterset_type: type[FilterSet[Any]], dep_defaults: DependencyDefaults
-) -> Callable[..., list[FilterSet[Any]]]:
-    return create_filterset_dependency(
-        filterset_type,
-        prefix=getattr(dep_defaults, "prefix", None),
-        query_param_factory=_litestar_query_param,
-        request_annotation=Request[Any, Any, Any],
-        cursor_defaults_getter=_cursor_defaults,
-        error_factory=lambda exc: ValidationException(detail=str(exc)),
-    )
-
-
 def create_filter_dependencies(
     config: Union[FilterConfig, type[FilterSet[Any]]],
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
@@ -637,14 +622,23 @@ def create_filter_dependencies(
     Returns:
         A dependency provider function for the combined filter function.
     """
+    prefix = getattr(dep_defaults, "prefix", None)
     if isinstance(config, type):
-        provide = Provide(_create_filterset_dependency(config, dep_defaults), sync_to_thread=False)
-        prefix = getattr(dep_defaults, "prefix", None)
+        provide = Provide(
+            create_filterset_dependency(
+                config,
+                prefix=prefix,
+                query_param_factory=_litestar_query_param,
+                request_annotation=Request[Any, Any, Any],
+                cursor_defaults_getter=_cursor_defaults,
+                error_factory=lambda exc: ValidationException(detail=str(exc)),
+            ),
+            sync_to_thread=False,
+        )
         clean_prefix = prefix.strip() if prefix else ""
         if clean_prefix:
             provide = _scope_filter_provider(provide, _normalize_param_prefix(clean_prefix))
         return {dep_defaults.FILTERS_DEPENDENCY_KEY: provide}
-    prefix = getattr(dep_defaults, "prefix", None)
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)
     deps = cast("Optional[dict[str, Provide]]", dep_cache.get_dependencies(cache_key))
@@ -723,29 +717,6 @@ def _create_order_by_filter_provider(
         return OrderByFilter(field_name=field_name, sort_order=sort_order or sort_order_default, nulls=nulls_default)  # type: ignore[arg-type]
 
     return provide_order_by
-
-
-def _create_cursor_filter_provider(
-    settings: CursorSettings,
-    alias_for: Callable[[str], str],
-    default_size: int,
-    max_size: Optional[int],
-    *,
-    repeatable_order: bool,
-) -> Callable[..., CursorFilter]:
-    """Build the cursor pagination dependency; ordering parameters appear only when sorting is configured."""
-    return create_cursor_filter_provider(
-        settings,
-        alias_for,
-        default_size,
-        max_size,
-        repeatable_order=repeatable_order,
-        query_param_factory=_litestar_query_param,
-        request_annotation=Request[Any, Any, Any],
-        cursor_defaults_getter=_cursor_defaults,
-        error_factory=lambda exc, _field_alias: ValidationException(detail=str(exc)),
-        sort_order_param_kwargs={"title": "Sort order"},
-    )
 
 
 def _cursor_defaults(request: Request[Any, Any, Any]) -> Optional[CursorDefaults]:
@@ -838,12 +809,17 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         )
     elif config.get("pagination_type") == "cursor":
         filters[dep_defaults.CURSOR_FILTER_DEPENDENCY_KEY] = Provide(
-            _create_cursor_filter_provider(
+            create_cursor_filter_provider(
                 resolve_cursor_settings(config, model),
                 alias_for,
                 default_pagination_size,
                 max_pagination_size,
                 repeatable_order=bool(config.get("sort_fields")),
+                query_param_factory=_litestar_query_param,
+                request_annotation=Request[Any, Any, Any],
+                cursor_defaults_getter=_cursor_defaults,
+                error_factory=lambda exc, _field_alias: ValidationException(detail=str(exc)),
+                sort_order_param_kwargs={"title": "Sort order"},
             ),
             sync_to_thread=False,
         )

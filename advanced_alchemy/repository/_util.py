@@ -23,10 +23,8 @@ from sqlalchemy.orm import (
     class_mapper,
     joinedload,
     lazyload,
-    object_session,
     selectinload,
 )
-from sqlalchemy.orm.decl_base import _declarative_constructor  # pyright: ignore[reportPrivateUsage]
 from sqlalchemy.orm.interfaces import LoaderOption
 from sqlalchemy.sql import ColumnElement, ColumnExpressionArgument
 from sqlalchemy.sql.base import ExecutableOption
@@ -45,6 +43,15 @@ from advanced_alchemy.filters import (
     PaginationFilter,
     StatementFilter,
     StatementTypeT,
+)
+from advanced_alchemy.repository._hydration import (
+    _convert_relationship_value,  # pyright: ignore[reportPrivateUsage]
+    allows_explicit_none_update,
+    mark_explicit_none_update,
+    model_from_dict,
+    partial_model_from_dict,
+    snapshot_and_detach_relationships,
+    supports_partial_hydration,
 )
 from advanced_alchemy.repository._upsert import (
     DEFAULT_INSERTMANYVALUES_MAX_PARAMETERS,
@@ -72,6 +79,7 @@ __all__ = (
     "WhereClauseT",
     "_UpsertPlanningMixin",
     "_build_cache_key",
+    "_convert_relationship_value",
     "allows_explicit_none_update",
     "column_has_defaults",
     "compare_values",
@@ -89,7 +97,6 @@ __all__ = (
     "was_attribute_set",
 )
 
-_EXPLICIT_NONE_UPDATE_KEY = "_aa_explicit_none_update"
 _EAGER_RELATIONSHIP_LOADERS = frozenset({"joined", "selectin", "subquery", "immediate"})
 
 WhereClauseT = ColumnExpressionArgument[bool]
@@ -318,67 +325,6 @@ def normalize_pk_to_tuple(
     raise ValueError(msg)
 
 
-def model_from_dict(model: type[ModelT], /, **kwargs: Any) -> ModelT:
-    """Create an ORM model instance from a dictionary of attributes.
-
-    This function recursively converts nested dictionaries into their
-    corresponding SQLAlchemy model instances for relationship attributes.
-
-    Args:
-        model: The SQLAlchemy model class to instantiate.
-        **kwargs: Keyword arguments containing model attribute values.
-            For relationship attributes, values can be:
-            - None: Sets the relationship to None
-            - dict: Recursively converted to the related model instance
-            - list[dict]: Each dict converted to related model instances
-            - Model instance: Passed through unchanged
-
-    Returns:
-        ModelT: A new instance of the model populated with the provided values.
-    """
-    return _hydrate_model_dict(model, kwargs, partial=False)
-
-
-def partial_model_from_dict(model: type[ModelT], /, **kwargs: Any) -> ModelT:
-    """Create a partial ORM model instance without invoking ``model.__init__``.
-
-    Used for partial updates so omitted attributes remain uninitialized across
-    standard declarative models, ``MappedAsDataclass`` models (including models
-    with required non-default fields), and ``SQLModel`` table models.
-
-    Args:
-        model: The SQLAlchemy model class to instantiate.
-        **kwargs: Keyword arguments containing only the attributes to update.
-
-    Returns:
-        ModelT: A transient model instance with only ``kwargs`` populated.
-    """
-    return _hydrate_model_dict(model, kwargs, partial=True)
-
-
-def supports_partial_hydration(model: type[Any]) -> bool:
-    """Return whether ``model`` can be hydrated for partial updates without calling ``__init__``.
-
-    Models using the default declarative constructor produce identical results either way, and
-    ``MappedAsDataclass`` and ``SQLModel`` table models require partial hydration so omitted fields
-    are not filled with constructor defaults. Models that define their own ``__init__`` keep calling
-    it so derived attributes computed in the constructor are still applied on update.
-
-    Args:
-        model: The SQLAlchemy model class to inspect.
-
-    Returns:
-        bool: True if partial hydration preserves the model's constructor behavior.
-    """
-    original_init = class_mapper(model).class_manager.original_init
-    if original_init is _declarative_constructor:
-        return True
-    if getattr(original_init, "__module__", "").startswith("sqlmodel"):
-        return True
-    init_code = getattr(original_init, "__code__", None)
-    return dataclasses.is_dataclass(model) and getattr(init_code, "co_filename", None) == "<string>"
-
-
 def get_abstract_loader_options(
     loader_options: Union[LoadSpec, None],
     default_loader_options: Union[Sequence[ExecutableOption], None] = None,
@@ -558,68 +504,6 @@ def column_has_defaults(column: Any) -> bool:
         or getattr(column, "onupdate", None) is not None
         or getattr(column, "server_onupdate", None) is not None
     )
-
-
-def mark_explicit_none_update(instance: Any) -> None:
-    """Mark a transient update model so explicit ``None`` values write to columns with defaults."""
-    try:
-        state = inspect(instance, raiseerr=False)
-    except (NoInspectionAvailable, TypeError, ValueError):
-        return
-    if state is not None and hasattr(state, "info"):
-        state.info[_EXPLICIT_NONE_UPDATE_KEY] = True
-
-
-def allows_explicit_none_update(state: Any) -> bool:
-    """Return whether ``state`` was marked by ``Service.update(..., item_id=...)`` to write explicit ``None``."""
-    info: Any = getattr(state, "info", None)
-    if not isinstance(info, Mapping):
-        return False
-    return bool(cast("Mapping[str, Any]", info).get(_EXPLICIT_NONE_UPDATE_KEY))
-
-
-def snapshot_and_detach_relationships(instance: Any, mapper: Any) -> dict[str, Any]:
-    """Capture explicitly-set relationship values on ``instance`` and undo any
-    backref pollution those assignments caused on already-persistent related objects.
-
-    A common ``to_model_on_update`` pattern builds a transient instance and assigns
-    already-persistent related objects (or a collection of them) to one of its
-    relationships, purely so the caller can copy that value onto the real,
-    session-attached instance afterwards. Because ``back_populates``/``backref``
-    synchronization is a Python-side event that fires regardless of session state,
-    the transient instance still gets appended into the related object's own
-    collection - even though it is never added to the session. The next autoflush
-    then tries to write that pairing, fails because the transient side has no
-    identity, and emits ``SAWarning: ... not in session ...`` for it.
-
-    This snapshots each explicitly-set relationship value before removing
-    ``instance`` from the corresponding back-populated collection/attribute on
-    every already-persistent related object, so the stale pairing never reaches a
-    flush. Only relationships declared with ``back_populates`` on a transient
-    ``instance`` are touched; persistent instances and one-directional
-    relationships are left untouched.
-
-    Args:
-        instance: The (possibly transient) instance to inspect.
-        mapper: The SQLAlchemy instance-state/mapper for ``instance``.
-
-    Returns:
-        A mapping of relationship name to the value that was explicitly set on
-        ``instance``, captured before any backref cleanup.
-    """
-    values: dict[str, Any] = {}
-    is_transient = object_session(instance) is None
-    for relationship in mapper.mapper.relationships:
-        if not was_attribute_set(instance, mapper, relationship.key):
-            continue
-        raw_value: Any = instance.__dict__.get(relationship.key)
-        snapshotted, related_items = _snapshot_relationship_items(raw_value)
-        values[relationship.key] = snapshotted
-
-        back_attr = relationship.back_populates
-        if is_transient and back_attr and raw_value is not None:
-            _detach_transient_backrefs(instance, related_items, back_attr)
-    return values
 
 
 class FilterableRepositoryProtocol(Protocol[ModelT]):
@@ -1131,96 +1015,6 @@ def order_cursor_filter_last(
         msg = "CursorFilter owns ordering and limits; remove OrderByFilter and LimitOffsetFilter from the query"
         raise ImproperConfigurationError(msg)
     return [*(filter_ for filter_ in filters if not isinstance(filter_, CursorFilter)), cursors[0]]
-
-
-def _hydrate_model_dict(model: type[ModelT], kwargs: Mapping[str, Any], *, partial: bool = False) -> ModelT:
-    mapper = class_mapper(model)
-    mapper_attrs = mapper.attrs
-    converted_data: dict[str, Any] = {}
-
-    for key, value in kwargs.items():
-        if key not in mapper_attrs:
-            continue
-
-        attr = mapper_attrs[key]
-        if isinstance(attr, RelationshipProperty):
-            related_model: type[ModelT] = attr.mapper.class_
-            converted_data[key] = _convert_relationship_value(
-                value=value,
-                related_model=related_model,
-                is_collection=attr.uselist or False,
-            )
-        else:
-            converted_data[key] = value
-
-    if partial:
-        instance: ModelT = mapper.class_manager.new_instance()
-        for key, value in converted_data.items():
-            setattr(instance, key, value)
-        return instance
-
-    return model(**converted_data)
-
-
-def _snapshot_relationship_items(raw_value: Any) -> tuple[Any, list[Any]]:
-    if isinstance(raw_value, Mapping):
-        mapping = cast("dict[Any, Any]", raw_value)
-        return dict(mapping), list(mapping.values())
-    if isinstance(raw_value, (list, set)):
-        items = cast("Iterable[Any]", raw_value)
-        return (set(items) if isinstance(raw_value, set) else list(items)), list(items)
-    return raw_value, [raw_value]
-
-
-def _detach_transient_backrefs(instance: Any, related_items: Sequence[Any], back_attr: str) -> None:
-    for related in related_items:
-        related_state: Any = inspect(related, raiseerr=False)  # pyright: ignore[reportUnknownVariableType]
-        if related is None or related_state is None:
-            continue
-        back_value: Any = related.__dict__.get(back_attr)
-        if isinstance(back_value, (list, set)) and instance in back_value:
-            cast("Any", back_value).remove(instance)
-        elif isinstance(back_value, Mapping):
-            mapped_back = cast("dict[Any, Any]", back_value)
-            for key in [key for key, value in mapped_back.items() if value is instance]:
-                del mapped_back[key]
-        elif back_value is instance:
-            setattr(related, back_attr, None)
-        else:
-            pending: Any = getattr(related_state, "_pending_mutations", None)  # pyright: ignore[reportUnknownArgumentType]
-            added_items: Any = getattr(pending.get(back_attr), "added_items", None) if pending else None
-            if added_items is not None and instance in added_items:
-                added_items.discard(instance)
-
-
-def _convert_relationship_value(
-    value: Any,
-    related_model: type[ModelT],
-    is_collection: bool,
-) -> Any:
-    """Convert a relationship value, handling dicts, lists, and instances.
-
-    Args:
-        value: The value to convert (dict, list, model instance, or None).
-        related_model: The SQLAlchemy model class for the relationship.
-        is_collection: Whether this is a collection relationship (uselist=True).
-
-    Returns:
-        Converted value appropriate for the relationship type.
-    """
-    if value is None:
-        return None
-
-    if is_collection:
-        if not isinstance(value, (list, tuple)):
-            value = [value]
-        return [
-            model_from_dict(related_model, **item) if isinstance(item, dict) else item
-            for item in value  # pyright: ignore[reportUnknownVariableType]
-        ]
-    if isinstance(value, dict):
-        return model_from_dict(related_model, **value)
-    return value
 
 
 def _sort_kv_by_key_str(kv: tuple[object, object]) -> str:
