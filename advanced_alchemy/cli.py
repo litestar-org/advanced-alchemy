@@ -1400,8 +1400,7 @@ def _discover_shell_models(
         registry_metadata = getattr(registry, "metadata", None)
         for mapper in list(getattr(registry, "mappers", ())):
             model_cls = mapper.class_
-            table = getattr(model_cls, "__table__", None)
-            table_metadata = getattr(table, "metadata", None)
+            table_metadata = getattr(mapper.local_table, "metadata", None)
             resolved_metadata = table_metadata if table_metadata is not None else registry_metadata
             if resolved_metadata is target_metadata:
                 discovered[model_cls.__name__] = model_cls
@@ -1413,19 +1412,25 @@ def _is_in_memory_sqlite_url(connection_string: Optional[str]) -> bool:
     """Return ``True`` when ``connection_string`` targets an in-memory SQLite database."""
     if not connection_string:
         return False
-    lowered = connection_string.lower()
-    if not lowered.startswith("sqlite"):
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError
+
+    try:
+        url = make_url(connection_string)
+    except ArgumentError:
         return False
-    return (
-        ":memory:" in lowered
-        or "mode=memory" in lowered
-        or lowered.rstrip("/")
-        in {
-            "sqlite:",
-            "sqlite+pysqlite:",
-            "sqlite+aiosqlite:",
-        }
-    )
+
+    if url.get_backend_name() != "sqlite":
+        return False
+
+    database = url.database or ""
+    if not database or ":memory:" in database.lower():
+        return True
+    mode = url.query.get("mode")
+    if isinstance(mode, tuple):
+        return any(val.lower() == "memory" for val in mode)
+    return isinstance(mode, str) and mode.lower() == "memory"
 
 
 def _has_in_memory_sqlite_url(config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]") -> bool:
@@ -1435,12 +1440,6 @@ def _has_in_memory_sqlite_url(config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySy
     routing_config = config.routing_config
     if routing_config is None:
         return False
-    if _is_in_memory_sqlite_url(routing_config.primary_connection_string):
-        return True
-    for entry in routing_config.read_replicas:
-        url = entry if isinstance(entry, str) else entry.connection_string
-        if _is_in_memory_sqlite_url(url):
-            return True
     for group_entries in routing_config.engines.values():
         for entry in group_entries:
             url = entry if isinstance(entry, str) else entry.connection_string

@@ -1,4 +1,3 @@
-import contextlib
 import copy
 import math
 import os
@@ -7,7 +6,6 @@ from dataclasses import dataclass, field, fields
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
-from weakref import WeakKeyDictionary, finalize
 
 from typing_extensions import Self, TypeVar
 
@@ -529,7 +527,7 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         alembic_explicit: frozenset[str]
         if isinstance(provided, GenericAlembicConfig):
             base_config = provided
-            alembic_explicit = _EXPLICIT_FIELDS.get(id(base_config), frozenset())
+            alembic_explicit = getattr(base_config, "_explicit_fields", frozenset())
         elif provided is None and callable(field_def.default_factory):
             base_config = cast("GenericAlembicConfig", field_def.default_factory())
             alembic_explicit = frozenset()
@@ -599,23 +597,18 @@ class GenericAlembicConfig:
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         instance = super().__new__(cls)
         if args or kwargs:
-            init_fields = _INIT_FIELDS_CACHE.get(cls)
-            if init_fields is None:
-                init_fields = tuple(f.name for f in fields(cls) if f.init)
-                _INIT_FIELDS_CACHE[cls] = init_fields
-            explicit = frozenset((*kwargs.keys(), *init_fields[: len(args)]))
-            obj_id = id(instance)
-            with contextlib.suppress(TypeError):
-                finalize(instance, _EXPLICIT_FIELDS.pop, obj_id, None)
-                _EXPLICIT_FIELDS[obj_id] = explicit
+            explicit = (
+                frozenset((*kwargs.keys(), *(tuple(f.name for f in fields(cls) if f.init)[: len(args)])))
+                if args
+                else frozenset(kwargs)
+            )
+            object.__setattr__(instance, "_explicit_fields", explicit)
         return instance
 
 
 _PYPROJECT_TOOL_SECTIONS: tuple[str, ...] = ("advanced-alchemy", "advanced_alchemy", "alchemy")
 _TRUTHY_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _FALSY_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
-_INIT_FIELDS_CACHE: "WeakKeyDictionary[type[Any], tuple[str, ...]]" = WeakKeyDictionary()
-_EXPLICIT_FIELDS: "dict[int, frozenset[str]]" = {}
 
 
 def _find_pyproject_toml() -> Optional[Path]:

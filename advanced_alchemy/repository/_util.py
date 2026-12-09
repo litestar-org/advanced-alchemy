@@ -1,9 +1,9 @@
 # ruff: noqa: PLR0911
 import dataclasses
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Generic, Literal, Optional, Protocol, Union, cast, get_args, get_origin, overload
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import (
     Column,
@@ -33,6 +33,7 @@ from sqlalchemy.sql import ColumnElement, ColumnExpressionArgument
 from sqlalchemy.sql.base import ExecutableOption
 from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
 from sqlalchemy.sql.elements import Label
+from sqlalchemy.util import duck_type_collection
 from typing_extensions import TypeAlias
 
 from advanced_alchemy.base import ModelProtocol
@@ -1134,29 +1135,65 @@ def order_cursor_filter_last(
     return [*(filter_ for filter_ in filters if not isinstance(filter_, CursorFilter)), cursors[0]]
 
 
+class _ModelHydrationSpec:
+    """Cached mapper metadata for model dictionary hydration."""
+
+    __slots__ = ("attr_names", "new_instance", "relationships")
+
+    def __init__(self, model: type[Any]) -> None:
+        mapper = class_mapper(model)
+        self.attr_names = frozenset(mapper.attrs.keys())
+        self.new_instance: Callable[[], Any] = mapper.class_manager.new_instance
+        relationships: dict[str, tuple[type[Any], bool, type[Any]]] = {}
+        for key, attr in mapper.attrs.items():
+            if isinstance(attr, RelationshipProperty):
+                kind: type[Any] = list
+                if attr.uselist:
+                    impl = getattr(model, key).impl
+                    collection_factory = getattr(impl, "collection_factory", None)
+                    if collection_factory is not None:
+                        try:
+                            kind = duck_type_collection(collection_factory()) or list
+                        except TypeError:
+                            kind = _collection_kind(attr.collection_class)  # pyright: ignore[reportUnknownMemberType]
+                    else:
+                        kind = _collection_kind(attr.collection_class)  # pyright: ignore[reportUnknownMemberType]
+                relationships[key] = (attr.mapper.class_, bool(attr.uselist), kind)
+        self.relationships = relationships
+
+
+_HYDRATION_SPEC_CACHE: "WeakKeyDictionary[type[Any], _ModelHydrationSpec]" = WeakKeyDictionary()
+
+
 def _hydrate_model_dict(model: type[ModelT], kwargs: Mapping[str, Any], *, partial: bool = False) -> ModelT:
-    mapper = class_mapper(model)
-    mapper_attrs = mapper.attrs
-    converted_data: dict[str, Any] = {}
+    spec = _HYDRATION_SPEC_CACHE.get(model)
+    if spec is None:
+        spec = _ModelHydrationSpec(model)
+        _HYDRATION_SPEC_CACHE[model] = spec
 
-    for key, value in kwargs.items():
-        if key not in mapper_attrs:
-            continue
-
-        attr = mapper_attrs[key]
-        if isinstance(attr, RelationshipProperty):
-            related_model: type[ModelT] = attr.mapper.class_
-            converted_data[key] = _convert_relationship_value(
-                value=value,
-                related_model=related_model,
-                is_collection=attr.uselist or False,
-                collection_class=attr.collection_class,  # pyright: ignore[reportUnknownMemberType]
-            )
-        else:
-            converted_data[key] = value
+    attr_names = spec.attr_names
+    relationships = spec.relationships
+    if not relationships:
+        converted_data: dict[str, Any] = {key: value for key, value in kwargs.items() if key in attr_names}
+    else:
+        converted_data = {}
+        for key, value in kwargs.items():
+            if key not in attr_names:
+                continue
+            rel = relationships.get(key)
+            if rel is not None:
+                related_model, is_collection, collection_kind = rel
+                converted_data[key] = _convert_relationship_value(
+                    value=value,
+                    related_model=related_model,
+                    is_collection=is_collection,
+                    collection_kind=collection_kind,
+                )
+            else:
+                converted_data[key] = value
 
     if partial:
-        instance: ModelT = mapper.class_manager.new_instance()
+        instance = cast("ModelT", spec.new_instance())
         for key, value in converted_data.items():
             setattr(instance, key, value)
         return instance
@@ -1195,24 +1232,20 @@ def _detach_transient_backrefs(instance: Any, related_items: Sequence[Any], back
                 added_items.discard(instance)
 
 
-def _classify_collection_class(collection_class: Any) -> Optional[Literal["list", "set", "mapping"]]:
-    """Classify a SQLAlchemy relationship ``collection_class`` as list, set, or mapping."""
-    if collection_class is None:
-        return None
-    target_type: Any = collection_class
-    if not isinstance(target_type, type) and callable(target_type):
+def _collection_kind(collection_class: Any) -> type[Any]:
+    """Resolve a SQLAlchemy relationship ``collection_class`` via ``duck_type_collection``."""
+    if collection_class is None or collection_class is list:
+        return list
+    if collection_class is set or collection_class is dict:
+        return cast("type[Any]", collection_class)
+
+    target: Any = collection_class
+    if not isinstance(target, type) and callable(target):
         try:
-            target_type = type(target_type())
+            target = target()
         except TypeError:
-            return None
-    if isinstance(target_type, type):
-        if issubclass(target_type, Mapping):
-            return "mapping"
-        if issubclass(target_type, AbstractSet):
-            return "set"
-        if issubclass(target_type, list):
-            return "list"
-    return None
+            return list
+    return duck_type_collection(target) or list
 
 
 def _hydrate_relationship_item(item: Any, related_model: type[ModelT]) -> Any:
@@ -1222,22 +1255,13 @@ def _hydrate_relationship_item(item: Any, related_model: type[ModelT]) -> Any:
     return item
 
 
-def _is_keyed_relationship_mapping(mapping: Mapping[Any, Any], related_model: type[ModelT]) -> bool:
-    """Return whether ``mapping`` represents a keyed collection of related items rather than one model dict."""
-    if not mapping:
-        return False
-    if not all(isinstance(v, (Mapping, related_model)) for v in mapping.values()):
-        return False
-    mapper_keys = set(class_mapper(related_model).attrs.keys())
-    return not all(isinstance(k, str) and k in mapper_keys for k in mapping)
-
-
 def _convert_relationship_value(
     value: Any,
     related_model: type[ModelT],
     is_collection: bool,
     *,
     collection_class: Any = None,
+    collection_kind: Optional[type[Any]] = None,
 ) -> Any:
     """Convert a relationship value, handling mappings, lists, tuples, sets, and instances.
 
@@ -1246,6 +1270,7 @@ def _convert_relationship_value(
         related_model: The SQLAlchemy model class for the relationship.
         is_collection: Whether this is a collection relationship (``uselist=True``).
         collection_class: Optional SQLAlchemy relationship ``collection_class``.
+        collection_kind: Optional pre-resolved Python container kind (`list`, `set`, or `dict`).
 
     Returns:
         Converted value appropriate for the relationship type.
@@ -1258,38 +1283,24 @@ def _convert_relationship_value(
             return model_from_dict(related_model, **cast("Mapping[str, Any]", value))
         return value
 
-    collection_kind = _classify_collection_class(collection_class)
-    if collection_kind == "mapping":
+    kind = collection_kind if collection_kind is not None else _collection_kind(collection_class)
+    if kind is dict:
         if isinstance(value, Mapping):
             mapping = cast("Mapping[Any, Any]", value)  # type: ignore[redundant-cast]
             return {k: _hydrate_relationship_item(v, related_model) for k, v in mapping.items()}
         return value
 
-    if collection_kind == "set":
+    if kind is set:
         if isinstance(value, Mapping):
             return {model_from_dict(related_model, **cast("Mapping[str, Any]", value))}
         if isinstance(value, (list, tuple, set, frozenset)):
             return {_hydrate_relationship_item(item, related_model) for item in cast("Iterable[Any]", value)}
         return {value}
 
-    if collection_kind == "list":
-        if isinstance(value, (list, tuple, set, frozenset)):
-            return [_hydrate_relationship_item(item, related_model) for item in cast("Iterable[Any]", value)]
-        if isinstance(value, Mapping):
-            return [model_from_dict(related_model, **cast("Mapping[str, Any]", value))]
-        return [value]
-
-    if isinstance(value, (set, frozenset)):
-        return {_hydrate_relationship_item(item, related_model) for item in cast("Iterable[Any]", value)}
-
-    if isinstance(value, Mapping):
-        mapping = cast("Mapping[Any, Any]", value)  # type: ignore[redundant-cast]
-        if _is_keyed_relationship_mapping(mapping, related_model):
-            return {k: _hydrate_relationship_item(v, related_model) for k, v in mapping.items()}
-        return [model_from_dict(related_model, **cast("Mapping[str, Any]", mapping))]
-
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_hydrate_relationship_item(item, related_model) for item in cast("Iterable[Any]", value)]
+    if isinstance(value, Mapping):
+        return [model_from_dict(related_model, **cast("Mapping[str, Any]", value))]
     return [value]
 
 

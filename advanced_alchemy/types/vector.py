@@ -18,6 +18,7 @@ never requires ``pgvector`` or ``oracledb`` to be installed.
 """
 
 from typing import TYPE_CHECKING, Any, Optional
+from typing import cast as type_cast
 
 from sqlalchemy import Float, cast, literal
 from sqlalchemy.engine import Dialect
@@ -89,11 +90,14 @@ class Vector(TypeDecorator[list[float]]):
     def process_result_value(self, value: Any, dialect: Dialect) -> Optional[list[float]]:
         if value is None:
             return None
+        if type(value) is list:
+            return type_cast("list[float]", value)
         if isinstance(value, (str, bytes)):
             decoded = decode_json(value)
             return [float(item) for item in decoded]
         if hasattr(value, "tolist"):
-            return list(value.tolist())
+            converted = value.tolist()
+            return type_cast("list[float]", converted) if type(converted) is list else list(converted)
         return list(value)
 
     def __repr__(self) -> str:

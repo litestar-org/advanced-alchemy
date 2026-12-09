@@ -622,11 +622,12 @@ def create_filter_dependencies(
     Returns:
         A dependency provider function for the combined filter function.
     """
+    prefix = getattr(dep_defaults, "prefix", None)
     if isinstance(config, type):
         provide = Provide(
             create_filterset_dependency(
                 config,
-                prefix=getattr(dep_defaults, "prefix", None),
+                prefix=prefix,
                 query_param_factory=_litestar_query_param,
                 request_annotation=Request[Any, Any, Any],
                 cursor_defaults_getter=_cursor_defaults,
@@ -634,12 +635,10 @@ def create_filter_dependencies(
             ),
             sync_to_thread=False,
         )
-        prefix = getattr(dep_defaults, "prefix", None)
         clean_prefix = prefix.strip() if prefix else ""
         if clean_prefix:
             provide = _scope_filter_provider(provide, _normalize_param_prefix(clean_prefix))
         return {dep_defaults.FILTERS_DEPENDENCY_KEY: provide}
-    prefix = getattr(dep_defaults, "prefix", None)
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)
     deps = cast("Optional[dict[str, Provide]]", dep_cache.get_dependencies(cache_key))

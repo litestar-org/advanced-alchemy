@@ -135,7 +135,6 @@ class PGCryptoBackend(EncryptionBackend):
 
     def __init__(self) -> None:
         self.passphrase: str = ""
-        self._key_resolver: Optional[Callable[[Optional[Dialect]], str]] = None
         self._key_param_type: Optional[_PGCryptoKeyParam] = None
 
     def set_key_resolver(self, resolver: "Optional[Callable[[Optional[Dialect]], str]]") -> None:
@@ -144,7 +143,6 @@ class PGCryptoBackend(EncryptionBackend):
         Args:
             resolver: Callable receiving the runtime SQLAlchemy dialect and returning the base64 passphrase.
         """
-        self._key_resolver = resolver
         self._key_param_type = _PGCryptoKeyParam(resolver) if resolver is not None else None
 
     def init_engine(self, key: "Union[bytes, str]") -> None:
@@ -327,17 +325,13 @@ class _PGCryptoKeyParam(TypeDecorator[str]):
 
     def __init__(self, resolver: Callable[[Optional["Dialect"]], str]) -> None:
         super().__init__()
-        self._resolver = resolver
+        self.resolver = resolver
 
     def process_bind_param(self, value: Any, dialect: "Dialect") -> str:
-        return self._resolver(dialect)
+        return self.resolver(dialect)
 
     def process_literal_param(self, value: Any, dialect: "Dialect") -> str:
-        return self._resolver(dialect)
-
-    @util.non_memoized_property
-    def _static_cache_key(self) -> "tuple[Any, ...]":
-        return (type(self), self._resolver)
+        return self.resolver(dialect)
 
 
 def register_dialect_encryption_key(

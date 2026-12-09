@@ -340,8 +340,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                         logger.debug("Session close failed during cleanup", exc_info=True)
                 else:
                     should_commit = (
-                        finalized
-                        and not failed
+                        not failed
                         and status_code is not None
                         and should_commit_for_status(self.commit_mode, status_code)
                     )
@@ -651,8 +650,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                         logger.debug("Session close failed during cleanup", exc_info=True)
                 else:
                     should_commit = (
-                        finalized
-                        and not failed
+                        not failed
                         and status_code is not None
                         and should_commit_for_status(self.commit_mode, status_code)
                     )
