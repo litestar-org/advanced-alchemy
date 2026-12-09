@@ -86,8 +86,8 @@ class StoreModelMixin(UUIDv7Base):
         return mapped_column(LargeBinary, nullable=False)
 
     @declared_attr
-    def expires_at(cls) -> Mapped[dt.datetime]:
-        return mapped_column(index=True)
+    def expires_at(cls) -> Mapped[Optional[dt.datetime]]:
+        return mapped_column(index=True, nullable=True)
 
     @classmethod
     def _create_unique_store_key_namespace_index(cls, *_: Any, **kwargs: Any) -> bool:
@@ -100,25 +100,25 @@ class StoreModelMixin(UUIDv7Base):
         return "spanner" not in dialect_name.lower()
 
     @hybrid_property
-    def is_expired(self) -> bool:  # pyright: ignore
-        """Boolean indicating if the session has expired.
+    def is_expired(self) -> bool:  # pyright: ignore[reportRedeclaration]
+        """Boolean indicating if the store entry has expired.
 
         Returns:
-            `True` if the session has expired, otherwise `False`
+            ``True`` if the entry has expired, otherwise ``False``.
         """
-        if self.expires_at is None:  # pyright: ignore[reportUnnecessaryComparison]
+        if self.expires_at is None:
             return False
         return dt.datetime.now(dt.timezone.utc) >= self.expires_at
 
     @is_expired.expression  # type: ignore[no-redef]
     def is_expired(cls) -> "BooleanClauseList":  # noqa: N805
-        """SQL-Expression to check if the session has expired.
+        """SQL-Expression to check if the store entry has expired.
 
         Returns:
-            SQL-Expression to check if the session has expired.
+            SQL-Expression to check if the entry has expired.
         """
-        expires_at: Any = cls.expires_at
-        return cast("BooleanClauseList", (expires_at.is_not(None)) & (expires_at <= func.now()))
+        expires_at = cast("Mapped[Optional[dt.datetime]]", cls.expires_at)
+        return (expires_at.is_not(None)) & (expires_at <= func.now())
 
 
 class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
@@ -281,7 +281,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                             key=db_key, namespace=db_namespace, value=serialized_value, expires_at=expires_at
                         )
                     )
-            session.commit()
 
     async def _set_async(
         self, key: str, value: Union[bytes, str], expires_in: Optional[Union[int, dt.timedelta]] = None
@@ -360,12 +359,11 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                             key=db_key, namespace=db_namespace, value=serialized_value, expires_at=expires_at
                         )
                     )
-            await session.commit()
 
     async def set(
         self, key: str, value: Union[bytes, str], expires_in: Optional[Union[int, dt.timedelta]] = None
     ) -> None:
-        """Set a value. Handles both sync and async backends."""
+        """Store a value under ``key``, deleting it immediately when ``expires_in`` is zero or negative."""
         if self._is_async:
             await self._set_async(key, value, expires_in)
         else:
@@ -374,68 +372,107 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
     def _get_sync(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
         db_key, db_namespace = self._make_key(key)
         now = dt.datetime.now(dt.timezone.utc)
+        freshness_filter = (self._model.expires_at.is_(None)) | (self._model.expires_at > now)
 
-        with self._get_sync_session() as session, session.begin():
+        if renew_for:
+            with self._get_sync_session() as session, session.begin():
+                if session.bind is None:
+                    msg = "Database connection is not available"
+                    raise ImproperlyConfiguredException(msg)
+                dialect_name = session.bind.dialect.name
+                row = session.execute(
+                    select(self._model.value, self._model.expires_at).where(
+                        self._model.key == db_key,
+                        self._model.namespace == db_namespace,
+                        freshness_filter,
+                    )
+                ).one_or_none()
+                if row is None:
+                    return None
+                value, expires_at = row
+                if expires_at is not None:
+                    delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
+                    session.execute(
+                        update(self._model)
+                        .where(
+                            self._model.key == db_key,
+                            self._model.namespace == db_namespace,
+                            self._model.expires_at.is_not(None),
+                        )
+                        .values(expires_at=now + delta)
+                    )
+                return self._decode_base64_value(value, dialect_name)
+
+        with self._get_sync_session() as session:
             if session.bind is None:
                 msg = "Database connection is not available"
                 raise ImproperlyConfiguredException(msg)
             dialect_name = session.bind.dialect.name
-
             value = session.execute(
                 select(self._model.value).where(
                     self._model.key == db_key,
                     self._model.namespace == db_namespace,
-                    (self._model.expires_at.is_(None)) | (self._model.expires_at > now),
+                    freshness_filter,
                 )
             ).scalar_one_or_none()
-
             if value is not None:
-                if renew_for:
-                    delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
-                    session.execute(
-                        update(self._model)
-                        .where(self._model.key == db_key, self._model.namespace == db_namespace)
-                        .values(expires_at=now + delta)
-                    )
-                session.commit()
                 return self._decode_base64_value(value, dialect_name)
-
-            session.commit()  # Commit even if not found
             return None
 
     async def _get_async(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
         db_key, db_namespace = self._make_key(key)
         now = dt.datetime.now(dt.timezone.utc)
+        freshness_filter = (self._model.expires_at.is_(None)) | (self._model.expires_at > now)
 
-        async with self._get_async_session() as session, session.begin():
+        if renew_for:
+            async with self._get_async_session() as session, session.begin():
+                bind = get_async_session_bind(session)
+                if bind is None:
+                    msg = "Database connection is not available"
+                    raise ImproperlyConfiguredException(msg)
+                dialect_name = bind.dialect.name
+                row = (
+                    await session.execute(
+                        select(self._model.value, self._model.expires_at).where(
+                            self._model.key == db_key,
+                            self._model.namespace == db_namespace,
+                            freshness_filter,
+                        )
+                    )
+                ).one_or_none()
+                if row is None:
+                    return None
+                value, expires_at = row
+                if expires_at is not None:
+                    delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
+                    await session.execute(
+                        update(self._model)
+                        .where(
+                            self._model.key == db_key,
+                            self._model.namespace == db_namespace,
+                            self._model.expires_at.is_not(None),
+                        )
+                        .values(expires_at=now + delta)
+                    )
+                return self._decode_base64_value(value, dialect_name)
+
+        async with self._get_async_session() as session:
             bind = get_async_session_bind(session)
             if bind is None:
                 msg = "Database connection is not available"
                 raise ImproperlyConfiguredException(msg)
             dialect_name = bind.dialect.name
-
             value = (
                 await session.execute(
                     select(self._model.value).where(
                         self._model.key == db_key,
                         self._model.namespace == db_namespace,
-                        (self._model.expires_at.is_(None)) | (self._model.expires_at > now),
+                        freshness_filter,
                     )
                 )
             ).scalar_one_or_none()
-
             if value is not None:
-                if renew_for:
-                    delta = renew_for if isinstance(renew_for, dt.timedelta) else dt.timedelta(seconds=renew_for)
-                    await session.execute(
-                        update(self._model)
-                        .where(self._model.key == db_key, self._model.namespace == db_namespace)
-                        .values(expires_at=now + delta)
-                    )
-                await session.commit()
                 return self._decode_base64_value(value, dialect_name)
-
-            await session.commit()  # Commit even if not found
             return None
 
     async def get(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
@@ -456,7 +493,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         db_key, db_namespace = self._make_key(key)
         with self._get_sync_session() as session, session.begin():
             session.execute(delete(self._model).where(self._model.key == db_key, self._model.namespace == db_namespace))
-            session.commit()
 
     async def _delete_async(self, key: str) -> None:
         db_key, db_namespace = self._make_key(key)
@@ -464,7 +500,6 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             await session.execute(
                 delete(self._model).where(self._model.key == db_key, self._model.namespace == db_namespace)
             )
-            await session.commit()
 
     async def delete(self, key: str) -> None:
         """Delete a value. Handles both sync and async backends.

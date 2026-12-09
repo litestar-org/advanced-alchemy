@@ -942,15 +942,9 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
         import_modules: tuple[str, ...],
     ) -> None:
         """Launch an interactive Python shell pre-populated with SQLAlchemy helpers and models."""
-        from sqlalchemy.engine import Engine
         from sqlalchemy.ext.asyncio import AsyncEngine
 
-        from advanced_alchemy.routing import (
-            RoutingAsyncSessionMaker,
-            RoutingSyncSessionMaker,
-            dispose_session_maker_async,
-            dispose_session_maker_sync,
-        )
+        from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
 
         ctx = cast("click.Context", click.get_current_context())
         config = _prepare_shell_config(get_config_by_bind_key(ctx, bind_key))
@@ -965,14 +959,9 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
         try:
             if config.routing_config is not None:
                 session_maker = config.create_session_maker()
-                engine = (
-                    session_maker.primary_engine
-                    if isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker))
-                    else config.get_engine()
-                )
-                owns_standalone_engine = not isinstance(
-                    session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker)
-                )
+                is_routing_maker = isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker))
+                engine = session_maker.primary_engine if is_routing_maker else config.get_engine()
+                owns_standalone_engine = not is_routing_maker
             else:
                 engine = config.get_engine()
                 owns_standalone_engine = True
@@ -989,26 +978,13 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
             banner = _format_shell_banner(config, model_names, has_async_runner=shell_loop is not None)
             _launch_shell(namespace=namespace, banner=banner, plain=plain)
         finally:
-            try:
-                if isinstance(session_maker, RoutingAsyncSessionMaker):
-                    try:
-                        _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
-                    except RuntimeError:
-                        for group_engines in session_maker.engines.values():
-                            for routing_engine in group_engines:
-                                _dispose_async_engine(routing_engine, shell_loop=shell_loop)
-                elif isinstance(session_maker, RoutingSyncSessionMaker):
-                    dispose_session_maker_sync(session_maker)
-            finally:
-                try:
-                    if owns_standalone_engine:
-                        if isinstance(engine, AsyncEngine):
-                            _dispose_async_engine(engine, shell_loop=shell_loop)
-                        elif isinstance(engine, Engine):
-                            engine.dispose()
-                finally:
-                    if shell_loop is not None and not shell_loop.is_closed():
-                        shell_loop.close()
+            _dispose_shell_resources(
+                config,
+                engine=engine,
+                session_maker=session_maker,
+                owns_standalone_engine=owns_standalone_engine,
+                shell_loop=shell_loop,
+            )
 
     return database_group
 
@@ -1550,6 +1526,63 @@ def _dispose_async_engine(
         _dispose_async_resource(engine.dispose(close=False), shell_loop=shell_loop)
 
 
+def _dispose_single_engine(engine: Any, *, shell_loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    """Dispose a standalone sync or async engine on shell shutdown."""
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    if isinstance(engine, AsyncEngine):
+        _dispose_async_engine(engine, shell_loop=shell_loop)
+    elif isinstance(engine, Engine):
+        engine.dispose()
+
+
+def _dispose_shell_resources(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+    *,
+    engine: Any,
+    session_maker: Any,
+    owns_standalone_engine: bool,
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose routing makers, standalone engines, and the shell event loop cleanly."""
+    from advanced_alchemy.routing import (
+        RoutingAsyncSessionMaker,
+        RoutingSyncSessionMaker,
+        dispose_session_maker_async,
+        dispose_session_maker_sync,
+    )
+
+    disposed_engine_ids: set[int] = set()
+    try:
+        if isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker)):
+            disposed_engine_ids.update(
+                id(routing_engine)
+                for group_engines in session_maker.engines.values()
+                for routing_engine in group_engines
+            )
+            if isinstance(session_maker, RoutingAsyncSessionMaker):
+                try:
+                    _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
+                except RuntimeError:
+                    for group_engines in session_maker.engines.values():
+                        for routing_engine in group_engines:
+                            _dispose_async_engine(routing_engine, shell_loop=shell_loop)
+            else:
+                dispose_session_maker_sync(session_maker)
+    finally:
+        try:
+            if owns_standalone_engine and engine is not None:
+                disposed_engine_ids.add(id(engine))
+                _dispose_single_engine(engine, shell_loop=shell_loop)
+            extra_engine = config.engine_instance
+            if extra_engine is not None and id(extra_engine) not in disposed_engine_ids:
+                _dispose_single_engine(extra_engine, shell_loop=shell_loop)
+        finally:
+            if shell_loop is not None and not shell_loop.is_closed():
+                shell_loop.close()
+
+
 def _build_shell_namespace(
     config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
     *,
@@ -1575,10 +1608,14 @@ def _build_shell_namespace(
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
-                return shell_loop.run_until_complete(coro)
-            coro.close()
-            msg = "An asyncio event loop is already running in this shell; use 'await' directly instead of run(...)."
-            raise RuntimeError(msg)
+                pass
+            else:
+                coro.close()
+                msg = (
+                    "An asyncio event loop is already running in this shell; use 'await' directly instead of run(...)."
+                )
+                raise RuntimeError(msg)
+            return shell_loop.run_until_complete(coro)
 
         namespace["run"] = run
     for model_name, model_cls in models.items():

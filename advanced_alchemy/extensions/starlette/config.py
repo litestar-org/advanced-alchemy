@@ -267,7 +267,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 
@@ -418,7 +418,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 

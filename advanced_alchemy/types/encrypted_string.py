@@ -372,6 +372,16 @@ def get_default_encryption_key() -> "Optional[Union[str, bytes, Callable[[], Uni
         return _default_encryption_key_state["key"]
 
 
+class _VaultState:
+    """Mounted-key state shared by an ``EncryptedString`` and its per-dialect copies."""
+
+    __slots__ = ("key", "lock")
+
+    def __init__(self) -> None:
+        self.key: Optional[Union[str, bytes]] = None
+        self.lock = threading.Lock()
+
+
 class EncryptedString(TypeDecorator[str]):
     """SQLAlchemy TypeDecorator for storing encrypted string values in a database.
 
@@ -430,11 +440,7 @@ class EncryptedString(TypeDecorator[str]):
         self._explicit_key_env = key_env is not None
         self.key_env = DEFAULT_ENCRYPTION_KEY_ENV if key_env is None else key_env
         self._base_cache_key: Optional[tuple[Any, ...]] = None
-        self._vault_mounted = False
-        self._is_static_key = key is not None and not callable(key)
-        self._static_mounted = False
-        self._last_resolved_key: Optional[Union[str, bytes]] = None
-        self._vault_lock = threading.Lock()
+        self._vault = _VaultState()
         if isinstance(self.backend, PGCryptoBackend):
             self.backend.set_key_resolver(self._resolve_pgcrypto_passphrase)
 
@@ -483,16 +489,15 @@ class EncryptedString(TypeDecorator[str]):
         if value is None:
             return value
 
-        if self.length is not None and len(str(value)) > self.length:
+        if self.length is not None and len(value if isinstance(value, str) else str(value)) > self.length:
             msg = f"Unencrypted value exceeds maximum unencrypted length of {self.length}"
             raise IntegrityError(msg)
 
-        if self._static_mounted and self.key is self._last_resolved_key:
+        vault = self._vault
+        if self.key is not None and self.key is vault.key:
             return self.backend.encrypt(value)
-        with self._vault_lock:
+        with vault.lock:
             self._mount_vault_unlocked(dialect)
-            if self._is_static_key and self.key is self._last_resolved_key:
-                self._static_mounted = True
             return self.backend.encrypt(value)
 
     def process_result_value(self, value: Any, dialect: "Dialect") -> "Union[str, None]":
@@ -509,12 +514,11 @@ class EncryptedString(TypeDecorator[str]):
         """
         if value is None:
             return value
-        if self._static_mounted and self.key is self._last_resolved_key:
+        vault = self._vault
+        if self.key is not None and self.key is vault.key:
             return self.backend.decrypt(value)
-        with self._vault_lock:
+        with vault.lock:
             self._mount_vault_unlocked(dialect)
-            if self._is_static_key and self.key is self._last_resolved_key:
-                self._static_mounted = True
             return self.backend.decrypt(value)
 
     def mount_vault(self, dialect: "Optional[Dialect]" = None) -> None:
@@ -526,7 +530,7 @@ class EncryptedString(TypeDecorator[str]):
         Args:
             dialect: Optional SQLAlchemy dialect used to look up engine-scoped config keys.
         """
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked(dialect)
 
     def bind_expression(self, bindparam: Any) -> "Optional[Any]":
@@ -546,7 +550,7 @@ class EncryptedString(TypeDecorator[str]):
         if isinstance(self.backend, PGCryptoBackend):
             wrapped = self.backend.bind_expression(bindparam)
             return wrapped if wrapped is not None else bindparam
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.bind_expression(bindparam)
             return wrapped if wrapped is not None else bindparam
@@ -568,7 +572,7 @@ class EncryptedString(TypeDecorator[str]):
         if isinstance(self.backend, PGCryptoBackend):
             wrapped = self.backend.column_expression(column)
             return wrapped if wrapped is not None else column
-        with self._vault_lock:
+        with self._vault.lock:
             self._mount_vault_unlocked()
             wrapped = self.backend.column_expression(column)
             return wrapped if wrapped is not None else column
@@ -580,11 +584,10 @@ class EncryptedString(TypeDecorator[str]):
 
     def _mount_vault_unlocked(self, dialect: "Optional[Dialect]" = None) -> None:
         resolved_key = self._resolve_key(dialect)
-        if self._vault_mounted and resolved_key == self._last_resolved_key:
+        if self._vault.key is not None and resolved_key == self._vault.key:
             return
         self.backend.mount_vault(resolved_key)
-        self._last_resolved_key = resolved_key
-        self._vault_mounted = True
+        self._vault.key = resolved_key
 
     @util.non_memoized_property
     def _static_cache_key(self) -> Any:
