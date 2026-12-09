@@ -429,6 +429,7 @@ class EncryptedString(TypeDecorator[str]):
         self.length = length
         self._explicit_key_env = key_env is not None
         self.key_env = DEFAULT_ENCRYPTION_KEY_ENV if key_env is None else key_env
+        self._base_cache_key: Optional[tuple[Any, ...]] = None
         self._vault_mounted = False
         self._is_static_key = key is not None and not callable(key)
         self._static_mounted = False
@@ -596,13 +597,16 @@ class EncryptedString(TypeDecorator[str]):
         )
         if (self.key is None or callable(self.key)) and has_unparameterized_server_expr:
             return NO_CACHE
-        return (
-            type(self),
-            ("backend", self.backend),
-            ("key_env", self.key_env),
-            ("explicit_key_env", self._explicit_key_env),
-            ("length", self.length),
-        )
+        base_key = self._base_cache_key
+        if base_key is None:
+            raw_key: Any = super()._static_cache_key
+            self.__dict__.pop("_static_cache_key", None)
+            if raw_key is NO_CACHE:
+                return NO_CACHE
+            filtered = tuple(item for item in raw_key[1:] if item[0] != "key")
+            base_key = (raw_key[0], *filtered, ("explicit_key_env", self._explicit_key_env))
+            self._base_cache_key = base_key
+        return base_key
 
     def _resolve_key(self, dialect: "Optional[Dialect]" = None) -> "Union[str, bytes]":
         """Resolve the encryption key according to precedence order.

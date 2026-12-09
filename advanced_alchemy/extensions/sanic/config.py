@@ -6,9 +6,11 @@ including both synchronous and asynchronous database configurations.
 
 import asyncio
 import contextlib
+import functools
+import inspect as pyinspect
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
 from sanic import Request, Sanic
 from sanic.response import BaseHTTPResponse, HTTPResponse, ResponseStream
@@ -43,6 +45,9 @@ from advanced_alchemy.utils.dependencies import (
 )
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
+
 logger = logging.getLogger("advanced_alchemy.extensions.sanic")
 
 
@@ -66,6 +71,36 @@ def serializer(value: Any) -> str:
         str: JSON string representation of the value.
     """
     return encode_json(schema_dump(value))
+
+
+async def _error_response(app: "Sanic[Any, Any]", request: "Request", exc: Exception) -> "HTTPResponse":
+    """Build the application's error response for ``exc``, awaiting async exception handlers."""
+    response: Any = app.error_handler.response(request, exc)  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
+    if pyinspect.isawaitable(response):
+        response = await response
+    return cast("HTTPResponse", response)
+
+
+def _wrap_streaming_fn(
+    raw_response: "ResponseStream",
+    cleanup: "Callable[[bool], Awaitable[None]]",
+) -> None:
+    """Wrap ``raw_response.streaming_fn`` so session cleanup runs after streaming finishes or fails."""
+    original_streaming_fn: Optional[Callable[[Any], Awaitable[Any]]] = raw_response.streaming_fn
+    if original_streaming_fn is None:
+        return
+
+    async def wrapped_streaming_fn(stream_response: Any) -> None:
+        stream_failed = False
+        try:
+            await original_streaming_fn(stream_response)
+        except BaseException:
+            stream_failed = True
+            raise
+        finally:
+            await cleanup(stream_failed)
+
+    raw_response.streaming_fn = wrapped_streaming_fn
 
 
 @dataclass
@@ -204,10 +239,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 try:
                     await self.session_handler(session=session, request=request, response=response)
                 except Exception as exc:  # noqa: BLE001
-                    return cast(
-                        "HTTPResponse",
-                        self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
-                    )
+                    return await _error_response(self.app, request, exc)
             return None
 
         self._register_lifecycle_complete_signal(self.app)
@@ -266,35 +298,54 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
             await self._cleanup_request_from_conn_info(conn_info)
 
-    async def _handle_streaming_response(self, request: "Request", raw_response: Any) -> Optional[HTTPResponse]:
+    async def _handle_streaming_response(
+        self, request: "Request", raw_response: "ResponseStream"
+    ) -> Optional[HTTPResponse]:
         session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
+        finalized_before_stream = False
         if session is not None:
             should_commit = should_commit_for_status(self.commit_mode, raw_response.status)
             try:
                 await finalize_async_session(session, should_commit=should_commit, logger=logger, close=False)
             except Exception as exc:  # noqa: BLE001
                 await self._cleanup_request_session(request)
-                return cast(
-                    "HTTPResponse",
-                    self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
-                )
-        original_streaming_fn = raw_response.streaming_fn
-        if original_streaming_fn is not None:
-
-            async def wrapped_streaming_fn(stream_response: Any) -> None:
-                try:
-                    await original_streaming_fn(stream_response)
-                finally:
-                    await self._cleanup_request_session(request)
-
-            raw_response.streaming_fn = wrapped_streaming_fn
+                return await _error_response(self.app, request, exc)
+            finalized_before_stream = True
+        _wrap_streaming_fn(
+            raw_response,
+            lambda failed: self._cleanup_request_session(
+                request,
+                finalized=finalized_before_stream,
+                status_code=raw_response.status,
+                failed=failed,
+            ),
+        )
         return None
 
-    async def _cleanup_request_session(self, request: "Request") -> None:
+    async def _cleanup_request_session(
+        self,
+        request: "Request",
+        *,
+        finalized: bool = False,
+        status_code: Optional[int] = None,
+        failed: bool = False,
+    ) -> None:
         session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
         try:
             if session is not None:
-                await finalize_async_session(session, should_commit=False, logger=logger)
+                if finalized and not session.in_transaction():
+                    try:
+                        await session.close()
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Session close failed during cleanup", exc_info=True)
+                else:
+                    should_commit = (
+                        finalized
+                        and not failed
+                        and status_code is not None
+                        and should_commit_for_status(self.commit_mode, status_code)
+                    )
+                    await finalize_async_session(session, should_commit=should_commit, logger=logger)
         finally:
             self._clear_request_session(request)
 
@@ -485,10 +536,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 try:
                     await self.session_handler(session=session, request=request, response=response)
                 except Exception as exc:  # noqa: BLE001
-                    return cast(
-                        "HTTPResponse",
-                        self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
-                    )
+                    return await _error_response(self.app, request, exc)
             return None
 
         self._register_lifecycle_complete_signal(self.app)
@@ -531,14 +579,14 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             response (sanic.response.BaseHTTPResponse):
                 The outgoing HTTP response.
         """
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         should_commit = should_commit_for_status(self.commit_mode, response.status)
         try:
             await finalize_sync_session_async(
                 session,
                 should_commit=should_commit,
                 logger=logger,
-                run_sync=lambda fn: loop.run_in_executor(None, fn),
+                run_sync=functools.partial(loop.run_in_executor, None),
             )
         finally:
             self._clear_request_session(request)
@@ -553,48 +601,67 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         async def on_complete(conn_info: Any) -> None:  # pyright: ignore[reportUnusedFunction]
             await self._cleanup_request_from_conn_info(conn_info)
 
-    async def _handle_streaming_response(self, request: "Request", raw_response: Any) -> Optional[HTTPResponse]:
+    async def _handle_streaming_response(
+        self, request: "Request", raw_response: "ResponseStream"
+    ) -> Optional[HTTPResponse]:
         session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
+        finalized_before_stream = False
         if session is not None:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             should_commit = should_commit_for_status(self.commit_mode, raw_response.status)
             try:
                 await finalize_sync_session_async(
                     session,
                     should_commit=should_commit,
                     logger=logger,
-                    run_sync=lambda fn: loop.run_in_executor(None, fn),
+                    run_sync=functools.partial(loop.run_in_executor, None),
                     close=False,
                 )
             except Exception as exc:  # noqa: BLE001
                 await self._cleanup_request_session(request)
-                return cast(
-                    "HTTPResponse",
-                    self.app.error_handler.response(request, exc),  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]
-                )
-        original_streaming_fn = raw_response.streaming_fn
-        if original_streaming_fn is not None:
-
-            async def wrapped_streaming_fn(stream_response: Any) -> None:
-                try:
-                    await original_streaming_fn(stream_response)
-                finally:
-                    await self._cleanup_request_session(request)
-
-            raw_response.streaming_fn = wrapped_streaming_fn
+                return await _error_response(self.app, request, exc)
+            finalized_before_stream = True
+        _wrap_streaming_fn(
+            raw_response,
+            lambda failed: self._cleanup_request_session(
+                request,
+                finalized=finalized_before_stream,
+                status_code=raw_response.status,
+                failed=failed,
+            ),
+        )
         return None
 
-    async def _cleanup_request_session(self, request: "Request") -> None:
+    async def _cleanup_request_session(
+        self,
+        request: "Request",
+        *,
+        finalized: bool = False,
+        status_code: Optional[int] = None,
+        failed: bool = False,
+    ) -> None:
         session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
         try:
             if session is not None:
-                loop = asyncio.get_event_loop()
-                await finalize_sync_session_async(
-                    session,
-                    should_commit=False,
-                    logger=logger,
-                    run_sync=lambda fn: loop.run_in_executor(None, fn),
-                )
+                loop = asyncio.get_running_loop()
+                if finalized and not session.in_transaction():
+                    try:
+                        await loop.run_in_executor(None, session.close)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("Session close failed during cleanup", exc_info=True)
+                else:
+                    should_commit = (
+                        finalized
+                        and not failed
+                        and status_code is not None
+                        and should_commit_for_status(self.commit_mode, status_code)
+                    )
+                    await finalize_sync_session_async(
+                        session,
+                        should_commit=should_commit,
+                        logger=logger,
+                        run_sync=functools.partial(loop.run_in_executor, None),
+                    )
         finally:
             self._clear_request_session(request)
 

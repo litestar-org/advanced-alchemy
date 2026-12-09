@@ -10,7 +10,6 @@ from typing import (
     Literal,
     Optional,
     Union,
-    cast,
     get_args,
     get_origin,
 )
@@ -191,12 +190,9 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
         except KeyError:
             field_definition = parse_type_from_element(elem, orm_descriptor)  # pyright: ignore
 
-        field_info: Mapping[str, Any] = {}
-        elem_info: Any = getattr(elem, "info", None)  # pyright: ignore[reportUnknownArgumentType]
-        if isinstance(elem_info, Mapping) and elem_info.get(DTO_FIELD_META_KEY) is not None:  # pyright: ignore[reportUnknownMemberType]
-            field_info = cast("Mapping[str, Any]", elem_info)
-        elif isinstance(orm_descriptor, InstrumentedAttribute) and hasattr(orm_descriptor, "info"):  # pyright: ignore[reportUnknownArgumentType]
-            field_info = orm_descriptor.info  # pyright: ignore[reportUnknownMemberType]
+        field_info: Mapping[str, Any] = getattr(elem, "info", None) or {}  # pyright: ignore[reportUnknownArgumentType]
+        if field_info.get(DTO_FIELD_META_KEY) is None and isinstance(orm_descriptor, InstrumentedAttribute):
+            field_info = orm_descriptor.info
         dto_field = cls._extract_dto_field(field_definition, field_info)
 
         return [
@@ -554,14 +550,17 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
     ) -> DTOField:
         """Extract a ``DTOField`` from SQLAlchemy ``info`` or ``Annotated`` metadata.
 
-        Values in ``field_info`` take precedence over ``Annotated`` metadata. When neither
-        specifies a ``DTOField``, a default ``DTOField(mark=default_mark)`` is returned.
+        Values in ``field_info`` take precedence over ``Annotated`` metadata. When an
+        annotated ``DTOField`` leaves ``mark`` unset, ``default_mark`` is preserved.
         """
         if field_info.get(DTO_FIELD_META_KEY) is not None:
             return extract_dto_field(field_definition, field_info)
-        if any(isinstance(meta, DTOField) for meta in field_definition.metadata):
-            return extract_dto_field(field_definition, {})
-        return DTOField(mark=default_mark)
+        annotated = next((m for m in field_definition.metadata if isinstance(m, DTOField)), None)
+        if annotated is None:
+            return DTOField(mark=default_mark)
+        if annotated.mark is None and default_mark is not None:
+            return replace(annotated, mark=default_mark)
+        return annotated
 
 
 def _detect_defaults(elem: ElementType) -> tuple[Any, Any]:

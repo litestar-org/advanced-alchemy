@@ -64,9 +64,22 @@ class SessionMiddleware:
     known Starlette issues with BaseHTTPMiddleware and generator dependencies.
     """
 
+    __slots__ = (
+        "_generator_managed_key",
+        "_is_async",
+        "_response_status_key",
+        "_session_key",
+        "app",
+        "config",
+    )
+
     def __init__(self, app: "ASGIApp", config: Union["SQLAlchemyAsyncConfig", "SQLAlchemySyncConfig"]) -> None:
         self.app = app
         self.config = config
+        self._is_async = isinstance(config, SQLAlchemyAsyncConfig)
+        self._session_key = config.session_key
+        self._response_status_key = f"{config.session_key}_response_status"
+        self._generator_managed_key = f"{config.session_key}_generator_managed"
 
     async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
         if scope["type"] != "http":
@@ -84,10 +97,10 @@ class SessionMiddleware:
             nonlocal status_code, response_started, finalized
             if message["type"] == "http.response.start":
                 status_code = message["status"]
-                setattr(request.state, f"{self.config.session_key}_response_status", status_code)
-                session = getattr(request.state, self.config.session_key, None)
-                is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
-                if session is not None and not is_generator_managed and not finalized:
+                setattr(request.state, self._response_status_key, status_code)
+                session = getattr(request.state, self._session_key, None)
+                is_generator_managed = getattr(request.state, self._generator_managed_key, False)
+                if session is not None and not is_generator_managed:
                     finalized = True
                     await self._handle_session_cleanup(session, request, status_code, close=False)
                 response_started = True
@@ -99,12 +112,12 @@ class SessionMiddleware:
         except Exception as exc:  # noqa: BLE001
             exc_to_raise = exc
             if not response_started:
-                setattr(request.state, f"{self.config.session_key}_response_status", 500)
+                setattr(request.state, self._response_status_key, 500)
         finally:
-            session = getattr(request.state, self.config.session_key, None)
-            is_generator_managed = getattr(request.state, f"{self.config.session_key}_generator_managed", False)
+            session = getattr(request.state, self._session_key, None)
+            is_generator_managed = getattr(request.state, self._generator_managed_key, False)
             if session is not None and not is_generator_managed:
-                if finalized:
+                if finalized and not session.in_transaction():
                     await self._close_session(session, request)
                 else:
                     cleanup_status = 500 if exc_to_raise is not None else status_code
@@ -113,27 +126,26 @@ class SessionMiddleware:
         if exc_to_raise is not None:
             raise exc_to_raise
 
-    async def _close_session(self, session: Any, request: "Request") -> None:  # pragma: no cover
+    async def _close_session(self, session: Any, request: "Request") -> None:
         """Close an already-finalized session and clear its request-state attribute."""
         try:
-            if isinstance(self.config, SQLAlchemyAsyncConfig):
+            if self._is_async:
                 await session.close()
             else:
                 await run_in_threadpool(session.close)
-        except Exception:
+        except Exception:  # noqa: BLE001
             logger.debug("Session close failed during cleanup", exc_info=True)
         finally:
             with contextlib.suppress(AttributeError, KeyError):
-                delattr(request.state, self.config.session_key)
+                delattr(request.state, self._session_key)
 
     async def _handle_session_cleanup(
-        self, session: Any, request: "Request", status_code: int, *, close: bool = True
+        self, session: Any, request: "Request", status_code: int, *, close: bool
     ) -> None:  # pragma: no cover
         """Clean up a non-generator-managed session before response headers are sent or on exit."""
-        config = self.config
-        should_commit = should_commit_for_status(config.commit_mode, status_code)
+        should_commit = should_commit_for_status(self.config.commit_mode, status_code)
         try:
-            if isinstance(config, SQLAlchemyAsyncConfig):
+            if self._is_async:
                 await finalize_async_session(session, should_commit=should_commit, logger=logger, close=close)
             else:
                 await finalize_sync_session_async(
@@ -146,7 +158,7 @@ class SessionMiddleware:
         finally:
             if close:
                 with contextlib.suppress(AttributeError, KeyError):
-                    delattr(request.state, config.session_key)
+                    delattr(request.state, self._session_key)
 
 
 def serializer(value: Any) -> str:
