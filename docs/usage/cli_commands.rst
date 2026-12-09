@@ -148,7 +148,7 @@ Launch a Python REPL pre-loaded with your database helpers and mapped models:
     alchemy shell --import myapp.models
     alchemy shell --plain
 
-``IPython`` is optional and used automatically when installed; without it (or with ``--plain``), ``alchemy shell`` falls back to :class:`code.InteractiveConsole`. Install the ``shell`` extra to include ``IPython`` alongside the CLI dependencies:
+``IPython`` is optional and used automatically when installed; without it, ``alchemy shell`` falls back to :class:`code.InteractiveConsole` and displays a banner tip pointing to ``advanced-alchemy[shell]`` (unless ``--plain`` is passed). Install the ``shell`` extra to include ``IPython`` alongside the CLI dependencies:
 
 .. tab-set::
     :sync-group: pkg

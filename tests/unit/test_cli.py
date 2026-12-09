@@ -1707,3 +1707,70 @@ def test_shell_run_helper_rejects_active_event_loop_and_closes_coro(cli_runner: 
 
     assert result.exit_code == 0, result.output
     assert observed_error
+
+
+def test_shell_help_and_ipython_discoverability_banner(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify shell help and fallback banner advertise advanced-alchemy[shell] unless --plain is set."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    cli = add_migration_commands()
+    help_result = cli_runner.invoke(cli, ["shell", "--help"])
+    assert help_result.exit_code == 0, help_result.output
+    assert "advanced-alchemy[shell]" in help_result.output
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    monkeypatch.setitem(sys.modules, "IPython", None)
+    captured_banners: list[str] = []
+
+    class _BannerConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            self._locals = locals
+
+        def interact(self, banner: str = "") -> None:
+            captured_banners.append(banner)
+
+    with patch("code.InteractiveConsole", _BannerConsole):
+        fallback_result = cli_runner.invoke(cli, ["shell"], obj={"configs": [config]})
+        plain_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert fallback_result.exit_code == 0, fallback_result.output
+    assert plain_result.exit_code == 0, plain_result.output
+    assert len(captured_banners) == 2
+    assert "advanced-alchemy[shell]" in captured_banners[0]
+    assert "advanced-alchemy[shell]" not in captured_banners[1]
+
+
+@pytest.mark.parametrize(
+    ("connection_string", "expected"),
+    [
+        (None, False),
+        ("", False),
+        ("sqlite://", True),
+        ("sqlite+pysqlite://", True),
+        ("sqlite+aiosqlite://", True),
+        ("sqlite:///:memory:", True),
+        ("sqlite:///file:mem?mode=memory&cache=shared", True),
+        ("sqlite:///tmp/mode=memory_notes.db", False),
+        ("postgresql+asyncpg://user:pass@localhost/db", False),
+        ("not-a-valid-url", False),
+    ],
+)
+def test_is_in_memory_sqlite_url_uses_make_url(connection_string: str | None, expected: bool) -> None:
+    """Verify _is_in_memory_sqlite_url accurately classifies SQLite memory vs file/invalid URLs."""
+    from advanced_alchemy.cli import _is_in_memory_sqlite_url  # pyright: ignore[reportPrivateUsage]
+
+    assert _is_in_memory_sqlite_url(connection_string) is expected
+
+
+def test_shell_import_error_disposes_engine_and_exits_cleanly(cli_runner: CliRunner) -> None:
+    """Verify shell disposes resources cleanly if --import fails."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    cli = add_migration_commands()
+    result = cli_runner.invoke(cli, ["shell", "--import", "nonexistent_aa_shell_mod_xyz"], obj={"configs": [config]})
+    assert result.exit_code != 0
+    assert "No module named" in result.output or isinstance(result.exception, ModuleNotFoundError)

@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import os
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from advanced_alchemy.config import (
     SQLAlchemySyncConfig,
 )
 from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.utils.dataclass import simple_asdict
 
 
 @pytest.fixture(autouse=True)
@@ -203,7 +205,8 @@ def test_shared_alembic_config_preserves_explicit_fields_across_configs(
     assert c2.alembic_config.script_location == "custom_migrations"
     assert c1.alembic_config.version_table_name == "env_versions"
     assert c2.alembic_config.version_table_name == "env_versions"
-    assert "_explicit_fields" not in shared_alembic.__dict__
+    assert "_explicit_fields" not in simple_asdict(shared_alembic)
+    assert "_explicit_fields" not in repr(shared_alembic)
     assert "_explicit_fields" not in copy.copy(c1).__dict__
 
 
@@ -325,17 +328,24 @@ def test_from_pyproject_missing_tomli_raises_missing_dependency(
         SQLAlchemyAsyncConfig.from_pyproject(pyproject)
 
 
-def test_non_weakrefable_alembic_config_does_not_leak_explicit_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify GenericAlembicConfig skips _EXPLICIT_FIELDS when weakref.finalize raises TypeError."""
-    from advanced_alchemy.config import common as config_common
-    from advanced_alchemy.config.common import GenericAlembicConfig
+def test_alembic_config_explicit_fields_invisible_to_dataclass_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify tracked explicit fields stay hidden from dataclass helpers and survive shallow copies."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", "env_migrations")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", "env_versions")
 
-    def _reject_weakref(*_args: object, **_kwargs: object) -> None:
-        msg = "cannot create weak reference"
-        raise TypeError(msg)
+    cfg = AlembicAsyncConfig(script_location="custom_migrations")
+    copied = copy.copy(cfg)
 
-    monkeypatch.setattr(config_common, "finalize", _reject_weakref)
-    before = len(config_common._EXPLICIT_FIELDS)  # pyright: ignore[reportPrivateUsage]
-    instance = GenericAlembicConfig(script_location="custom_migrations")
-    assert id(instance) not in config_common._EXPLICIT_FIELDS  # pyright: ignore[reportPrivateUsage]
-    assert len(config_common._EXPLICIT_FIELDS) == before  # pyright: ignore[reportPrivateUsage]
+    assert [f.name for f in dataclasses.fields(cfg)] == [f.name for f in dataclasses.fields(AlembicAsyncConfig)]
+    assert "_explicit_fields" not in dataclasses.asdict(cfg)
+    assert "_explicit_fields" not in simple_asdict(cfg)
+    assert "_explicit_fields" not in repr(cfg)
+    assert cfg == AlembicAsyncConfig(script_location="custom_migrations")
+
+    resolved = SQLAlchemyAsyncConfig.from_env(connection_string="sqlite+aiosqlite:///:memory:", alembic_config=copied)
+    assert resolved.alembic_config.script_location == "custom_migrations"
+    assert resolved.alembic_config.version_table_name == "env_versions"

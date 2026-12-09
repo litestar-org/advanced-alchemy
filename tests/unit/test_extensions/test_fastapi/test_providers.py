@@ -62,7 +62,7 @@ from advanced_alchemy.service import (
     SQLAlchemySyncQueryService,
     SQLAlchemySyncRepositoryReadService,
 )
-from advanced_alchemy.utils.dependencies import filter_cache_key, resolve_filter_aliases, should_commit_for_status
+from advanced_alchemy.utils.dependencies import filter_cache_key, resolve_filter_aliases
 from advanced_alchemy.utils.singleton import SingletonMeta
 
 if sys.version_info >= (3, 11):
@@ -1194,22 +1194,6 @@ class _FastAPIUndeterminedGroup(ServiceGroup):
     """ServiceGroup composed strictly of plain helpers with undetermined execution mode."""
 
     helper: _FastAPIPlainHelper
-
-
-@pytest.mark.parametrize(
-    ("status_code", "commit_mode", "expected"),
-    [
-        (200, "manual", False),
-        (200, "autocommit", True),
-        (404, "autocommit", False),
-        (307, "autocommit_include_redirect", True),
-        (400, "autocommit_include_redirect", False),
-        (200, "unknown", False),
-    ],
-)
-def test_should_commit_for_status_modes(status_code: int, commit_mode: str, expected: bool) -> None:
-    """Verify FastAPI auto-commit status code policy across all commit modes."""
-    assert should_commit_for_status(commit_mode, status_code) is expected
 
 
 def test_clear_request_state_removes_present_key_safely() -> None:

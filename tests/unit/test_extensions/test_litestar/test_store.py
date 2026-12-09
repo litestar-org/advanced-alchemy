@@ -243,8 +243,9 @@ async def test_store_set_async(
 
     await async_store.set(key, value, expires_in)
 
+    mock_async_session.begin.assert_called_once()
     mock_async_session.execute.assert_called_once()
-    await mock_async_session.commit()
+    mock_async_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -256,43 +257,41 @@ async def test_store_set_sync(
     value = b"test_value"
     expires_in = 3600
 
-    # Reset the mock before the test
     mock_sync_session.execute.reset_mock()
     mock_sync_session.commit.reset_mock()
+    mock_sync_session.begin.reset_mock()
 
     await sync_store_with_mock_async.set(key, value, expires_in)
 
-    # Verify that execute was called at least once
+    mock_sync_session.begin.assert_called_once()
     assert mock_sync_session.execute.call_count > 0
-    assert mock_sync_session.commit.call_count > 0
+    mock_sync_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
 async def test_store_get_async(
     async_store: SQLAlchemyStore[SQLAlchemyAsyncConfig], mock_async_session: AsyncMock
 ) -> None:
-    """Test getting a value using async store."""
+    """Test getting a value without renew_for using async store skips unnecessary writes."""
     key = "test_key"
     expected_value = b"test_value"
 
-    # Set up the mock to return the expected value directly
     mock_result = MagicMock()
     mock_result.scalar_one_or_none.return_value = expected_value
     mock_async_session.execute.return_value = mock_result
 
-    # Use the async context manager to get the session
     async with async_store:
         result = await async_store.get(key)
         assert result == expected_value
         assert mock_async_session.execute.called
-        await mock_async_session.commit()
+        mock_async_session.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio()
 async def test_store_get_sync(
     sync_store_with_mock_async: SQLAlchemyStore[SQLAlchemySyncConfig], mock_sync_session: MagicMock
 ) -> None:
-    """Test getting a value using sync store."""
+    """Test getting a value without renew_for using sync store skips unnecessary commits."""
     key = "test_key"
     expected_value = b"test_value"
     mock_sync_session.execute.return_value.scalar_one_or_none.return_value = expected_value
@@ -301,7 +300,7 @@ async def test_store_get_sync(
 
     assert result == expected_value
     mock_sync_session.execute.assert_called_once()
-    mock_sync_session.commit.assert_called_once()
+    mock_sync_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -313,8 +312,9 @@ async def test_store_delete_async(
 
     await async_store.delete(key)
 
+    mock_async_session.begin.assert_called_once()
     mock_async_session.execute.assert_called_once()
-    await mock_async_session.commit()
+    mock_async_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -326,8 +326,9 @@ async def test_store_delete_sync(
 
     await sync_store_with_mock_async.delete(key)
 
+    mock_sync_session.begin.assert_called_once()
     mock_sync_session.execute.assert_called_once()
-    mock_sync_session.commit.assert_called_once()
+    mock_sync_session.commit.assert_not_called()
 
 
 @pytest.mark.asyncio()
@@ -522,10 +523,11 @@ async def test_store_set_non_positive_expires_in_deletes_async(
     """Setting a key with zero or negative expires_in deletes the entry instead of upserting."""
     await async_store.set("test_key", b"test_value", expires_in=expires_in)
 
+    mock_async_session.begin.assert_called_once()
     mock_async_session.execute.assert_awaited_once()
     executed_stmt = mock_async_session.execute.call_args.args[0]
     assert isinstance(executed_stmt, Delete)
-    mock_async_session.commit.assert_awaited_once()
+    mock_async_session.commit.assert_not_called()
 
 
 @pytest.mark.parametrize("expires_in", [0, dt.timedelta(0), -1, dt.timedelta(seconds=-1)])
@@ -538,10 +540,11 @@ async def test_store_set_non_positive_expires_in_deletes_sync(
     """Setting a key with zero or negative expires_in deletes the entry on sync stores."""
     await sync_store_with_mock_async.set("test_key", b"test_value", expires_in=expires_in)
 
+    mock_sync_session.begin.assert_called_once()
     mock_sync_session.execute.assert_called_once()
     executed_stmt = mock_sync_session.execute.call_args.args[0]
     assert isinstance(executed_stmt, Delete)
-    mock_sync_session.commit.assert_called_once()
+    mock_sync_session.commit.assert_not_called()
 
 
 def test_store_model_mixin_is_expired_boundary_and_none(monkeypatch: MonkeyPatch) -> None:
@@ -550,7 +553,7 @@ def test_store_model_mixin_is_expired_boundary_and_none(monkeypatch: MonkeyPatch
     monkeypatch.setattr("advanced_alchemy.extensions.litestar.store.dt.datetime", MockDateTime(now))
 
     boundary = MockStoreModel(expires_at=now)
-    permanent = MockStoreModel(expires_at=None)  # type: ignore[arg-type]
+    permanent = MockStoreModel(expires_at=None)
 
     assert boundary.is_expired is True
     assert permanent.is_expired is False

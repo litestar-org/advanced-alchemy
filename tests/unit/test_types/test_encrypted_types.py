@@ -555,3 +555,73 @@ def test_lazy_encrypted_columns_sqlite_round_trip(monkeypatch: pytest.MonkeyPatc
             )
     finally:
         engine.dispose()
+
+
+def test_encrypted_string_subclass_cache_key_semantics() -> None:
+    """Subclasses respect cache_ok, warn/NO_CACHE when omitted, and include extra constructor args."""
+    from sqlalchemy.exc import SAWarning
+
+    class NoCacheEncryptedString(EncryptedString):
+        cache_ok = False
+
+    class ImplicitEncryptedString(EncryptedString):
+        pass
+
+    class TaggedEncryptedString(EncryptedString):
+        cache_ok = True
+
+        def __init__(self, key: Any = None, tag: str = "default", **kwargs: Any) -> None:
+            self.tag = tag
+            super().__init__(key=key, **kwargs)
+
+    assert NoCacheEncryptedString(key="super-secret-k")._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    with pytest.warns(SAWarning):
+        assert ImplicitEncryptedString(key="super-secret-k")._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+
+    tagged_a = TaggedEncryptedString(key="super-secret-k", tag="alpha")
+    tagged_b = TaggedEncryptedString(key="super-secret-k", tag="beta")
+    key_a = tagged_a._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    key_b = tagged_b._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert key_a is not NO_CACHE
+    assert key_a != key_b
+    assert "alpha" in repr(key_a)
+    assert "super-secret-k" not in repr(key_a)
+    assert "_static_cache_key" not in tagged_a.__dict__
+
+
+def test_encrypted_string_multi_engine_dialect_key_isolation() -> None:
+    """Two SQLAlchemy engines with distinct encryption_key values isolate one shared EncryptedString column."""
+    from cryptography.fernet import InvalidToken
+
+    metadata = MetaData()
+    tbl = Table(
+        "multi_engine_secrets",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("secret", EncryptedString()),
+    )
+    config_a = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key="engine-a-key")
+    config_b = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:", encryption_key="engine-b-key")
+    engine_a = config_a.get_engine()
+    engine_b = config_b.get_engine()
+    metadata.create_all(engine_a)
+    metadata.create_all(engine_b)
+    try:
+        with config_a.get_session() as session_a:
+            session_a.execute(tbl.insert().values(id=1, secret="alpha-secret"))
+            session_a.commit()
+        with config_b.get_session() as session_b:
+            session_b.execute(tbl.insert().values(id=1, secret="beta-secret"))
+            session_b.commit()
+
+        with config_a.get_session() as session_a, config_b.get_session() as session_b:
+            assert session_a.execute(select(tbl.c.secret)).scalar_one() == "alpha-secret"
+            assert session_b.execute(select(tbl.c.secret)).scalar_one() == "beta-secret"
+
+        with engine_a.connect() as conn_a:
+            raw_a = conn_a.exec_driver_sql("SELECT secret FROM multi_engine_secrets WHERE id = 1").scalar_one()
+        with pytest.raises(InvalidToken):
+            EncryptedString(key="engine-b-key").process_result_value(raw_a, engine_b.dialect)
+    finally:
+        engine_a.dispose()
+        engine_b.dispose()

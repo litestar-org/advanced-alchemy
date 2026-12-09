@@ -609,3 +609,29 @@ async def test_store_empty_bytes_roundtrip(
     await store.set("empty", b"", expires_in=60)
     assert await store.get("empty") == b""
     assert await store.exists("empty") is True
+
+
+@pytest.mark.xdist_group("sqlite")
+async def test_store_none_expiration_stays_null_and_survives_renew_and_cleanup(
+    cleanup_config: Union[SQLAlchemySyncConfig, SQLAlchemyAsyncConfig],
+) -> None:
+    """Verify expires_in=None stores NULL expires_at, survives delete_expired(), and is unchanged on renew_for."""
+    store = SQLAlchemyStore(config=cleanup_config, model=_CleanupStoreModel, namespace="LITESTAR")
+    now = dt.datetime(2026, 12, 8, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+    with time_machine.travel(now, tick=False):
+        await store.set("perm", b"keep", expires_in=None)
+        assert await store.get("perm") == b"keep"
+        assert await store.get("perm", renew_for=600) == b"keep"
+        assert await store.expires_in("perm") is None
+        await store.delete_expired()
+        assert await store.get("perm") == b"keep"
+
+    statement = select(_CleanupStoreModel.expires_at).where(_CleanupStoreModel.key == "perm")
+    if isinstance(cleanup_config, SQLAlchemyAsyncConfig):
+        async with cleanup_config.get_session() as session:
+            stored_expires_at = (await session.execute(statement)).scalar_one()
+    else:
+        with cleanup_config.get_session() as session:
+            stored_expires_at = session.execute(statement).scalar_one()
+    assert stored_expires_at is None

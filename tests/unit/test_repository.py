@@ -2635,10 +2635,10 @@ def test_convert_relationship_value_helper() -> None:
         ),
         pytest.param(
             lambda: set(),
-            None,
+            set,
             set,
             set(),
-            id="empty-set-without-collection-class",
+            id="empty-set-with-collection-class",
         ),
     ],
 )
@@ -2658,17 +2658,19 @@ def test_convert_relationship_value_set_collections(
 
 
 def test_convert_relationship_value_set_and_mapping_collections() -> None:
-    """Verify set, frozenset, and Mapping hydration with and without explicit collection_class."""
+    """Verify set, frozenset, and Mapping hydration with explicit collection_class contracts."""
     from tests.fixtures.uuid.models import UUIDBook
 
     existing_a = UUIDBook(title="Alpha")
     existing_b = UUIDBook(title="Beta")
 
-    set_result = _convert_relationship_value({existing_a}, UUIDBook, is_collection=True)
+    set_result = _convert_relationship_value({existing_a}, UUIDBook, is_collection=True, collection_class=set)
     assert isinstance(set_result, set)
     assert set_result == {existing_a}
 
-    frozenset_result = _convert_relationship_value(frozenset({existing_a}), UUIDBook, is_collection=True)
+    frozenset_result = _convert_relationship_value(
+        frozenset({existing_a}), UUIDBook, is_collection=True, collection_class=set
+    )
     assert isinstance(frozenset_result, set)
     assert frozenset_result == {existing_a}
 
@@ -2691,15 +2693,22 @@ def test_convert_relationship_value_set_and_mapping_collections() -> None:
     )
     assert empty_map == {}
 
-    inferred_map = _convert_relationship_value(
+    class _UnhashableDictFactory:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __call__(self) -> dict[str, Any]:
+            return {}
+
+    custom_map = _convert_relationship_value(
         {"k1": {"title": "One"}, "k2": existing_a},
         UUIDBook,
         is_collection=True,
+        collection_class=_UnhashableDictFactory(),
     )
-    assert isinstance(inferred_map, dict)
-    assert isinstance(inferred_map["k1"], UUIDBook)
-    assert inferred_map["k1"].title == "One"
-    assert inferred_map["k2"] is existing_a
+    assert isinstance(custom_map, dict)
+    assert isinstance(custom_map["k1"], UUIDBook)
+    assert custom_map["k1"].title == "One"
+    assert custom_map["k2"] is existing_a
 
 
 @pytest.mark.parametrize("hydrator", [model_from_dict, partial_model_from_dict], ids=["full", "partial"])

@@ -917,7 +917,7 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
 
     @database_group.command(
         name="shell",
-        help="Launch an interactive Python shell with database models and session helpers.",
+        help="Launch an interactive Python shell with database models and session helpers. Install 'advanced-alchemy[shell]' for IPython.",
     )
     @config_option
     @validate_config_option
@@ -1649,7 +1649,11 @@ def _launch_shell(*, namespace: dict[str, Any], banner: str, plain: bool = False
         try:
             ipython_mod = import_module("IPython")
         except ImportError:
-            pass
+            banner = (
+                f"{banner}\n"
+                "Tip: install 'advanced-alchemy[shell]' for IPython "
+                "(tab completion, syntax highlighting, and top-level await)."
+            )
         else:
             start_ipython = getattr(ipython_mod, "start_ipython", None)
             if callable(start_ipython):

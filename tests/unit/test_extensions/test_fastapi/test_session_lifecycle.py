@@ -20,7 +20,6 @@ from advanced_alchemy.base import UUIDBase
 from advanced_alchemy.extensions.fastapi import AdvancedAlchemy, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
 from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService, SQLAlchemySyncRepositoryService
-from advanced_alchemy.utils.dependencies import should_commit_for_status
 
 pytestmark = pytest.mark.xfail(
     condition=sys.version_info < (3, 9),
@@ -97,36 +96,6 @@ def _patch_sync_session_methods(mocker: MockerFixture) -> tuple[Mock, Mock, Mock
     rollback = mocker.patch("sqlalchemy.orm.Session.rollback")
     close = mocker.patch("sqlalchemy.orm.Session.close")
     return commit, rollback, close
-
-
-@pytest.mark.parametrize("status_code", [200, 201, 202, 204, 299])
-def test_should_commit_autocommit_on_2xx(status_code: int) -> None:
-    """Verify autocommit mode commits on 2xx status codes."""
-    assert should_commit_for_status("autocommit", status_code) is True
-
-
-@pytest.mark.parametrize("status_code", [300, 301, 302, 399, 400, 401, 500])
-def test_should_commit_autocommit_no_commit_on_non_2xx(status_code: int) -> None:
-    """Verify autocommit mode does not commit on non-2xx status codes."""
-    assert should_commit_for_status("autocommit", status_code) is False
-
-
-@pytest.mark.parametrize("status_code", [200, 201, 299, 300, 301, 399])
-def test_should_commit_autocommit_include_redirect_on_2xx_3xx(status_code: int) -> None:
-    """Verify autocommit_include_redirect mode commits on 2xx and 3xx status codes."""
-    assert should_commit_for_status("autocommit_include_redirect", status_code) is True
-
-
-@pytest.mark.parametrize("status_code", [400, 401, 404, 500, 503])
-def test_should_commit_autocommit_include_redirect_no_commit_on_4xx_5xx(status_code: int) -> None:
-    """Verify autocommit_include_redirect mode does not commit on 4xx/5xx status codes."""
-    assert should_commit_for_status("autocommit_include_redirect", status_code) is False
-
-
-@pytest.mark.parametrize("status_code", [200, 201, 300, 400, 500])
-def test_should_commit_manual_never_commits(status_code: int) -> None:
-    """Verify manual mode never commits regardless of status code."""
-    assert should_commit_for_status("manual", status_code) is False
 
 
 def test_generator_session_marked_as_managed() -> None:

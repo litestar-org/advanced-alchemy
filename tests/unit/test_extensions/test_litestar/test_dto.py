@@ -1288,10 +1288,17 @@ def test_dto_extracts_annotated_dto_field_on_descriptors_and_properties(base: ty
         writable_tag_names: AssociationProxy[Annotated[list[str], DTOField()]] = association_proxy(
             "assigned_tags", "name"
         )
+        explicit_write_only_tag_names: AssociationProxy[Annotated[list[str], DTOField(mark=Mark.WRITE_ONLY)]] = (
+            association_proxy("assigned_tags", "name")
+        )
         default_tag_names: AssociationProxy[list[str]] = association_proxy("assigned_tags", "name")
 
         @hybrid_property
         def private_hybrid(self) -> Annotated[str, DTOField(mark=Mark.PRIVATE)]:
+            return self.name
+
+        @property
+        def annotated_default_prop(self) -> Annotated[str, DTOField()]:
             return self.name
 
         @property
@@ -1306,9 +1313,11 @@ def test_dto_extracts_annotated_dto_field_on_descriptors_and_properties(base: ty
     field_defs = {f.name: f for f in dto_cls.generate_field_definitions(Item)}
 
     assert field_defs["private_tag_names"].dto_field == DTOField(mark=Mark.PRIVATE)
-    assert field_defs["writable_tag_names"].dto_field == DTOField(mark=None)
+    assert field_defs["writable_tag_names"].dto_field == DTOField(mark=Mark.READ_ONLY)
+    assert field_defs["explicit_write_only_tag_names"].dto_field == DTOField(mark=Mark.WRITE_ONLY)
     assert field_defs["default_tag_names"].dto_field == DTOField(mark=Mark.READ_ONLY)
     assert field_defs["private_hybrid"].dto_field == DTOField(mark=Mark.PRIVATE)
+    assert field_defs["annotated_default_prop"].dto_field == DTOField(mark=Mark.READ_ONLY)
     assert field_defs["private_prop"].dto_field == DTOField(mark=Mark.PRIVATE)
     assert field_defs["default_prop"].dto_field == DTOField(mark=Mark.READ_ONLY)
 

@@ -250,6 +250,9 @@ dev = [
     { name = "flask-sqlalchemy" },
     { name = "fsspec", version = "2025.10.0", source = { registry = "https://pypi.org/simple" }, extra = ["s3"], marker = "python_full_version < '3.10'" },
     { name = "fsspec", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, extra = ["s3"], marker = "python_full_version >= '3.10'" },
+    { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "litestar", extra = ["cli"] },
     { name = "mypy", version = "1.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "mypy", version = "2.4.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -406,6 +409,9 @@ extras = [
     { name = "fastapi", version = "0.163.1", source = { registry = "https://pypi.org/simple" }, extra = ["all"], marker = "python_full_version >= '3.11'" },
     { name = "flask", extra = ["async"] },
     { name = "flask-sqlalchemy" },
+    { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "litestar", extra = ["cli"] },
     { name = "oracledb", version = "4.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "oracledb", version = "26.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -416,6 +422,7 @@ extras = [
     { name = "pyodbc", version = "5.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pyodbc", version = "5.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pytz" },
+    { name = "rich-click" },
     { name = "sanic", version = "25.3.0", source = { registry = "https://pypi.org/simple" }, extra = ["ext"], marker = "python_full_version < '3.10'" },
     { name = "sanic", version = "25.12.1", source = { registry = "https://pypi.org/simple" }, extra = ["ext"], marker = "python_full_version >= '3.10'" },
     { name = "sanic-testing" },
@@ -528,6 +535,7 @@ shell = [
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "rich-click" },
 ]
 spanner = [
     { name = "sqlalchemy-spanner", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -686,6 +694,7 @@ dev = [
     { name = "flask", extras = ["async"] },
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
     { name = "fsspec", extras = ["s3"] },
+    { name = "ipython" },
     { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
     { name = "mypy", specifier = ">=1.13.0" },
     { name = "myst-parser" },
@@ -779,12 +788,14 @@ extras = [
     { name = "fastapi", extras = ["all"], specifier = ">=0.115.3" },
     { name = "flask", extras = ["async"] },
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
+    { name = "ipython" },
     { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
     { name = "oracledb", specifier = ">=2.4.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2.3" },
     { name = "psycopg2-binary", specifier = ">=2.9.10" },
     { name = "pyodbc", specifier = ">=5.2.0" },
     { name = "pytz", specifier = ">=2024.2" },
+    { name = "rich-click" },
     { name = "sanic" },
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
@@ -850,7 +861,10 @@ sanic = [
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
 ]
-shell = [{ name = "ipython" }]
+shell = [
+    { name = "ipython" },
+    { name = "rich-click" },
+]
 spanner = [{ name = "sqlalchemy-spanner", specifier = ">=1.7.0" }]
 sqlite = [{ name = "aiosqlite", specifier = ">=0.20.0" }]
 test = [

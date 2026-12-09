@@ -156,9 +156,18 @@ def test_vector_process_result_value_preserves_none() -> None:
 
 
 def test_vector_process_result_value_returns_list_for_plain_iterable() -> None:
-    """JSON fallback returns a plain ``list`` (or anything iterable) and stays a ``list``."""
+    """JSON fallback returns the plain ``list`` directly without copying or wraps non-list sequences."""
     vec = Vector(3)
-    assert vec.process_result_value([1.0, 2.0, 3.0], sqlite_dialect_mod.dialect()) == [1.0, 2.0, 3.0]  # type: ignore[no-untyped-call,unused-ignore]
+    raw_list = [1.0, 2.0, 3.0]
+    assert vec.process_result_value(raw_list, sqlite_dialect_mod.dialect()) is raw_list  # type: ignore[no-untyped-call,unused-ignore]
+
+    class FakeNonListToList:
+        def tolist(self) -> tuple[float, ...]:
+            return (1.0, 2.0, 3.0)
+
+    converted = vec.process_result_value(FakeNonListToList(), sqlite_dialect_mod.dialect())  # type: ignore[no-untyped-call,unused-ignore]
+    assert type(converted) is list
+    assert converted == [1.0, 2.0, 3.0]
 
 
 def test_vector_distance_methods_exist_on_column() -> None:
