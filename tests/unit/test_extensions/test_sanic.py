@@ -746,11 +746,11 @@ def test_sanic_response_stream_first_open_and_error_rollback(
 
         async def streaming_fn(response: Any) -> None:
             if isinstance(config, SQLAlchemyAsyncConfig):
-                session = alchemy.get_async_session(request)
-                await session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
+                async_session = alchemy.get_async_session(request)
+                await async_session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
             else:
-                session = alchemy.get_sync_session(request)
-                session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
+                sync_session = alchemy.get_sync_session(request)
+                sync_session.execute(text("INSERT INTO items (name) VALUES ('stream-open')"))
             await response.write("ok")
 
         return ResponseStream(streaming_fn)
@@ -761,11 +761,11 @@ def test_sanic_response_stream_first_open_and_error_rollback(
 
         async def streaming_fn(response: Any) -> None:
             if isinstance(config, SQLAlchemyAsyncConfig):
-                session = alchemy.get_async_session(request)
-                await session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
+                async_session = alchemy.get_async_session(request)
+                await async_session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
             else:
-                session = alchemy.get_sync_session(request)
-                session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
+                sync_session = alchemy.get_sync_session(request)
+                sync_session.execute(text("INSERT INTO items (name) VALUES ('stream-fail')"))
             msg = "stream crash"
             raise RuntimeError(msg)
 

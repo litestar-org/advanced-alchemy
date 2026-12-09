@@ -707,9 +707,9 @@ def test_starlette_streaming_response_lifecycles(tmp_path: Any) -> None:
             session = alchemy.get_async_session(request)
             sessions.append(session)
             await session.execute(text("INSERT INTO stream_events (label) VALUES ('in-stream-fail')"))
+            yield "partial\n"
             msg = "stream aborted"
             raise RuntimeError(msg)
-            yield "never\n"
 
         return StreamingResponse(body(), media_type="text/plain")
 

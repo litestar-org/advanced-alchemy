@@ -485,11 +485,11 @@ def test_pgcrypto_statement_cache_safety_and_custom_backend_opt_out() -> None:
     def _b64(value: str) -> str:
         return base64.urlsafe_b64encode(value.encode()).decode("ascii")
 
-    assert first_rows == [
+    assert [tuple(row) for row in first_rows] == [
         (1, f"DEC[{_b64('rot-key-3')}](ENC[{_b64('rot-key-3')}]:gamma)"),
         (2, f"DEC[{_b64('rot-key-3')}](ENC[{_b64('rot-key-2')}]:beta)"),
     ]
-    assert second_rows == [
+    assert [tuple(row) for row in second_rows] == [
         (1, f"DEC[{_b64('rot-key-4')}](ENC[{_b64('rot-key-3')}]:gamma)"),
         (2, f"DEC[{_b64('rot-key-4')}](ENC[{_b64('rot-key-2')}]:beta)"),
     ]

@@ -336,7 +336,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 if finalized and not session.in_transaction():
                     try:
                         await session.close()
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.debug("Session close failed during cleanup", exc_info=True)
                 else:
                     should_commit = (
@@ -646,7 +646,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 if finalized and not session.in_transaction():
                     try:
                         await loop.run_in_executor(None, session.close)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.debug("Session close failed during cleanup", exc_info=True)
                 else:
                     should_commit = (

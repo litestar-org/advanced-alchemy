@@ -408,15 +408,15 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 msg = "Database connection is not available"
                 raise ImproperlyConfiguredException(msg)
             dialect_name = session.bind.dialect.name
-            value = session.execute(
+            stored_value = session.execute(
                 select(self._model.value).where(
                     self._model.key == db_key,
                     self._model.namespace == db_namespace,
                     freshness_filter,
                 )
             ).scalar_one_or_none()
-            if value is not None:
-                return self._decode_base64_value(value, dialect_name)
+            if stored_value is not None:
+                return self._decode_base64_value(stored_value, dialect_name)
             return None
 
     async def _get_async(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:
@@ -462,7 +462,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 msg = "Database connection is not available"
                 raise ImproperlyConfiguredException(msg)
             dialect_name = bind.dialect.name
-            value = (
+            stored_value = (
                 await session.execute(
                     select(self._model.value).where(
                         self._model.key == db_key,
@@ -471,8 +471,8 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                     )
                 )
             ).scalar_one_or_none()
-            if value is not None:
-                return self._decode_base64_value(value, dialect_name)
+            if stored_value is not None:
+                return self._decode_base64_value(stored_value, dialect_name)
             return None
 
     async def get(self, key: str, renew_for: Optional[Union[int, dt.timedelta]] = None) -> Optional[bytes]:

@@ -133,7 +133,7 @@ class SessionMiddleware:
                 await session.close()
             else:
                 await run_in_threadpool(session.close)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("Session close failed during cleanup", exc_info=True)
         finally:
             with contextlib.suppress(AttributeError, KeyError):
