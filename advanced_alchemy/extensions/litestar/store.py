@@ -37,7 +37,8 @@ from advanced_alchemy.utils.sync_tools import async_
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
 
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.engine import Connection, Engine
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
     from sqlalchemy.orm.decl_base import _TableArgsType as TableArgsType  # pyright: ignore[reportPrivateUsage]
     from sqlalchemy.sql.elements import BooleanClauseList
 
@@ -196,6 +197,14 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
         """Return the key and namespace tuple, handling potential None namespace."""
         return key, self.namespace
 
+    @staticmethod
+    def _require_dialect(bind: "Optional[Union[Engine, Connection, AsyncEngine, AsyncConnection]]") -> Dialect:
+        """Return the dialect from an active session bind or raise if unbound."""
+        if bind is None:
+            msg = "Database connection is not available"
+            raise ImproperlyConfiguredException(msg)
+        return bind.dialect
+
     def _decode_base64_value(self, value: Optional[bytes], dialect_name: str) -> Optional[bytes]:
         """Decode base64 encoded value from Spanner if needed.
 
@@ -225,10 +234,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             expires_at = dt.datetime.now(dt.timezone.utc) + delta
 
         with self._get_sync_session() as session, session.begin():
-            if session.bind is None:
-                msg = "Database connection is not available"
-                raise ImproperlyConfiguredException(msg)
-            dialect = session.bind.dialect
+            dialect = self._require_dialect(session.bind)
             dialect_name = dialect.name
 
             values = {
@@ -297,11 +303,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             expires_at = dt.datetime.now(dt.timezone.utc) + delta
 
         async with self._get_async_session() as session, session.begin():
-            bind = get_async_session_bind(session)
-            if bind is None:
-                msg = "Database connection is not available"
-                raise ImproperlyConfiguredException(msg)
-            dialect = bind.dialect
+            dialect = self._require_dialect(get_async_session_bind(session))
             dialect_name = dialect.name
 
             values = {
@@ -376,10 +378,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
         if renew_for:
             with self._get_sync_session() as session, session.begin():
-                if session.bind is None:
-                    msg = "Database connection is not available"
-                    raise ImproperlyConfiguredException(msg)
-                dialect_name = session.bind.dialect.name
+                dialect_name = self._require_dialect(session.bind).name
                 row = session.execute(
                     select(self._model.value, self._model.expires_at).where(
                         self._model.key == db_key,
@@ -404,10 +403,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 return self._decode_base64_value(value, dialect_name)
 
         with self._get_sync_session() as session:
-            if session.bind is None:
-                msg = "Database connection is not available"
-                raise ImproperlyConfiguredException(msg)
-            dialect_name = session.bind.dialect.name
+            dialect_name = self._require_dialect(session.bind).name
             stored_value = session.execute(
                 select(self._model.value).where(
                     self._model.key == db_key,
@@ -426,11 +422,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
         if renew_for:
             async with self._get_async_session() as session, session.begin():
-                bind = get_async_session_bind(session)
-                if bind is None:
-                    msg = "Database connection is not available"
-                    raise ImproperlyConfiguredException(msg)
-                dialect_name = bind.dialect.name
+                dialect_name = self._require_dialect(get_async_session_bind(session)).name
                 row = (
                     await session.execute(
                         select(self._model.value, self._model.expires_at).where(
@@ -457,11 +449,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 return self._decode_base64_value(value, dialect_name)
 
         async with self._get_async_session() as session:
-            bind = get_async_session_bind(session)
-            if bind is None:
-                msg = "Database connection is not available"
-                raise ImproperlyConfiguredException(msg)
-            dialect_name = bind.dialect.name
+            dialect_name = self._require_dialect(get_async_session_bind(session)).name
             stored_value = (
                 await session.execute(
                     select(self._model.value).where(

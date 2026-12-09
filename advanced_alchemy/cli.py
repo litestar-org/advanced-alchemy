@@ -1536,6 +1536,47 @@ def _dispose_single_engine(engine: Any, *, shell_loop: Optional[asyncio.Abstract
         engine.dispose()
 
 
+def _dispose_routing_async_engines(
+    session_maker: Any,
+    *,
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose individual routing async engines when pool cleanup hits a closed loop."""
+    for group_engines in session_maker.engines.values():
+        for routing_engine in group_engines:
+            _dispose_async_engine(routing_engine, shell_loop=shell_loop)
+
+
+def _dispose_routing_session_maker(
+    session_maker: Any,
+    *,
+    disposed_engine_ids: set[int],
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose a routing session maker and track its engines as disposed."""
+    from advanced_alchemy.routing import (
+        RoutingAsyncSessionMaker,
+        RoutingSyncSessionMaker,
+        dispose_session_maker_async,
+        dispose_session_maker_sync,
+    )
+
+    if not isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker)):
+        return
+
+    disposed_engine_ids.update(
+        id(routing_engine) for group_engines in session_maker.engines.values() for routing_engine in group_engines
+    )
+    if isinstance(session_maker, RoutingSyncSessionMaker):
+        dispose_session_maker_sync(session_maker)
+        return
+
+    try:
+        _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
+    except RuntimeError:
+        _dispose_routing_async_engines(session_maker, shell_loop=shell_loop)
+
+
 def _dispose_shell_resources(
     config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
     *,
@@ -1545,30 +1586,13 @@ def _dispose_shell_resources(
     shell_loop: Optional[asyncio.AbstractEventLoop],
 ) -> None:
     """Dispose routing makers, standalone engines, and the shell event loop cleanly."""
-    from advanced_alchemy.routing import (
-        RoutingAsyncSessionMaker,
-        RoutingSyncSessionMaker,
-        dispose_session_maker_async,
-        dispose_session_maker_sync,
-    )
-
     disposed_engine_ids: set[int] = set()
     try:
-        if isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker)):
-            disposed_engine_ids.update(
-                id(routing_engine)
-                for group_engines in session_maker.engines.values()
-                for routing_engine in group_engines
-            )
-            if isinstance(session_maker, RoutingAsyncSessionMaker):
-                try:
-                    _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
-                except RuntimeError:
-                    for group_engines in session_maker.engines.values():
-                        for routing_engine in group_engines:
-                            _dispose_async_engine(routing_engine, shell_loop=shell_loop)
-            else:
-                dispose_session_maker_sync(session_maker)
+        _dispose_routing_session_maker(
+            session_maker,
+            disposed_engine_ids=disposed_engine_ids,
+            shell_loop=shell_loop,
+        )
     finally:
         try:
             if owns_standalone_engine and engine is not None:
