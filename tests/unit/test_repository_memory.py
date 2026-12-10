@@ -7,7 +7,7 @@ from typing import Any, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
-from sqlalchemy import Boolean, ColumnElement, Integer, create_engine, literal, select
+from sqlalchemy import Boolean, ColumnElement, Dialect, Integer, Select, create_engine, literal, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
@@ -18,7 +18,7 @@ from advanced_alchemy.repository.memory import (
     SQLAlchemyAsyncMockRepository,
     SQLAlchemySyncMockRepository,
 )
-from advanced_alchemy.repository.memory.base import InMemoryFilterEvaluator
+from advanced_alchemy.repository.memory.base import InMemoryFilterEvaluator, MockDialect
 
 
 def _make_async_session() -> AsyncSession:
@@ -253,3 +253,56 @@ async def test_async_single_and_missing_matches_are_unchanged(
         assert found is not None
         assert found.id == 3
         assert await repo.get_one_or_none(name="missing") is None
+
+
+@pytest.mark.parametrize(
+    ("repo_cls", "session_factory"),
+    [
+        (AsyncMockRepo, lambda: AsyncMock(spec=AsyncSession, bind=MagicMock())),
+        (SyncMockRepo, lambda: MagicMock(spec=Session, bind=MagicMock())),
+    ],
+)
+def test_mock_repository_dialect_is_lightweight_and_isolated(
+    repo_cls: type[Any],
+    session_factory: Any,
+) -> None:
+    repo_a = repo_cls(session=session_factory())
+    repo_b = repo_cls(session=session_factory())
+
+    assert isinstance(repo_a._dialect, Dialect)
+    assert isinstance(repo_a._dialect, MockDialect)
+    assert repo_a._dialect.name == "mock"
+    assert repo_a._dialect.delete_returning is False
+    assert repo_a._dialect is not repo_b._dialect
+
+    repo_a._dialect.name = "postgresql"
+    assert repo_b._dialect.name == "mock"
+    assert MockDialect.name == "mock"
+
+
+@pytest.mark.parametrize(
+    ("base_cls", "mapped_repo_cls", "session_factory"),
+    [
+        (SQLAlchemyAsyncMockRepository, AsyncMockRepo, lambda: AsyncMock(spec=AsyncSession, bind=MagicMock())),
+        (SQLAlchemySyncMockRepository, SyncMockRepo, lambda: MagicMock(spec=Session, bind=MagicMock())),
+    ],
+)
+def test_mock_repository_statement_initialization(
+    base_cls: type[Any],
+    mapped_repo_cls: type[Any],
+    session_factory: Any,
+) -> None:
+    mapped_repo = mapped_repo_cls(session=session_factory())
+    assert isinstance(mapped_repo.statement, Select)
+    assert MultipleItem.__table__ in mapped_repo.statement.get_final_froms()
+
+    custom_stmt = select(MultipleItem).where(MultipleItem.group == 1)
+    custom_repo = mapped_repo_cls(session=session_factory(), statement=custom_stmt)
+    assert custom_repo.statement is custom_stmt
+
+    class UnmappedRepo(base_cls):  # type: ignore[misc]
+        model_type = object
+
+    unmapped_repo = UnmappedRepo(session=session_factory())
+    assert isinstance(unmapped_repo.statement, Select)
+    assert unmapped_repo.statement.get_final_froms() == []
