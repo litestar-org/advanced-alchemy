@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from sqlalchemy import Table, create_engine
+from sqlalchemy import Column, String, Table, create_engine, select
 from sqlalchemy.dialects import mssql, oracle, postgresql
-from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, Session, load_only, mapped_column
 from sqlalchemy.schema import CreateTable
 
 from advanced_alchemy._typing import MSGSPEC_INSTALLED
-from advanced_alchemy.base import ModelProtocol, UUIDBase, create_registry, orm_registry
+from advanced_alchemy.base import BasicAttributes, ModelProtocol, UUIDBase, create_registry, model_to_dict, orm_registry
 from advanced_alchemy.mixins.sentinel import SentinelMixin
 from advanced_alchemy.repository import SQLAlchemySyncRepository
 from advanced_alchemy.types import JsonB
@@ -555,3 +555,40 @@ def test_audit_columns_indexed_re_exports() -> None:
     from advanced_alchemy.mixins import AuditColumnsIndexed
 
     assert LitestarAuditColumnsIndexed is AuditColumnsIndexed
+
+
+def test_model_to_dict_invalidates_mapper_cache_on_add_property() -> None:
+    """Verify model_to_dict and to_dict include columns added via add_property and skip unloaded columns."""
+
+    class _LocalBase(DeclarativeBase):
+        pass
+
+    class _Item(BasicAttributes, _LocalBase):
+        __tablename__ = "base_cache_invalidation_item"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    initial = _Item(id=1, name="alpha")
+    assert model_to_dict(initial) == {"id": 1, "name": "alpha"}
+    assert initial.to_dict() == {"id": 1, "name": "alpha"}
+
+    extra_col: Column[str] = Column("extra", String(20))
+    _Item.__table__.append_column(extra_col)
+    _Item.__mapper__.add_property("extra", extra_col)
+
+    updated = _Item(id=2, name="beta", extra="tag")  # type: ignore[call-arg]
+    assert model_to_dict(updated) == {"id": 2, "name": "beta", "extra": "tag"}
+    assert updated.to_dict() == {"id": 2, "name": "beta", "extra": "tag"}
+
+    engine = create_engine("sqlite:///:memory:")
+    _LocalBase.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add(updated)
+            session.commit()
+        with Session(engine) as session:
+            loaded = session.scalars(select(_Item).options(load_only(_Item.id, _Item.name)).limit(1)).one()
+            dumped = model_to_dict(loaded)
+            assert set(dumped) == {"id", "name"}
+    finally:
+        engine.dispose()

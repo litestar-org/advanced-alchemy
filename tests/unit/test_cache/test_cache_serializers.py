@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import LargeBinary, Numeric, String
+from sqlalchemy import Column, LargeBinary, Numeric, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from advanced_alchemy.cache.serializers import default_deserializer, default_serializer
@@ -111,3 +111,37 @@ def test_default_deserializer_model_mismatch() -> None:
 
     with pytest.raises(ValueError, match="Cannot deserialize CacheModel data as OtherCacheModel"):
         default_deserializer(serialized, OtherCacheModel)
+
+
+def test_default_serializer_invalidates_mapper_cache_on_add_property() -> None:
+    """Verify default_serializer picks up columns appended via mapper.add_property."""
+
+    class _LocalBase(DeclarativeBase):
+        pass
+
+    class _DynamicModel(_LocalBase):
+        __tablename__ = "cache_serializer_dynamic_model"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    initial = _DynamicModel(id=1, name="alpha")
+    assert default_deserializer(default_serializer(initial), _DynamicModel).name == "alpha"
+
+    extra_col: Column[str] = Column("extra", String(20))
+    _DynamicModel.__table__.append_column(extra_col)
+    _DynamicModel.__mapper__.add_property("extra", extra_col)
+
+    updated = _DynamicModel(id=2, name="beta", extra="v2")  # type: ignore[call-arg]
+    restored = default_deserializer(default_serializer(updated), _DynamicModel)
+    assert restored.extra == "v2"
+
+
+def test_default_deserializer_accepts_str_and_escaped_marker_payloads() -> None:
+    """Verify default_deserializer decodes string payloads and JSON-escaped typed markers."""
+    model = CacheModel(
+        id=1, name="alpha", amount=Decimal("12.34"), created_at=dt.datetime(2025, 1, 2, tzinfo=dt.timezone.utc)
+    )
+    raw_bytes = default_serializer(model)
+    assert default_deserializer(raw_bytes.decode("utf-8"), CacheModel).amount == Decimal("12.34")  # type: ignore[arg-type]
+    escaped = raw_bytes.replace(b'"__type__"', b'"\\u005f\\u005ftype\\u005f\\u005f"')
+    assert default_deserializer(escaped, CacheModel).amount == Decimal("12.34")
