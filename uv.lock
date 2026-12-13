@@ -639,7 +639,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.0.41" },
     { name = "sqlalchemy-cockroachdb", marker = "extra == 'cockroachdb-asyncpg'", specifier = ">=2.0.2" },
     { name = "sqlalchemy-cockroachdb", marker = "extra == 'cockroachdb-psycopg'", specifier = ">=2.0.2" },
-    { name = "sqlalchemy-spanner", marker = "extra == 'spanner'", specifier = ">=1.7.0" },
+    { name = "sqlalchemy-spanner", marker = "extra == 'spanner'", specifier = ">=1.11.0" },
     { name = "starlette", marker = "extra == 'starlette'" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
     { name = "uuid-utils", marker = "extra == 'uuid'", specifier = ">=0.6.1" },
@@ -737,7 +737,7 @@ dev = [
     { name = "sphinx-togglebutton", specifier = ">=0.3.2" },
     { name = "sphinxcontrib-mermaid", specifier = ">=0.9.2" },
     { name = "sqlalchemy-cockroachdb", specifier = ">=2.0.2" },
-    { name = "sqlalchemy-spanner", specifier = ">=1.7.0" },
+    { name = "sqlalchemy-spanner", specifier = ">=1.11.0" },
     { name = "sqlmodel" },
     { name = "starlette" },
     { name = "sybil" },
@@ -800,7 +800,7 @@ extras = [
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
     { name = "sqlalchemy-cockroachdb", specifier = ">=2.0.2" },
-    { name = "sqlalchemy-spanner", specifier = ">=1.7.0" },
+    { name = "sqlalchemy-spanner", specifier = ">=1.11.0" },
     { name = "starlette" },
 ]
 fastapi = [
@@ -865,7 +865,7 @@ shell = [
     { name = "ipython" },
     { name = "rich-click" },
 ]
-spanner = [{ name = "sqlalchemy-spanner", specifier = ">=1.7.0" }]
+spanner = [{ name = "sqlalchemy-spanner", specifier = ">=1.11.0" }]
 sqlite = [{ name = "aiosqlite", specifier = ">=0.20.0" }]
 test = [
     { name = "asgi-lifespan" },
