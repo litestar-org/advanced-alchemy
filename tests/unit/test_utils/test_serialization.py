@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import json
+import subprocess
+import sys
 import threading
 import time
 import warnings
@@ -19,7 +21,6 @@ from uuid import UUID
 
 import pytest
 
-import advanced_alchemy._typing as internal_typing
 import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.typing import (
     ATTRS_INSTALLED,
@@ -67,11 +68,6 @@ class ChildCustomType(CustomType):
     """Child class to test MRO lookup."""
 
 
-# ----------------------------------------------------------------------
-# Helper functions
-# ----------------------------------------------------------------------
-
-
 def test_convert_datetime_to_gmt_iso_naive() -> None:
     dt_value = dt.datetime(2025, 12, 17, 10, 30, 0)
     assert convert_datetime_to_gmt_iso(dt_value) == "2025-12-17T10:30:00Z"
@@ -84,11 +80,6 @@ def test_convert_datetime_to_gmt_iso_aware() -> None:
 
 def test_convert_date_to_iso() -> None:
     assert convert_date_to_iso(dt.date(2025, 12, 17)) == "2025-12-17"
-
-
-# ----------------------------------------------------------------------
-# Default type encoders
-# ----------------------------------------------------------------------
 
 
 def test_default_datetime_encoder() -> None:
@@ -507,11 +498,6 @@ def test_default_ip_address_encoders(kind: type, value: str, expected: str) -> N
     assert encoder(kind(value)) == expected
 
 
-# ----------------------------------------------------------------------
-# Msgspec serializer
-# ----------------------------------------------------------------------
-
-
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
 def test_msgspec_encode_simple_dict() -> None:
     result = MsgspecSerializer().encode({"key": "value", "number": 42})
@@ -598,11 +584,6 @@ def test_msgspec_custom_type_encoders_override_native_values() -> None:
     }
 
 
-# ----------------------------------------------------------------------
-# Orjson serializer
-# ----------------------------------------------------------------------
-
-
 @pytest.mark.skipif(not ORJSON_INSTALLED, reason="orjson not installed")
 def test_orjson_encode_simple_dict() -> None:
     assert OrjsonSerializer().encode({"key": "value", "number": 42}) == '{"key":"value","number":42}'
@@ -655,11 +636,6 @@ def test_orjson_uses_numpy_option() -> None:
     assert OrjsonSerializer().encode({"arr": np.array([1, 2, 3])}) == '{"arr":[1,2,3]}'
 
 
-# ----------------------------------------------------------------------
-# Standard library serializer
-# ----------------------------------------------------------------------
-
-
 def test_stdlib_encode_simple_dict() -> None:
     assert StandardLibSerializer().encode({"key": "value", "number": 42}) == '{"key": "value", "number": 42}'
 
@@ -695,11 +671,6 @@ def test_stdlib_mro_lookup() -> None:
     assert serializer.encode({"obj": ChildCustomType("child")}) == '{"obj": "parent:child"}'
 
 
-# ----------------------------------------------------------------------
-# Encoding-hook fallback inside _create_enc_hook
-# ----------------------------------------------------------------------
-
-
 def test_enc_hook_falls_back_to_str_for_unknown_types() -> None:
     """Types with no encoder use str() so msgspec/orjson don't raise."""
     hook = StandardLibSerializer()._create_enc_hook()
@@ -722,11 +693,6 @@ def test_enc_hook_raises_type_error_when_str_fails() -> None:
 
     with pytest.raises(TypeError, match="Cannot serialize Hostile"):
         hook(Hostile())
-
-
-# ----------------------------------------------------------------------
-# Serializer factory
-# ----------------------------------------------------------------------
 
 
 def test_get_serializer_default_is_singleton() -> None:
@@ -804,11 +770,6 @@ def test_get_serializer_default_initialization_is_locked(monkeypatch: pytest.Mon
     assert all(result is created[0] for result in results)
 
 
-# ----------------------------------------------------------------------
-# Public API
-# ----------------------------------------------------------------------
-
-
 def test_encode_json_default() -> None:
     result = encode_json({"key": "value"})
     assert isinstance(result, str)
@@ -837,11 +798,6 @@ def test_decode_json() -> None:
 
 def test_decode_json_bytes() -> None:
     assert decode_json(b'{"key":"value"}') == {"key": "value"}
-
-
-# ----------------------------------------------------------------------
-# Backward compatibility helpers
-# ----------------------------------------------------------------------
 
 
 def test_all_exports_present() -> None:
@@ -1010,7 +966,6 @@ def test_legacy_serialization_shim_lists_renames_in_all() -> None:
 @pytest.mark.parametrize(
     ("name", "new_module"),
     [
-        # Foundational typing surface
         ("ATTRS_INSTALLED", "advanced_alchemy.typing"),
         ("CATTRS_INSTALLED", "advanced_alchemy.typing"),
         ("LITESTAR_INSTALLED", "advanced_alchemy.typing"),
@@ -1025,7 +980,6 @@ def test_legacy_serialization_shim_lists_renames_in_all() -> None:
         ("FailFast", "advanced_alchemy.typing"),
         ("DTOData", "advanced_alchemy.typing"),
         ("T", "advanced_alchemy.typing"),
-        # Schema/dict/attrs guards and helpers
         ("schema_dump", "advanced_alchemy.utils.serialization"),
         ("ModelDictT", "advanced_alchemy.utils.serialization"),
         ("ModelDictListT", "advanced_alchemy.utils.serialization"),
@@ -1058,7 +1012,7 @@ def test_typing_dict_protocol_emits_deprecation_warning() -> None:
     with pytest.warns(DeprecationWarning, match=r"DictProtocol.*1\.11\.0.*removed in 2\.0\.0"):
         value = _import_attr("advanced_alchemy.typing", "DictProtocol")
 
-    assert value is _import_attr("advanced_alchemy._typing", "DictProtocol")
+    assert value is _import_attr("advanced_alchemy.typing", "_DictProtocol")
 
 
 def test_typing_canonical_exports_do_not_emit_deprecation_warning() -> None:
@@ -1073,7 +1027,7 @@ def test_legacy_service_typing_dict_protocol_remains_compatible() -> None:
     with pytest.warns(DeprecationWarning, match="DictProtocol"):
         value = _import_attr("advanced_alchemy.service.typing", "DictProtocol")
 
-    assert value is _import_attr("advanced_alchemy._typing", "DictProtocol")
+    assert value is _import_attr("advanced_alchemy.typing", "_DictProtocol")
 
 
 def test_legacy_service_typing_shim_unknown_attribute_raises() -> None:
@@ -1087,11 +1041,6 @@ def test_legacy_service_typing_shim_keeps_pydantic_use_failfast() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert shim.PYDANTIC_USE_FAILFAST is False
-
-
-# ----------------------------------------------------------------------
-# Optional dependency integrations
-# ----------------------------------------------------------------------
 
 
 @pytest.mark.skipif(not NUMPY_INSTALLED, reason="numpy not installed")
@@ -1189,12 +1138,12 @@ def test_typing_exposes_msgspec_shims(symbol: str) -> None:
 
 def test_typing_msgspec_stub_fallbacks() -> None:
     """Verify fallback msgspec stub helpers match expected defaults."""
-    assert issubclass(internal_typing.ValidationStubError, internal_typing.DecodeStubError)
-    assert internal_typing.msgspec_fields_stub(internal_typing.StructLike) == ()
-    assert internal_typing.is_struct_stub(internal_typing.StructLike()) is True
-    assert internal_typing.is_struct_stub(internal_typing.StructLike) is False
-    assert internal_typing.is_struct_type_stub(internal_typing.StructLike) is True
-    assert internal_typing.is_struct_type_stub(object) is False
+    assert issubclass(aa_typing._ValidationStubError, aa_typing._DecodeStubError)
+    assert aa_typing._msgspec_fields_stub(aa_typing.StructLike) == ()
+    assert aa_typing._is_struct_stub(aa_typing.StructLike()) is True
+    assert aa_typing._is_struct_stub(aa_typing.StructLike) is False
+    assert aa_typing._is_struct_type_stub(aa_typing.StructLike) is True
+    assert aa_typing._is_struct_type_stub(object) is False
 
 
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
@@ -1546,3 +1495,194 @@ def test_decode_complex_type_ignores_unhashable_type_marker() -> None:
     payload = {"__type__": ["a"], "value": 1}
     assert decode_complex_type(payload) == payload
     assert decode_complex_type({"nested": payload}) == {"nested": payload}
+
+
+def test_bare_import_defers_optional_dependencies_and_subpackages() -> None:
+    """Verify package and subpackage imports do not eagerly load optional dependencies or heavy modules."""
+    script = """
+import importlib.util
+import sys
+import advanced_alchemy
+import advanced_alchemy._typing as aa_legacy_typing
+import advanced_alchemy.typing as aa_typing
+import advanced_alchemy.utils.serialization as aa_ser
+
+forbidden_deps = (
+    "litestar",
+    "sqlmodel",
+    "numpy",
+    "uvloop",
+    "pydantic",
+    "attrs",
+    "cattrs",
+    "uuid_utils",
+    "msgspec",
+    "orjson",
+)
+loaded_deps = [name for name in forbidden_deps if name in sys.modules]
+assert not loaded_deps, f"Unexpected eager dependency imports: {loaded_deps}"
+
+deferred_subpackages = (
+    "advanced_alchemy.repository",
+    "advanced_alchemy.service",
+    "advanced_alchemy.alembic",
+    "advanced_alchemy.cli",
+    "advanced_alchemy.extensions.fastapi.cli",
+)
+loaded_subpackages = [name for name in deferred_subpackages if name in sys.modules]
+assert not loaded_subpackages, f"Unexpected eager subpackage imports: {loaded_subpackages}"
+
+assert set(advanced_alchemy.__all__).issubset(set(dir(advanced_alchemy)))
+assert set(aa_typing.__all__).issubset(set(dir(aa_typing)))
+assert set(aa_legacy_typing.__all__).issubset(set(dir(aa_legacy_typing)))
+assert set(aa_ser.__all__).issubset(set(dir(aa_ser)))
+assert aa_legacy_typing.DictProtocol is aa_typing._DictProtocol
+assert aa_legacy_typing.Empty is aa_legacy_typing.EmptyEnum.EMPTY
+assert callable(advanced_alchemy.encode_json)
+assert advanced_alchemy.typing is aa_typing
+assert advanced_alchemy._typing is aa_legacy_typing
+assert advanced_alchemy.utils.serialization is aa_ser
+for alias in (
+    "UUIDUtilsStub",
+    "DecodeStubError",
+    "ValidationStubError",
+    "NODEFAULT_STUB",
+    "NoDefaultStubEnum",
+    "is_struct_stub",
+    "is_struct_type_stub",
+    "msgspec_fields_stub",
+):
+    assert hasattr(aa_legacy_typing, alias), f"Missing _typing alias: {alias}"
+
+import advanced_alchemy.repository as aa_repo
+import advanced_alchemy.service as aa_service
+
+assert advanced_alchemy.repository is aa_repo
+assert aa_repo is not None
+assert aa_service is not None
+for deferred_dep in ("numpy", "pydantic", "attrs", "msgspec", "uvloop"):
+    assert deferred_dep not in sys.modules, f"Unexpected eager dep on repo/service import: {deferred_dep}"
+
+if importlib.util.find_spec("fastapi") is not None:
+    import advanced_alchemy.extensions.fastapi as aa_fastapi
+
+    assert "advanced_alchemy.extensions.fastapi.cli" not in sys.modules
+    assert set(aa_fastapi.__all__).issubset(set(dir(aa_fastapi)))
+    assert aa_fastapi.SQLAlchemyAsyncConfig.__name__ == "SQLAlchemyAsyncConfig"
+    assert aa_fastapi.config.SQLAlchemyAsyncConfig is aa_fastapi.SQLAlchemyAsyncConfig
+    assert aa_fastapi.extension.AdvancedAlchemy is aa_fastapi.AdvancedAlchemy
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_lazy_runtime_encoder_sync_after_serializer_init() -> None:
+    """Verify serializers pick up numpy and pydantic encoders imported after initialization."""
+    script = """
+import importlib.util
+import json
+import sys
+import threading
+from advanced_alchemy.utils.serialization import (
+    DEFAULT_TYPE_ENCODERS,
+    encode_json,
+    get_serializer,
+    is_msgspec_struct,
+    is_pydantic_model,
+)
+
+serializer = get_serializer()
+assert "numpy" not in sys.modules
+assert "pydantic" not in sys.modules
+
+sys.modules["numpy"] = None
+sys.modules["pydantic"] = None
+sys.modules["msgspec"] = None
+assert is_pydantic_model(object()) is False
+assert is_msgspec_struct(object()) is False
+assert json.loads(serializer.encode({"ok": True})) == {"ok": True}
+sys.modules.pop("numpy", None)
+sys.modules.pop("pydantic", None)
+sys.modules.pop("msgspec", None)
+
+if importlib.util.find_spec("numpy") is not None:
+    import numpy as np
+
+    errors = []
+
+    def _encode_numpy() -> None:
+        try:
+            for _ in range(25):
+                assert json.loads(serializer.encode({"arr": np.array([1, 2])})) == {"arr": [1, 2]}
+                assert json.loads(encode_json({"flag": np.bool_(True)})) == {"flag": True}
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_encode_numpy) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors, errors
+    assert np.ndarray in DEFAULT_TYPE_ENCODERS
+
+if importlib.util.find_spec("pydantic") is not None:
+    from pydantic import BaseModel
+
+    class SampleModel(BaseModel):
+        name: str
+
+    assert json.loads(serializer.encode({"item": SampleModel(name="ok")})) == {"item": {"name": "ok"}}
+    assert json.loads(encode_json({"item": SampleModel(name="ok")})) == {"item": {"name": "ok"}}
+    assert BaseModel in DEFAULT_TYPE_ENCODERS
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_default_type_encoders_sync_when_optional_deps_preloaded() -> None:
+    """Verify DEFAULT_TYPE_ENCODERS registers pre-imported optional libraries at import time."""
+    script = """
+import importlib.util
+
+has_pydantic = importlib.util.find_spec("pydantic") is not None
+has_numpy = importlib.util.find_spec("numpy") is not None
+if has_pydantic:
+    from pydantic import BaseModel
+if has_numpy:
+    import numpy as np
+
+from advanced_alchemy.utils.serialization import DEFAULT_TYPE_ENCODERS
+
+if has_pydantic:
+    assert BaseModel in DEFAULT_TYPE_ENCODERS
+if has_numpy:
+    assert np.ndarray in DEFAULT_TYPE_ENCODERS
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_default_type_encoders_and_registry_map_sync_on_unpack_and_late_import() -> None:
+    """Verify unpacking DEFAULT_TYPE_ENCODERS and reading orm_registry.type_annotation_map include optional types."""
+    script = """
+import importlib.util
+from advanced_alchemy.base import create_registry
+from advanced_alchemy.utils.serialization import DEFAULT_TYPE_ENCODERS
+
+has_pydantic = importlib.util.find_spec("pydantic") is not None
+has_numpy = importlib.util.find_spec("numpy") is not None
+
+reg = create_registry()
+if has_pydantic:
+    from pydantic import BaseModel, EmailStr
+
+    assert EmailStr in reg.type_annotation_map
+    assert BaseModel in {**DEFAULT_TYPE_ENCODERS}
+if has_numpy:
+    import numpy as np
+
+    assert np.ndarray in {**DEFAULT_TYPE_ENCODERS}
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

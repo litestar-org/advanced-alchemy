@@ -30,6 +30,7 @@ Example:
 import datetime  # noqa: ICN001
 import enum
 import json
+import sys
 import threading
 from abc import ABC, abstractmethod
 from collections import OrderedDict, deque
@@ -63,39 +64,21 @@ from uuid import UUID
 from sqlalchemy import RowMapping
 from typing_extensions import TypeAlias, TypeGuard
 
-from advanced_alchemy._typing import msgspec_asdict_stub
+import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.typing import (
     ATTRS_INSTALLED,
     CATTRS_INSTALLED,
     LITESTAR_INSTALLED,
     MSGSPEC_INSTALLED,
-    NODEFAULT,
     NUMPY_INSTALLED,
     ORJSON_INSTALLED,
     PYDANTIC_INSTALLED,
-    PYDANTIC_MISSING,
     SQLMODEL_INSTALLED,
-    UNSET,
-    AttrsInstance,
     AttrsLike,
-    BaseModel,
     BaseModelLike,
-    DTOData,
     DTODataLike,
-    FailFast,
-    Struct,
     StructLike,
-    TypeAdapter,
-    attrs_nothing,
-    convert,
-    is_struct_type,
-    msgspec_asdict,
 )
-from advanced_alchemy.typing import attrs_asdict as asdict
-from advanced_alchemy.typing import attrs_fields as fields
-from advanced_alchemy.typing import attrs_has as has
-from advanced_alchemy.typing import cattrs_structure as structure
-from advanced_alchemy.typing import cattrs_unstructure as unstructure
 from advanced_alchemy.utils.dataclass import Empty as DataclassEmpty
 from advanced_alchemy.utils.dataclass import is_dataclass_instance
 
@@ -104,9 +87,33 @@ if TYPE_CHECKING:
 
     from sqlalchemy.engine.row import Row
 
-    from advanced_alchemy._typing import TypeAdapterProtocol
     from advanced_alchemy.filters import StatementFilter
     from advanced_alchemy.repository.typing import ModelT
+    from advanced_alchemy.typing import (
+        NODEFAULT,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        PYDANTIC_MISSING,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        UNSET,
+        AttrsInstance,
+        BaseModel,
+        DTOData,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        FailFast,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        Struct,
+        TypeAdapter,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        TypeAdapterProtocol,
+        attrs_nothing,
+        convert,
+        is_struct,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        is_struct_type,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+        msgspec_asdict,  # noqa: F401  # pyright: ignore[reportUnusedImport]
+    )
+    from advanced_alchemy.typing import (
+        _msgspec_asdict_stub as msgspec_asdict_stub,  # noqa: F401  # pyright: ignore[reportPrivateUsage,reportUnusedImport]
+    )
+    from advanced_alchemy.typing import attrs_asdict as asdict
+    from advanced_alchemy.typing import attrs_fields as fields
+    from advanced_alchemy.typing import attrs_has as has
+    from advanced_alchemy.typing import cattrs_structure as structure
+    from advanced_alchemy.typing import cattrs_unstructure as unstructure
 
 __all__ = (
     "ATTRS_INSTALLED",
@@ -143,6 +150,7 @@ __all__ = (
     "encode_json",
     "fields",
     "get_attrs_fields",
+    "get_default_type_encoders",
     "get_serializer",
     "get_type_adapter",
     "has",
@@ -177,7 +185,6 @@ __all__ = (
     "unstructure",
 )
 
-# Type aliases
 TypeEncodersMap = Mapping[type, Callable[[Any], Any]]
 """Mapping of types to encoder functions for custom serialization."""
 
@@ -242,14 +249,9 @@ def _get_schema_dump_config(exclude_unset: bool, config: "Optional[SchemaDumpCon
 
 def _get_pydantic_missing_sentinel() -> Any:
     """Return Pydantic's MISSING sentinel when available."""
-    if not PYDANTIC_INSTALLED:
+    if not PYDANTIC_INSTALLED or sys.modules.get("pydantic") is None:
         return None
-    return PYDANTIC_MISSING
-
-
-# ============================================================================
-# Helper functions
-# ============================================================================
+    return aa_typing.PYDANTIC_MISSING
 
 
 def convert_datetime_to_gmt_iso(dt: datetime.datetime) -> str:
@@ -295,11 +297,13 @@ def convert_date_to_iso(dt: datetime.date) -> str:
 _FAILFAST_COLLECTION_ORIGINS: tuple[Any, ...] = (list, tuple, set, frozenset, dict, deque)
 
 
-@lru_cache(typed=True)
-def _build_type_adapter(f: Any, fail_fast: bool) -> "TypeAdapterProtocol[Any]":
+def _build_type_adapter_uncached(f: Any, fail_fast: bool) -> "TypeAdapterProtocol[Any]":
     if fail_fast and get_origin(f) in _FAILFAST_COLLECTION_ORIGINS:
-        return TypeAdapter(cast("Any", Annotated[f, FailFast()]))
-    return TypeAdapter(f)
+        return aa_typing.TypeAdapter(cast("Any", Annotated[f, aa_typing.FailFast()]))
+    return aa_typing.TypeAdapter(f)
+
+
+_build_type_adapter = lru_cache(typed=True)(_build_type_adapter_uncached)
 
 
 @overload
@@ -315,61 +319,69 @@ def get_type_adapter(f: Any) -> "TypeAdapterProtocol[Any]":
     try:
         return _build_type_adapter(f, PYDANTIC_USE_FAILFAST)
     except TypeError:
-        if PYDANTIC_USE_FAILFAST and get_origin(f) in _FAILFAST_COLLECTION_ORIGINS:
-            return TypeAdapter(cast("Any", Annotated[f, FailFast()]))
-        return TypeAdapter(f)
+        return _build_type_adapter_uncached(f, PYDANTIC_USE_FAILFAST)
 
 
 @lru_cache(maxsize=128, typed=True)
 def get_attrs_fields(cls: Any) -> "tuple[Any, ...]":
     """Caches and returns attrs fields for a given attrs class."""
     if ATTRS_INSTALLED:
-        return fields(cls)  # type: ignore[no-any-return]
+        return aa_typing.attrs_fields(cls)  # type: ignore[no-any-return]
     return ()
 
 
-def is_dto_data(v: Any) -> TypeGuard[DTODataLike[Any]]:
+def is_dto_data(v: Any) -> "TypeGuard[DTODataLike[Any]]":
     """Check if a value is a Litestar DTOData object."""
-    return LITESTAR_INSTALLED and isinstance(v, DTOData)
+    return LITESTAR_INSTALLED and sys.modules.get("litestar") is not None and isinstance(v, aa_typing.DTOData)
 
 
-def is_pydantic_model(v: Any) -> TypeGuard[BaseModelLike]:
+def is_pydantic_model(v: Any) -> "TypeGuard[BaseModelLike]":
     """Check if a value is a pydantic model."""
-    if not PYDANTIC_INSTALLED:
+    if not PYDANTIC_INSTALLED or sys.modules.get("pydantic") is None:
         return False
+    base_model_cls = aa_typing.BaseModel
     if isinstance(v, type):
         try:
-            return issubclass(v, BaseModel)
+            return issubclass(v, base_model_cls)
         except TypeError:
             return False
-    return isinstance(v, BaseModel)
+    return isinstance(v, base_model_cls)
 
 
 def is_sqlmodel_table_model(v: Any) -> bool:
     """Check if a value is a SQLModel table model instance or class."""
-    if not SQLMODEL_INSTALLED:
+    if not SQLMODEL_INSTALLED or sys.modules.get("sqlmodel") is None:
         return False
+    base_model_cls = aa_typing.BaseModel
     if isinstance(v, type):
         try:
-            return issubclass(v, BaseModel) and hasattr(v, "__mapper__")
+            return issubclass(v, base_model_cls) and hasattr(v, "__mapper__")
         except TypeError:
             return False
-    return isinstance(v, BaseModel) and hasattr(type(v), "__mapper__")
+    return isinstance(v, base_model_cls) and hasattr(type(v), "__mapper__")
 
 
-def is_msgspec_struct(v: Any) -> TypeGuard[Struct]:
+def is_msgspec_struct(v: Any) -> "TypeGuard[Struct]":
     """Check if a value is a msgspec struct."""
-    return MSGSPEC_INSTALLED and isinstance(v, Struct)
+    return MSGSPEC_INSTALLED and sys.modules.get("msgspec") is not None and isinstance(v, aa_typing.Struct)
 
 
-def is_attrs_instance(obj: Any) -> TypeGuard[AttrsLike]:
+def is_attrs_instance(obj: Any) -> "TypeGuard[AttrsLike]":
     """Check if a value is an attrs class instance."""
-    return ATTRS_INSTALLED and has(obj.__class__)
+    return (
+        ATTRS_INSTALLED
+        and (sys.modules.get("attrs") is not None or sys.modules.get("attr") is not None)
+        and aa_typing.attrs_has(obj.__class__)
+    )
 
 
-def is_attrs_schema(cls: Any) -> TypeGuard["type[AttrsLike]"]:
+def is_attrs_schema(cls: Any) -> "TypeGuard[type[AttrsLike]]":
     """Check if a class type is an attrs schema."""
-    return ATTRS_INSTALLED and has(cls)
+    return (
+        ATTRS_INSTALLED
+        and (sys.modules.get("attrs") is not None or sys.modules.get("attr") is not None)
+        and aa_typing.attrs_has(cls)
+    )
 
 
 def is_dataclass(obj: Any) -> TypeGuard[Any]:
@@ -432,7 +444,7 @@ def is_pydantic_model_without_field(v: Any, field_name: str) -> TypeGuard[BaseMo
     return is_pydantic_model(v) and not hasattr(v, field_name)
 
 
-def is_msgspec_struct_with_field(v: Any, field_name: str) -> TypeGuard[Struct]:
+def is_msgspec_struct_with_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
     """Check if a msgspec struct has a specific field."""
     return is_msgspec_struct(v) and hasattr(v, field_name)
 
@@ -516,7 +528,7 @@ def _get_struct_default_specs(struct_cls: "type[Any]") -> "dict[str, tuple[bool,
     factory_type = _get_msgspec_factory_type()
     specs: dict[str, tuple[bool, Any]] = {}
     for name, raw_default in zip(fields[-len(defaults) :], defaults):
-        if raw_default is NODEFAULT:
+        if raw_default is aa_typing.NODEFAULT:
             continue
         if factory_type is not None and isinstance(raw_default, factory_type):
             specs[name] = (True, getattr(raw_default, "factory", raw_default))
@@ -525,7 +537,12 @@ def _get_struct_default_specs(struct_cls: "type[Any]") -> "dict[str, tuple[bool,
     return specs
 
 
-def _dump_msgspec_struct(data: Struct, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
+def _fallback_msgspec_asdict(data: "Struct") -> "dict[str, Any]":
+    """Collect set fields of a msgspec Struct via ``__struct_fields__`` fallback."""
+    return {name: getattr(data, name) for name in getattr(data, "__struct_fields__", ()) if hasattr(data, name)}
+
+
+def _dump_msgspec_struct(data: "Struct", dump_config: SchemaDumpConfig) -> "dict[str, Any]":
     """Dump a msgspec struct according to the schema dump config.
 
     Returns a shallow dict matching :func:`msgspec.structs.asdict` so nested
@@ -536,17 +553,18 @@ def _dump_msgspec_struct(data: Struct, dump_config: SchemaDumpConfig) -> "dict[s
     exclude_none = dump_config.exclude_none
     exclude_defaults = dump_config.exclude_defaults
     try:
-        values = msgspec_asdict(data)
+        values = aa_typing.msgspec_asdict(data)
     except (AttributeError, TypeError):
-        values = msgspec_asdict_stub(data)
+        values = _fallback_msgspec_asdict(data)
 
     default_specs = _get_struct_default_specs(type(data)) if exclude_defaults else None
     if not exclude_sentinels and not exclude_none and not default_specs:
         return values
 
+    unset_sentinel = aa_typing.UNSET
     dumped: dict[str, Any] = {}
     for key, value in values.items():
-        if exclude_sentinels and value is UNSET:
+        if exclude_sentinels and value is unset_sentinel:
             continue
         if exclude_none and value is None:
             continue
@@ -563,19 +581,22 @@ def _dump_msgspec_struct(data: Struct, dump_config: SchemaDumpConfig) -> "dict[s
 
 def _dump_attrs_instance(data: AttrsLike, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
     """Dump an attrs instance according to the schema dump config."""
+    attrs_nothing_sentinel = aa_typing.attrs_nothing
     if dump_config.exclude_sentinels or dump_config.exclude_none:
-        # Filter out attrs.NOTHING values for partial updates.
+
         def filter_unset_attrs(attr: Any, value: Any) -> bool:
-            if dump_config.exclude_sentinels and value is attrs_nothing:
+            if dump_config.exclude_sentinels and value is attrs_nothing_sentinel:
                 return False
             if dump_config.exclude_none and value is None:
                 return False
-            return not (dump_config.exclude_defaults and attr.default is not attrs_nothing and value == attr.default)
+            return not (
+                dump_config.exclude_defaults and attr.default is not attrs_nothing_sentinel and value == attr.default
+            )
 
-        return asdict(data, filter=filter_unset_attrs)
+        return aa_typing.attrs_asdict(data, filter=filter_unset_attrs)
     if CATTRS_INSTALLED:
-        return unstructure(data)  # type: ignore[no-any-return]
-    return asdict(data)
+        return aa_typing.cattrs_unstructure(data)  # type: ignore[no-any-return]
+    return aa_typing.attrs_asdict(data)
 
 
 @lru_cache(maxsize=256)
@@ -683,67 +704,72 @@ def schema_dump(  # noqa: PLR0911
     return cast("ModelT", data)
 
 
-# ============================================================================
-# Default type encoders
-# ============================================================================
+class _LazyDefaultTypeEncoders(dict[type, Callable[[Any], Any]]):
+    """Dict storing default type encoders that syncs optional encoders on access."""
+
+    def __contains__(self, key: object) -> bool:
+        _sync_runtime_default_encoders()
+        return super().__contains__(key)
+
+    def __getitem__(self, key: type) -> Callable[[Any], Any]:
+        _sync_runtime_default_encoders()
+        return super().__getitem__(key)
+
+    def get(self, key: type, default: Any = None) -> Any:
+        _sync_runtime_default_encoders()
+        return super().get(key, default)
+
+    def __iter__(self) -> Any:
+        _sync_runtime_default_encoders(load_optional=True)
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        _sync_runtime_default_encoders(load_optional=True)
+        return super().__len__()
+
+    def keys(self) -> Any:
+        _sync_runtime_default_encoders(load_optional=True)
+        return super().keys()
+
+    def items(self) -> Any:
+        _sync_runtime_default_encoders(load_optional=True)
+        return super().items()
+
+    def values(self) -> Any:
+        _sync_runtime_default_encoders(load_optional=True)
+        return super().values()
+
+    def copy(self) -> dict[type, Callable[[Any], Any]]:
+        _sync_runtime_default_encoders(load_optional=True)
+        return dict(super().items())
+
+    def snapshot(self) -> dict[type, Callable[[Any], Any]]:
+        return dict(super().items())
 
 
-def _build_default_type_encoders() -> dict[type, Callable[[Any], Any]]:
-    """Build the default type encoders dictionary.
-
-    This function constructs the default encoders, including optional
-    encoders for numpy and pydantic if those packages are installed.
-
-    Returns:
-        Dictionary mapping types to encoder functions.
-    """
-    encoders: dict[type, Callable[[Any], Any]] = {
-        # Datetime types
+_DEFAULT_TYPE_ENCODERS_MAP: Final[_LazyDefaultTypeEncoders] = _LazyDefaultTypeEncoders(
+    {
         datetime.datetime: convert_datetime_to_gmt_iso,
         datetime.date: convert_date_to_iso,
         datetime.time: lambda v: v.isoformat(),
         datetime.timedelta: lambda v: v.total_seconds(),
-        # Numeric types
-        Decimal: str,  # Preserve precision as string
-        # UUID and path types
+        Decimal: str,
         UUID: str,
         Path: str,
         PurePath: str,
-        # Network types
         IPv4Address: str,
         IPv4Interface: str,
         IPv4Network: str,
         IPv6Address: str,
         IPv6Interface: str,
         IPv6Network: str,
-        # Collection types
         frozenset: list,
         set: list,
-        # Bytes
         bytes: lambda v: v.decode("utf-8", errors="replace"),
-        # Enum (use .value to get the underlying value)
         enum.Enum: lambda v: v.value,
     }
-
-    # Optional NumPy support
-    if NUMPY_INSTALLED:
-        import numpy as np
-
-        encoders[np.ndarray] = lambda v: v.tolist()
-        encoders[np.integer] = int
-        encoders[np.floating] = float
-        encoders[np.bool_] = bool
-
-    # Optional Pydantic support
-    if PYDANTIC_INSTALLED:
-        from pydantic import BaseModel
-
-        encoders[BaseModel] = lambda v: v.model_dump(mode="json")
-
-    return encoders
-
-
-DEFAULT_TYPE_ENCODERS: Final[dict[type, Callable[[Any], Any]]] = _build_default_type_encoders()
+)
+DEFAULT_TYPE_ENCODERS: Final[dict[type, Callable[[Any], Any]]] = _DEFAULT_TYPE_ENCODERS_MAP
 """Default type encoders for common Python types.
 
 These encoders handle serialization of types not natively supported
@@ -767,9 +793,82 @@ Supported types:
 """
 
 
-# ============================================================================
-# Protocol and base classes
-# ============================================================================
+class _RuntimeEncoderState:
+    """Tracks lazy registration generation for optional default encoders."""
+
+    __slots__ = ("generation", "numpy", "pydantic")
+
+    def __init__(self) -> None:
+        self.generation: int = 0
+        self.numpy: bool = False
+        self.pydantic: bool = False
+
+
+_cache_lock: Final[threading.RLock] = threading.RLock()
+_RUNTIME_ENCODER_STATE: Final = _RuntimeEncoderState()
+
+
+def _sync_runtime_default_encoders(*, load_optional: bool = False) -> int:
+    """Register optional numpy and pydantic encoders once loaded or requested."""
+    need_numpy = (
+        NUMPY_INSTALLED and not _RUNTIME_ENCODER_STATE.numpy and (load_optional or sys.modules.get("numpy") is not None)
+    )
+    need_pydantic = (
+        PYDANTIC_INSTALLED
+        and not _RUNTIME_ENCODER_STATE.pydantic
+        and (load_optional or sys.modules.get("pydantic") is not None)
+    )
+    if not need_numpy and not need_pydantic:
+        return _RUNTIME_ENCODER_STATE.generation
+
+    with _cache_lock:
+        changed = False
+        if (
+            NUMPY_INSTALLED
+            and not _RUNTIME_ENCODER_STATE.numpy
+            and (load_optional or sys.modules.get("numpy") is not None)
+        ):
+            try:
+                import numpy as np  # type: ignore[import-not-found,unused-ignore]  # pyright: ignore[reportMissingImports]
+            except ImportError:
+                np = None  # type: ignore[assignment]
+            if (
+                np is not None
+                and hasattr(np, "ndarray")
+                and hasattr(np, "integer")
+                and hasattr(np, "floating")
+                and hasattr(np, "bool_")
+            ):
+                DEFAULT_TYPE_ENCODERS.setdefault(np.ndarray, lambda v: v.tolist())
+                DEFAULT_TYPE_ENCODERS.setdefault(np.integer, int)
+                DEFAULT_TYPE_ENCODERS.setdefault(np.floating, float)
+                DEFAULT_TYPE_ENCODERS.setdefault(np.bool_, bool)
+                _RUNTIME_ENCODER_STATE.numpy = True
+                changed = True
+        if (
+            PYDANTIC_INSTALLED
+            and not _RUNTIME_ENCODER_STATE.pydantic
+            and (load_optional or sys.modules.get("pydantic") is not None)
+        ):
+            base_model: Any = aa_typing.BaseModel
+            if base_model is not aa_typing.BaseModelLike:
+                DEFAULT_TYPE_ENCODERS.setdefault(base_model, lambda v: v.model_dump(mode="json"))
+                _RUNTIME_ENCODER_STATE.pydantic = True
+                changed = True
+        if changed:
+            _RUNTIME_ENCODER_STATE.generation += 1
+        return _RUNTIME_ENCODER_STATE.generation
+
+
+def get_default_type_encoders(*, load_optional: bool = False) -> dict[type, Callable[[Any], Any]]:
+    """Return a synchronized snapshot of :data:`DEFAULT_TYPE_ENCODERS`."""
+    _sync_runtime_default_encoders(load_optional=load_optional)
+    with _cache_lock:
+        return _DEFAULT_TYPE_ENCODERS_MAP.snapshot()
+
+
+if sys.modules.get("numpy") is not None or sys.modules.get("pydantic") is not None:
+    _sync_runtime_default_encoders()
 
 
 @runtime_checkable
@@ -838,7 +937,7 @@ class BaseJSONSerializer(ABC):
     type encoder merging and enc_hook creation.
     """
 
-    __slots__ = ("_custom_type_encoders", "_type_encoders")
+    __slots__ = ("_custom_type_encoders", "_synced_generation", "_type_encoders")
 
     def __init__(self, type_encoders: "Optional[TypeEncodersMap]" = None) -> None:
         """Initialize serializer with optional custom type encoders.
@@ -847,11 +946,14 @@ class BaseJSONSerializer(ABC):
             type_encoders: Custom type encoders to merge with defaults.
                 User-provided encoders take precedence over defaults.
         """
+        _sync_runtime_default_encoders()
         self._custom_type_encoders: dict[type[Any], Callable[[Any], Any]] = dict(type_encoders or {})
-        self._type_encoders: dict[type[Any], Callable[[Any], Any]] = {
-            **DEFAULT_TYPE_ENCODERS,
-            **(type_encoders or {}),
-        }
+        with _cache_lock:
+            self._synced_generation: int = _RUNTIME_ENCODER_STATE.generation
+            self._type_encoders: dict[type[Any], Callable[[Any], Any]] = {
+                **_DEFAULT_TYPE_ENCODERS_MAP.snapshot(),
+                **self._custom_type_encoders,
+            }
 
     @staticmethod
     def _get_type_encoder(
@@ -915,12 +1017,20 @@ class BaseJSONSerializer(ABC):
             Encoding hook function suitable for msgspec/orjson.
         """
         custom_type_encoders = self._custom_type_encoders
-        type_encoders = self._type_encoders
 
         def enc_hook(value: Any) -> Any:
             encoder = self._get_type_encoder(value, custom_type_encoders) if custom_type_encoders else None
             if encoder is None:
-                encoder = self._get_type_encoder(value, type_encoders)
+                observed_generation = self._synced_generation
+                encoder = self._get_type_encoder(value, self._type_encoders)
+                if encoder is None:
+                    current_generation = _sync_runtime_default_encoders()
+                    if current_generation != observed_generation or self._synced_generation != current_generation:
+                        with _cache_lock:
+                            if self._synced_generation != current_generation:
+                                self._type_encoders = {**_DEFAULT_TYPE_ENCODERS_MAP.snapshot(), **custom_type_encoders}
+                                self._synced_generation = current_generation
+                        encoder = self._get_type_encoder(value, self._type_encoders)
             if encoder is not None:
                 return encoder(value)
             if isinstance(value, Mapping):
@@ -954,11 +1064,6 @@ class BaseJSONSerializer(ABC):
     def decode(self, data: "Union[str, bytes]", *, decode_bytes: bool = True) -> Any:
         """Decode JSON to Python object."""
         ...
-
-
-# ============================================================================
-# Serializer implementations
-# ============================================================================
 
 
 _MSGSPEC_NATIVE_TYPES: Final[tuple[type[Any], ...]] = (
@@ -1131,7 +1236,12 @@ class MsgspecSerializer(BaseJSONSerializer):
             if sub in visited:
                 continue
             visited.add(sub)
-            if issubclass(sub, native_types) or is_dataclass(sub) or is_struct_type(sub) or is_attrs_schema(sub):
+            if (
+                issubclass(sub, native_types)
+                or is_dataclass(sub)
+                or aa_typing.is_struct_type(sub)
+                or is_attrs_schema(sub)
+            ):
                 return True
             stack.extend(sub.__subclasses__())
         return False
@@ -1148,7 +1258,7 @@ class MsgspecSerializer(BaseJSONSerializer):
                     issubclass(encoder_type, native_types)
                     or any(issubclass(native, encoder_type) for native in native_types)
                     or is_dataclass(encoder_type)
-                    or is_struct_type(encoder_type)
+                    or aa_typing.is_struct_type(encoder_type)
                     or is_attrs_schema(encoder_type)
                     or self._has_native_subclass(key, native_types)
                 ):
@@ -1290,13 +1400,8 @@ class StandardLibSerializer(BaseJSONSerializer):
         return json.loads(data)
 
 
-# ============================================================================
-# Serializer factory with caching
-# ============================================================================
-
 _SERIALIZER_CACHE_MAX_SIZE: Final[int] = 256
 _serializer_cache: "OrderedDict[frozenset[tuple[type, Callable[[Any], Any]]], JSONSerializer]" = OrderedDict()
-_cache_lock: Final[threading.RLock] = threading.RLock()
 _default_serializer: "Optional[JSONSerializer]" = None
 
 
@@ -1385,11 +1490,6 @@ def get_serializer(type_encoders: "Optional[TypeEncodersMap]" = None) -> "JSONSe
             _serializer_cache.popitem(last=False)
         _serializer_cache[cache_key] = serializer
         return serializer
-
-
-# ============================================================================
-# Public API functions
-# ============================================================================
 
 
 @overload
@@ -1578,3 +1678,43 @@ def _decode_typed_marker(obj: dict[str, Any]) -> Any:
         if decoder is not None:
             return decoder(obj["value"])
     return obj
+
+
+_LAZY_TYPING_ALIASES: "dict[str, str]" = {
+    "AttrsInstance": "AttrsInstance",
+    "BaseModel": "BaseModel",
+    "DTOData": "DTOData",
+    "FailFast": "FailFast",
+    "NODEFAULT": "NODEFAULT",
+    "PYDANTIC_MISSING": "PYDANTIC_MISSING",
+    "Struct": "Struct",
+    "TypeAdapter": "TypeAdapter",
+    "UNSET": "UNSET",
+    "asdict": "attrs_asdict",
+    "attrs_nothing": "attrs_nothing",
+    "convert": "convert",
+    "fields": "attrs_fields",
+    "has": "attrs_has",
+    "is_struct": "is_struct",
+    "is_struct_type": "is_struct_type",
+    "msgspec_asdict": "msgspec_asdict",
+    "msgspec_asdict_stub": "_msgspec_asdict_stub",
+    "structure": "cattrs_structure",
+    "unstructure": "cattrs_unstructure",
+}
+
+
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        target = _LAZY_TYPING_ALIASES.get(name)
+        if target is not None:
+            value = getattr(aa_typing, target)
+            globals()[name] = value
+            return value
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+
+
+def __dir__() -> "list[str]":
+    return sorted(set(globals()) | set(__all__))

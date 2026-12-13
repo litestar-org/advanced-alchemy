@@ -1,8 +1,8 @@
 """Common base classes for SQLAlchemy declarative models."""
 
-import contextlib
 import datetime as dt
 import re
+import sys
 import threading
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Optional, Protocol, Union, cast, runtime_checkable
@@ -424,6 +424,73 @@ class CommonTableAttributes(BasicAttributes):
             return table_name_regexp.sub(r"_\1", cls.__name__).lower()
 
 
+def _get_pydantic_type_annotation_map() -> "dict[Any, Union[type[TypeEngine[Any]], TypeEngine[Any]]]":
+    """Return SQLAlchemy column type mappings for installed Pydantic types."""
+    from pydantic import AnyHttpUrl, AnyUrl, EmailStr, IPvAnyAddress, IPvAnyInterface, IPvAnyNetwork, Json
+
+    return {
+        EmailStr: String,
+        AnyUrl: String,
+        AnyHttpUrl: String,
+        Json: JsonB,
+        IPvAnyAddress: String,
+        IPvAnyInterface: String,
+        IPvAnyNetwork: String,
+    }
+
+
+class _LazyTypeAnnotationRegistry(SQLAlchemyRegistry):
+    """SQLAlchemy registry that registers Pydantic annotations once Pydantic is loaded."""
+
+    def __init__(
+        self,
+        *,
+        metadata: "Optional[MetaData]" = None,
+        type_annotation_map: "Optional[dict[Any, Union[type[TypeEngine[Any]], TypeEngine[Any]]]]" = None,
+        pydantic_types_loaded: bool = False,
+    ) -> None:
+        self._pydantic_types_loaded = pydantic_types_loaded
+        self._pydantic_types_lock = threading.RLock()
+        self._type_annotation_map: Any = {}
+        super().__init__(metadata=metadata, type_annotation_map=type_annotation_map)
+
+    @property
+    def type_annotation_map(self) -> Any:  # type: ignore[override]  # pyright: ignore[reportIncompatibleVariableOverride]
+        if not self._pydantic_types_loaded and sys.modules.get("pydantic") is not None:
+            self._load_pydantic_type_annotations()
+        return self._type_annotation_map
+
+    @type_annotation_map.setter
+    def type_annotation_map(self, value: Any) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        self._type_annotation_map = value
+
+    def _load_pydantic_type_annotations(self) -> None:
+        with self._pydantic_types_lock:
+            if self._pydantic_types_loaded:
+                return
+            try:
+                pydantic_map = _get_pydantic_type_annotation_map()
+            except ImportError:
+                return
+            missing = {key: value for key, value in pydantic_map.items() if key not in self._type_annotation_map}
+            if missing:
+                self._pydantic_types_loaded = True
+                self.update_type_annotation_map(missing)
+            else:
+                self._pydantic_types_loaded = True
+
+    def _resolve_type(
+        self,
+        python_type: Any,
+        *args: Any,
+        **kwargs: Any,
+    ) -> "Optional[TypeEngine[Any]]":
+        if not self._pydantic_types_loaded and sys.modules.get("pydantic") is not None:
+            self._load_pydantic_type_annotations()
+        resolved: Any = super()._resolve_type(python_type, *args, **kwargs)  # pyright: ignore[reportPrivateUsage]
+        return cast("Optional[TypeEngine[Any]]", resolved)
+
+
 def create_registry(
     custom_annotation_map: Optional[dict[Any, Union[type[TypeEngine[Any]], TypeEngine[Any]]]] = None,
 ) -> SQLAlchemyRegistry:
@@ -449,23 +516,21 @@ def create_registry(
         FileObject: StoredObject,
         FileObjectList: StoredObject,
     }
-    with contextlib.suppress(ImportError):
-        from pydantic import AnyHttpUrl, AnyUrl, EmailStr, IPvAnyAddress, IPvAnyInterface, IPvAnyNetwork, Json
-
-        type_annotation_map.update(
-            {
-                EmailStr: String,
-                AnyUrl: String,
-                AnyHttpUrl: String,
-                Json: JsonB,
-                IPvAnyAddress: String,
-                IPvAnyInterface: String,
-                IPvAnyNetwork: String,
-            }
-        )
+    pydantic_loaded = False
+    if sys.modules.get("pydantic") is not None:
+        try:
+            type_annotation_map.update(_get_pydantic_type_annotation_map())
+        except ImportError:
+            pass
+        else:
+            pydantic_loaded = True
     if custom_annotation_map is not None:
         type_annotation_map.update(custom_annotation_map)
-    return SQLAlchemyRegistry(metadata=meta, type_annotation_map=type_annotation_map)
+    return _LazyTypeAnnotationRegistry(
+        metadata=meta,
+        type_annotation_map=type_annotation_map,
+        pydantic_types_loaded=pydantic_loaded,
+    )
 
 
 orm_registry = create_registry()

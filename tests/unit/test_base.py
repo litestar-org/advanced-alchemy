@@ -18,11 +18,11 @@ from sqlalchemy.dialects import mssql, oracle, postgresql
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, Session, load_only, mapped_column
 from sqlalchemy.schema import CreateTable
 
-from advanced_alchemy._typing import MSGSPEC_INSTALLED
 from advanced_alchemy.base import BasicAttributes, ModelProtocol, UUIDBase, create_registry, model_to_dict, orm_registry
 from advanced_alchemy.mixins.sentinel import SentinelMixin
 from advanced_alchemy.repository import SQLAlchemySyncRepository
 from advanced_alchemy.types import JsonB
+from advanced_alchemy.typing import MSGSPEC_INSTALLED
 
 _MISSING = object()
 
@@ -592,3 +592,36 @@ def test_model_to_dict_invalidates_mapper_cache_on_add_property() -> None:
             assert set(dumped) == {"id", "name"}
     finally:
         engine.dispose()
+
+
+def test_registry_loads_pydantic_type_annotations_lazily() -> None:
+    """Verify orm_registry avoids importing pydantic upfront but resolves pydantic types once imported."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("pydantic") is None:
+        pytest.skip("pydantic not installed")
+
+    script = """
+import sys
+from sqlalchemy.orm import Mapped
+
+import advanced_alchemy.base as aa_base
+
+assert "pydantic" not in sys.modules
+
+from pydantic import EmailStr, Json
+from sqlalchemy import String
+from advanced_alchemy.types import JsonB
+
+class LazyPydanticModel(aa_base.UUIDBase):
+    __tablename__ = "test_lazy_pydantic_registry"
+    email: Mapped[EmailStr]
+    payload: Mapped[Json]
+
+assert isinstance(LazyPydanticModel.__table__.c.email.type, String)
+assert LazyPydanticModel.__table__.c.payload.type is JsonB
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

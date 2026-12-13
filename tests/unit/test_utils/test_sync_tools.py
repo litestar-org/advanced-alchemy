@@ -1,4 +1,6 @@
 import asyncio
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Callable, Optional, TypeVar
@@ -295,3 +297,25 @@ async def test_async_with_custom_limiter() -> None:
         return await async_func(21)
 
     assert await runner() == 42
+
+
+def test_sync_tools_uvloop_resolves_lazily() -> None:
+    """Verify sync_tools keeps uvloop unloaded until accessed and resolves to module or None."""
+    script = """
+import importlib.util
+import sys
+import types
+import advanced_alchemy.utils.sync_tools as sync_tools
+
+assert "uvloop" not in sys.modules
+assert "uvloop" in dir(sync_tools)
+
+resolved = sync_tools.uvloop
+if sys.platform != "win32" and importlib.util.find_spec("uvloop") is not None:
+    assert isinstance(resolved, types.ModuleType)
+    assert hasattr(resolved, "install")
+else:
+    assert resolved is None
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
