@@ -111,6 +111,8 @@ def test_shibuya_custom_css_layout_and_link_contracts() -> None:
     assert "a > code.literal" in css
     assert ".aa-diagram .aa-diagram-dark" in css
     assert "html.dark .aa-diagram .aa-diagram-light" in css
+    announcement_block = css.split(".announcement {", 1)[1].split("}", 1)[0]
+    assert "border-bottom" not in announcement_block
 
 
 def test_build_docs_cleanup_and_convert_docs_removed() -> None:
@@ -167,3 +169,32 @@ def test_build_docs_uses_build_main_html_builder_flags(
     assert "-M" not in recorded_args[0]
     assert recorded_args[0][:2] == ["-b", "html"]
     assert (output_dir / "latest" / "index.html").is_file()
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected_announcement"),
+    [
+        (None, None),
+        ("", None),
+        ("   \t\n  ", None),
+        ("  New release available  ", "New release available"),
+    ],
+)
+def test_sphinx_conf_announcement_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    expected_announcement: str | None,
+) -> None:
+    """Verify ADVANCED_ALCHEMY_DOCS_ANNOUNCEMENT omits blank values and strips padded banners."""
+    if env_value is None:
+        monkeypatch.delenv("ADVANCED_ALCHEMY_DOCS_ANNOUNCEMENT", raising=False)
+    else:
+        monkeypatch.setenv("ADVANCED_ALCHEMY_DOCS_ANNOUNCEMENT", env_value)
+
+    reloaded = runpy.run_path(str(CONF_PATH))
+    theme_options = reloaded["html_theme_options"]
+    assert isinstance(theme_options, dict)
+    if expected_announcement is None:
+        assert "announcement" not in theme_options
+    else:
+        assert theme_options["announcement"] == expected_announcement
