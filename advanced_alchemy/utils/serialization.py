@@ -69,6 +69,7 @@ from advanced_alchemy.typing import (
     CATTRS_INSTALLED,
     LITESTAR_INSTALLED,
     MSGSPEC_INSTALLED,
+    NODEFAULT,
     NUMPY_INSTALLED,
     ORJSON_INSTALLED,
     PYDANTIC_INSTALLED,
@@ -311,7 +312,12 @@ def get_type_adapter(f: Any) -> "TypeAdapterProtocol[Any]": ...
 
 def get_type_adapter(f: Any) -> "TypeAdapterProtocol[Any]":
     """Caches and returns a pydantic type adapter."""
-    return _build_type_adapter(f, PYDANTIC_USE_FAILFAST)
+    try:
+        return _build_type_adapter(f, PYDANTIC_USE_FAILFAST)
+    except TypeError:
+        if PYDANTIC_USE_FAILFAST and get_origin(f) in _FAILFAST_COLLECTION_ORIGINS:
+            return TypeAdapter(cast("Any", Annotated[f, FailFast()]))
+        return TypeAdapter(f)
 
 
 @lru_cache(maxsize=128, typed=True)
@@ -490,31 +496,69 @@ def _dump_pydantic_model(data: BaseModelLike, dump_config: SchemaDumpConfig) -> 
     return dumped
 
 
+@lru_cache(maxsize=1)
+def _get_msgspec_factory_type() -> "Optional[type[Any]]":
+    """Return msgspec's internal ``Factory`` wrapper type when available."""
+    try:
+        from msgspec._core import Factory  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return cast("type[Any]", Factory)
+
+
+@lru_cache(maxsize=256)
+def _get_struct_default_specs(struct_cls: "type[Any]") -> "dict[str, tuple[bool, Any]]":
+    """Return cached default values and factory callables for ``struct_cls`` without evaluating annotations."""
+    fields = cast("tuple[str, ...]", getattr(struct_cls, "__struct_fields__", ()))
+    defaults = cast("tuple[Any, ...]", getattr(struct_cls, "__struct_defaults__", ()))
+    if not fields or not defaults:
+        return {}
+    factory_type = _get_msgspec_factory_type()
+    specs: dict[str, tuple[bool, Any]] = {}
+    for name, raw_default in zip(fields[-len(defaults) :], defaults):
+        if raw_default is NODEFAULT:
+            continue
+        if factory_type is not None and isinstance(raw_default, factory_type):
+            specs[name] = (True, getattr(raw_default, "factory", raw_default))
+        else:
+            specs[name] = (False, raw_default)
+    return specs
+
+
 def _dump_msgspec_struct(data: Struct, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
-    """Dump a msgspec struct according to the schema dump config."""
+    """Dump a msgspec struct according to the schema dump config.
+
+    Returns a shallow dict matching :func:`msgspec.structs.asdict` so nested
+    ``Struct`` instances retain their ``tag`` and ``rename`` metadata and cyclic
+    references do not recurse infinitely.
+    """
+    exclude_sentinels = dump_config.exclude_sentinels
+    exclude_none = dump_config.exclude_none
+    exclude_defaults = dump_config.exclude_defaults
     try:
         values = msgspec_asdict(data)
     except (AttributeError, TypeError):
         values = msgspec_asdict_stub(data)
-    exclude_sentinels = dump_config.exclude_sentinels
-    exclude_none = dump_config.exclude_none
-    if not dump_config.exclude_defaults:
-        if not exclude_sentinels and not exclude_none:
-            return values
-        return {
-            name: value
-            for name, value in values.items()
-            if not (exclude_sentinels and value is UNSET) and not (exclude_none and value is None)
-        }
-    defaults = getattr(data, "__struct_defaults__", ())
-    default_values = dict(zip(data.__struct_fields__[-len(defaults) :], defaults)) if defaults else {}
-    return {
-        name: value
-        for name, value in values.items()
-        if not (exclude_sentinels and value is UNSET)
-        and not (exclude_none and value is None)
-        and not (name in default_values and value == default_values[name])
-    }
+
+    default_specs = _get_struct_default_specs(type(data)) if exclude_defaults else None
+    if not exclude_sentinels and not exclude_none and not default_specs:
+        return values
+
+    dumped: dict[str, Any] = {}
+    for key, value in values.items():
+        if exclude_sentinels and value is UNSET:
+            continue
+        if exclude_none and value is None:
+            continue
+        if default_specs is not None:
+            spec = default_specs.get(key)
+            if spec is not None:
+                is_factory, default_or_factory = spec
+                default_val = default_or_factory() if is_factory else default_or_factory
+                if value == default_val:
+                    continue
+        dumped[key] = value
+    return dumped
 
 
 def _dump_attrs_instance(data: AttrsLike, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
