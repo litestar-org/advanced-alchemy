@@ -4,10 +4,10 @@ import contextlib
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final, Generic, Optional, cast
 
-from sqlalchemy import Dialect, Table, and_, any_, inspect, or_, tuple_
+from sqlalchemy import Dialect, Table, and_, any_, or_, tuple_
 from sqlalchemy.sql import ColumnElement
 
-from advanced_alchemy.base import model_to_dict
+from advanced_alchemy.base import _get_instance_state, model_to_dict  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.exceptions import RepositoryError
 from advanced_alchemy.filters._base import ARRAY_BIND_SAFE_TYPES, can_bind_as_array
 from advanced_alchemy.operations import UpsertStrategy, resolve_column_default
@@ -226,18 +226,18 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         protected_columns = set(strategy.conflict_columns)
         protected_columns.update(column.key for column in table.primary_key.columns)
         candidate_columns = [column for column in table.columns if column.key not in protected_columns]
-        first_state = inspect(data[0])
+        first_state = _get_instance_state(data[0], raiseerr=True)
         first_update_column_set = {
             column.key
             for column in candidate_columns
             if has_upsert_update_intent(data[0], first_state, column.key) or column.onupdate is not None
         }
         for datum in data[1:]:
-            instance_state = inspect(datum)
+            datum_state = _get_instance_state(datum, raiseerr=True)
             current_update_column_set = {
                 column.key
                 for column in candidate_columns
-                if has_upsert_update_intent(datum, instance_state, column.key) or column.onupdate is not None
+                if has_upsert_update_intent(datum, datum_state, column.key) or column.onupdate is not None
             }
             if current_update_column_set != first_update_column_set:
                 return None
@@ -314,9 +314,9 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         """Convert a model instance to a row dict suitable for native upsert execution."""
         prepared_row = model_to_dict(instance)
         table = cast("Table", self.model_type.__table__)
-        instance_state = inspect(instance)
+        state = _get_instance_state(instance, raiseerr=True)
         for column in table.columns:
-            has_update_intent = has_upsert_update_intent(instance, instance_state, column.key)
+            has_update_intent = has_upsert_update_intent(instance, state, column.key)
             self._prepare_upsert_column_value(prepared_row, instance, column, has_update_intent)
         return prepared_row
 

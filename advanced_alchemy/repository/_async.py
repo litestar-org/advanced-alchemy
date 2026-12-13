@@ -47,7 +47,7 @@ from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
 from sqlalchemy.sql.selectable import ForUpdateArg, ForUpdateParameter
 
 from advanced_alchemy._listeners import flush_pending_async_listener_tasks
-from advanced_alchemy.base import model_to_dict
+from advanced_alchemy.base import _get_instance_state, model_to_dict  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.exceptions import (
     ErrorMessages,
     ImproperConfigurationError,
@@ -851,8 +851,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         ):
             self.session.add_all(data)
             await self._flush_or_commit(auto_commit=auto_commit)
-            for datum in data:
-                self._expunge(datum, auto_expunge=auto_expunge)
+            self._expunge_many(data, auto_expunge=auto_expunge)
             return data
 
     async def delete(
@@ -1012,8 +1011,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             for instance in instances:
                 self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances
 
     def _build_composite_pk_filter(self, chunk: Sequence[tuple[Any, ...]]) -> ColumnElement[bool]:
@@ -1225,8 +1223,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             for instance in instances:
                 self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances
 
     async def _fetch_many_by_ids(
@@ -1401,8 +1398,6 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             loader_options=loader_options,
             execution_options=execution_options,
         )
-        if execution_options:
-            statement = statement.execution_options(**execution_options)
         if supports_returning and statement_type != "select":
             statement = cast("ReturningDelete[tuple[ModelT]]", statement.returning(model_type))  # type: ignore[union-attr,assignment]  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType,reportAttributeAccessIssue,reportUnknownVariableType]
         use_in = not self._prefer_any or not can_bind_as_array(id_chunk, id_attribute.type)
@@ -1534,8 +1529,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
             instances = list(result.scalars())
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return cast("List[ModelT]", instances)
 
     async def _get_many_cached_creator(
@@ -2419,8 +2413,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 for instance in instances:
                     self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
                 await self._flush_or_commit(auto_commit=auto_commit)
-                for instance in instances:
-                    self._expunge(instance, auto_expunge=auto_expunge)
+                self._expunge_many(instances, auto_expunge=auto_expunge)
                 return instances
             await self.session.execute(statement, data_to_update, execution_options=execution_options)
             if self.has_composite_pk:
@@ -2455,8 +2448,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     use_cache=False,
                     bind_group=bind_group,
                 )
-            for instance in updated_instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(updated_instances, auto_expunge=auto_expunge)
             return updated_instances
 
     def _get_update_many_statement(
@@ -2613,18 +2605,26 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             or committing. We skip expunge for objects that are already detached or
             marked for deletion to avoid InvalidRequestError.
         """
-        if auto_expunge is None:
-            auto_expunge = self.auto_expunge
-
-        if not auto_expunge:
+        if not (self.auto_expunge if auto_expunge is None else auto_expunge):
             return
 
-        state = inspect(instance)
+        state = _get_instance_state(instance)
         if state is not None and (state.deleted or state.detached):
             return
 
         self.session.expunge(instance)
-        return
+
+    def _expunge_many(self, instances: "Iterable[ModelT]", auto_expunge: "Optional[bool]") -> None:
+        """Remove instances from the session when ``auto_expunge`` is enabled."""
+        if not (self.auto_expunge if auto_expunge is None else auto_expunge):
+            return
+
+        expunge = self.session.expunge
+        for instance in instances:
+            state = _get_instance_state(instance)
+            if state is not None and (state.deleted or state.detached):
+                continue
+            expunge(instance)
 
     async def _flush_or_commit(self, auto_commit: Optional[bool]) -> None:
         if auto_commit is None:
@@ -2705,25 +2705,22 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 statement.add_columns(over(sql_func.count())),
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
-            count: int = 0
-            instances: List[ModelT] = []
-            for i, row in enumerate(result):
-                row_values = tuple(row)
-                instance = cast("ModelT", row_values[0])
-                self._expunge(instance, auto_expunge=auto_expunge)
-                instances.append(instance)
-                if i == 0:
-                    count = int(row_values[1])
-            if not instances and has_offset_filter(filters):
-                # an empty page has no row to carry the window count, so count the filtered rows separately
-                count_result = await self.session.execute(
-                    self._get_count_stmt(
-                        statement,
-                        loader_options=loader_options,
-                        execution_options=execution_options,
-                    ),
-                )
-                count = int(count_result.scalar_one())
+            rows = cast("Sequence[tuple[ModelT, int]]", result.all())
+            if not rows:
+                count = 0
+                if has_offset_filter(filters):
+                    count_result = await self.session.execute(
+                        self._get_count_stmt(
+                            statement,
+                            loader_options=loader_options,
+                            execution_options=execution_options,
+                        ),
+                    )
+                    count = int(count_result.scalar_one())
+                return [], count
+            count = int(rows[0][1])
+            instances = [row[0] for row in rows]
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances, count
 
     async def _get_many_and_count_basic(
@@ -2792,11 +2789,9 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 statement,
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
-            instances: List[ModelT] = []
-            for (instance,) in result:
-                self._expunge(instance, auto_expunge=auto_expunge)
-                instances.append(instance)
-            return instances, count
+            instances = list(result.scalars())
+            self._expunge_many(instances, auto_expunge=auto_expunge)
+            return cast("List[ModelT]", instances), count
 
     @staticmethod
     def _get_count_stmt(
@@ -3039,8 +3034,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             for instance in instances:
                 self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
         return instances
 
     async def _upsert_many_fallback(
@@ -3117,8 +3111,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     ),
                 )
             await self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
         return instances
 
     async def _upsert_many_native(
