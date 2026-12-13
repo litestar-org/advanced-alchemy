@@ -811,6 +811,8 @@ class _FixtureWriter:
     __slots__ = (
         "_archive",
         "_closed",
+        "_csv_buffer",
+        "_csv_writer",
         "_final_paths",
         "_force_rollover",
         "_header",
@@ -874,6 +876,8 @@ class _FixtureWriter:
         self.base_path.mkdir(parents=True, exist_ok=True)
         self._archive: Optional[zipfile.ZipFile] = None
         self._closed = False
+        self._csv_buffer: Optional[io.StringIO] = None
+        self._csv_writer: Optional[Any] = None
         self._final_paths: list[Path] = []
         self._force_rollover = False
         self._header: Optional[list[Any]] = None
@@ -1048,12 +1052,15 @@ class _FixtureWriter:
         """Narrow an arbitrary record to a typed mapping for static type checkers."""
         return isinstance(value, Mapping)
 
-    @staticmethod
-    def _encode_csv_row(values: "Iterable[Any]") -> str:
+    def _encode_csv_row(self, values: "Iterable[Any]") -> str:
         """Format a single CSV row using Python's excel dialect."""
-        buffer = io.StringIO()
-        csv.writer(buffer).writerow(values)
-        return buffer.getvalue()
+        if self._csv_buffer is None or self._csv_writer is None:
+            self._csv_buffer = io.StringIO()
+            self._csv_writer = csv.writer(self._csv_buffer)
+        self._csv_buffer.seek(0)
+        self._csv_buffer.truncate(0)
+        self._csv_writer.writerow(values)
+        return self._csv_buffer.getvalue()
 
     def _require_sink(self) -> "Union[IO[bytes], gzip.GzipFile]":
         """Return the active byte sink handle or raise if the writer is closed."""

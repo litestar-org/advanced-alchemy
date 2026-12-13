@@ -11,6 +11,9 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.inspection import inspect
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import instance_state
+from sqlalchemy.orm.exc import UnmappedInstanceError
+from sqlalchemy.orm.state import InstanceState
 from sqlalchemy.util.concurrency import await_only, in_greenlet
 
 from advanced_alchemy.types.file_object import (
@@ -28,7 +31,6 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import async_scoped_session
     from sqlalchemy.orm import UOWTransaction, scoped_session
-    from sqlalchemy.orm.state import InstanceState
 
     from advanced_alchemy.cache import CacheManager
 
@@ -44,6 +46,17 @@ _PENDING_ASYNC_TASKS_KEY = "_aa_pending_async_tasks"
 _TOUCH_SKIP_KEYS: frozenset[str] = frozenset({"updated_at"})
 
 logger = logging.getLogger("advanced_alchemy")
+
+
+def _get_instance_state(instance: Any) -> "Optional[InstanceState[Any]]":
+    """Return SQLAlchemy's ``InstanceState`` without MRO inspection overhead."""
+    try:
+        state = instance_state(instance)
+    except (AttributeError, UnmappedInstanceError):
+        state = None
+    if isinstance(state, InstanceState):
+        return state
+    return cast("Optional[InstanceState[Any]]", inspect(instance, raiseerr=False))
 
 
 async def flush_pending_async_listener_tasks(session: Any) -> None:
@@ -147,7 +160,7 @@ class FileObjectInspector:
     @staticmethod
     def inspect_instance(instance: Any, tracker: FileObjectSessionTracker) -> None:
         """Inspect an instance for changes in FileObject attributes."""
-        state = inspect(instance)
+        state = _get_instance_state(instance)
         if not state:
             return
         mapper = state.mapper
@@ -316,7 +329,7 @@ class BaseFileObjectListener:
             FileObjectInspector.inspect_instance(instance, tracker)
 
         for instance in session.deleted:
-            state = inspect(instance)
+            state = _get_instance_state(instance)
             if not state:
                 continue
             mapper = state.mapper
@@ -660,7 +673,7 @@ def touch_updated_timestamp(session: Session, *_: Any) -> None:
     """
     now: Optional[dt.datetime] = None
     for instance in session.dirty:
-        state = inspect(instance)
+        state = _get_instance_state(instance)
         if not state or not hasattr(state.mapper.class_, "updated_at") or state.deleted or instance in session.new:
             continue
         updated_at_attr = state.attrs.get("updated_at")
