@@ -1,3 +1,6 @@
+import copy
+import pickle
+import threading
 from types import ModuleType
 from typing import Any, Callable
 from unittest.mock import patch
@@ -8,6 +11,7 @@ from litestar.config.app import AppConfig
 from litestar.plugins import InitPluginProtocol, SerializationPlugin
 from litestar.status_codes import HTTP_200_OK
 from litestar.testing import RequestFactory, create_test_client
+from litestar.typing import FieldDefinition
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,6 +21,7 @@ from advanced_alchemy.extensions.litestar import (
     SQLAlchemyInitPlugin,
     SQLAlchemySerializationPlugin,
 )
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
 from advanced_alchemy.service.pagination import OffsetPagination
 
 
@@ -271,3 +276,79 @@ def test_pagination_serialization() -> None:
     with create_test_client(paginated_handler, plugins=[SQLAlchemySerializationPlugin()]) as client:
         response = client.get("/paginated")
         assert response.status_code == HTTP_200_OK
+
+
+def test_serialization_plugin_create_dto_is_thread_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify concurrent create_dto_for_type calls synchronize cleanly."""
+    plugin = SQLAlchemySerializationPlugin()
+    field_def = FieldDefinition.from_annotation(User)
+    creation_count = 0
+    first_entered = threading.Event()
+    peers_ready = threading.Barrier(7, timeout=2)
+    peer_attempting = threading.Event()
+    results: list[type[Any]] = []
+    errors: list[BaseException] = []
+    results_lock = threading.Lock()
+    original_get_config = SQLAlchemyDTO.get_config_for_model_type.__func__
+
+    @classmethod  # type: ignore[misc]
+    def _tracked_get_config(cls: type[SQLAlchemyDTO[Any]], config: Any, model_type: Any) -> Any:
+        nonlocal creation_count
+        with results_lock:
+            creation_count += 1
+            is_first = creation_count == 1
+        if is_first:
+            first_entered.set()
+            assert peer_attempting.wait(timeout=2)
+        return original_get_config(cls, config, model_type)
+
+    monkeypatch.setattr(SQLAlchemyDTO, "get_config_for_model_type", _tracked_get_config)
+
+    def _first() -> None:
+        try:
+            dto_cls = plugin.create_dto_for_type(field_def)
+            with results_lock:
+                results.append(dto_cls)
+        except BaseException as exc:
+            with results_lock:
+                errors.append(exc)
+
+    def _peer() -> None:
+        try:
+            assert first_entered.wait(timeout=2)
+            if peers_ready.wait() == 0:
+                peer_attempting.set()
+            dto_cls = plugin.create_dto_for_type(field_def)
+            with results_lock:
+                results.append(dto_cls)
+        except BaseException as exc:
+            with results_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=_first), *(threading.Thread(target=_peer) for _ in range(7))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert errors == []
+    assert creation_count == 1
+    assert len(results) == 8
+    assert all(dto_cls is results[0] for dto_cls in results)
+
+
+def test_serialization_plugin_supports_deepcopy_pickle_and_uninitialized_subclass() -> None:
+    """Verify SQLAlchemySerializationPlugin can be copied, pickled, and subclassed without super().__init__."""
+    plugin = SQLAlchemySerializationPlugin()
+    field_def = FieldDefinition.from_annotation(User)
+
+    copied = copy.deepcopy(plugin)
+    restored = pickle.loads(pickle.dumps(plugin))
+    assert copied.create_dto_for_type(field_def) is not None
+    assert restored.create_dto_for_type(field_def) is not None
+
+    class _CustomPlugin(SQLAlchemySerializationPlugin):
+        def __init__(self) -> None:
+            self._type_dto_map = {}
+
+    assert _CustomPlugin().create_dto_for_type(field_def) is not None

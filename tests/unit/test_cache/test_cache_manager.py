@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from typing import Any
 from unittest.mock import MagicMock
@@ -600,3 +601,139 @@ async def test_async_repository_cache_invalidation_before_auto_commit() -> None:
             assert await cache_manager.get_entity_async(_AsyncCachedItem.__tablename__, 3, _AsyncCachedItem) is None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.skipif(not DOGPILE_CACHE_INSTALLED, reason="dogpile.cache not installed")
+def test_cache_manager_concurrent_model_version_updates(memory_config: CacheConfig) -> None:
+    """Verify concurrent model version bumps, reads, and invalidations are thread-safe."""
+    manager = CacheManager(memory_config)
+    barrier = threading.Barrier(6)
+    errors: list[BaseException] = []
+    errors_lock = threading.Lock()
+
+    def _worker(worker_id: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            for idx in range(25):
+                model = f"Model{idx % 3}"
+                if worker_id % 3 == 0:
+                    manager.bump_model_version_sync(model)
+                elif worker_id % 3 == 1:
+                    version = manager.get_model_version_sync(model)
+                    assert isinstance(version, str)
+                else:
+                    manager.invalidate_all_sync()
+        except BaseException as exc:
+            with errors_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+
+
+@pytest.mark.skipif(not DOGPILE_CACHE_INSTALLED, reason="dogpile.cache not installed")
+def test_cache_manager_get_model_version_preserves_concurrent_bump_and_invalidation(memory_config: CacheConfig) -> None:
+    """Verify get_model_version_sync never overwrites concurrent bumps or invalidations with stale tokens."""
+    from dogpile.cache import make_region
+
+    class _RaceRegion:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.on_get: Any = None
+
+        def get(self, key: str, expiration_time: Any = None, ignore_expiration: bool = False) -> Any:
+            val = self._inner.get(key, expiration_time=expiration_time, ignore_expiration=ignore_expiration)
+            if self.on_get is not None and key.endswith(":version"):
+                cb = self.on_get
+                self.on_get = None
+                cb()
+            return val
+
+        def set(self, key: str, value: Any) -> None:
+            self._inner.set(key, value)
+
+        def delete(self, key: str) -> None:
+            self._inner.delete(key)
+
+        def invalidate(self, hard: bool = True) -> None:
+            self._inner.invalidate(hard=hard)
+
+    holder: dict[str, _RaceRegion] = {}
+
+    def _factory(_: CacheConfig) -> _RaceRegion:
+        region = _RaceRegion(
+            make_region().configure(memory_config.backend, expiration_time=memory_config.expiration_time)
+        )
+        holder["region"] = region
+        return region
+
+    manager = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300, region_factory=_factory))
+    manager.set_sync("items:version", "stale-v1")
+
+    bumped_holder: list[str] = []
+    holder["region"].on_get = lambda: bumped_holder.append(manager.bump_model_version_sync("items"))
+    observed = manager.get_model_version_sync("items")
+    assert len(bumped_holder) == 1
+    assert observed == bumped_holder[0]
+    assert manager.get_model_version_sync("items") == bumped_holder[0]
+
+    manager2 = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300, region_factory=_factory))
+    manager2.set_sync("orders:version", "pre-clear")
+    holder["region"].on_get = manager2.invalidate_all_sync
+    assert manager2.get_model_version_sync("orders") == "0"
+    assert manager2.get_model_version_sync("orders") == "0"
+
+
+@pytest.mark.skipif(not DOGPILE_CACHE_INSTALLED, reason="dogpile.cache not installed")
+def test_cache_manager_region_lazy_init_is_thread_safe(memory_config: CacheConfig) -> None:
+    """Verify CacheManager.region creates at most one region under concurrent first access."""
+    from dogpile.cache import make_region
+
+    created: list[Any] = []
+    count_lock = threading.Lock()
+    first_entered = threading.Event()
+    second_ready = threading.Event()
+
+    def _factory(_: CacheConfig) -> Any:
+        with count_lock:
+            is_first = not created
+            created.append(object())
+        if is_first:
+            first_entered.set()
+            second_ready.wait(timeout=0.5)
+        return make_region().configure(memory_config.backend, expiration_time=memory_config.expiration_time)
+
+    manager = CacheManager(CacheConfig(backend="dogpile.cache.memory", expiration_time=300, region_factory=_factory))
+    regions: list[Any] = []
+    errors: list[BaseException] = []
+
+    def _first() -> None:
+        try:
+            regions.append(manager.region)
+        except BaseException as exc:
+            errors.append(exc)
+
+    def _second() -> None:
+        try:
+            first_entered.wait(timeout=2)
+            second_ready.set()
+            regions.append(manager.region)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_first)
+    t2 = threading.Thread(target=_second)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert errors == []
+    assert len(created) == 1
+    assert len(regions) == 2
+    assert regions[0] is regions[1]
