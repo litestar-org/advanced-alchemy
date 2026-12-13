@@ -5,17 +5,31 @@ should be a SQLAlchemy model.
 """
 
 import datetime as dt
+import types
 from collections.abc import Mapping, Sequence
 from dataclasses import fields as dataclass_fields
 from decimal import Decimal
-from enum import Enum
 from functools import lru_cache, partial
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast, get_args, get_origin, overload
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Callable,
+    Literal,
+    Optional,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    overload,
+)
 from uuid import UUID
 
+from typing_extensions import is_typeddict
+
 from advanced_alchemy.exceptions import AdvancedAlchemyError, ImproperConfigurationError
-from advanced_alchemy.filters import CursorFilter, LimitOffsetFilter, StatementFilter
+from advanced_alchemy.filters import CursorFilter, FilterSet, LimitOffsetFilter, StatementFilter
 from advanced_alchemy.repository._util import (
     ModelRepositoryMixin,
     is_mapped_model_class,
@@ -28,7 +42,11 @@ from advanced_alchemy.typing import (
     CATTRS_INSTALLED,
     MSGSPEC_INSTALLED,
     PYDANTIC_INSTALLED,
+    UUID_UTILS_INSTALLED,
     CattrsStructureHandlerNotFoundError,
+    DecodeError,
+    UUIDUtils,
+    ValidationError,
     cattrs_global_converter,
 )
 from advanced_alchemy.utils.serialization import (
@@ -54,13 +72,25 @@ if TYPE_CHECKING:
 __all__ = ("ResultConverter", "configure_service_subclass", "find_filter", "resolve_item_ids")
 
 _MISSING: Any = object()
+_NONE_TYPE: Any = type(None)
+_UNION_TYPE: Any = getattr(types, "UnionType", None)
+_UNION_ORIGINS: "tuple[Any, ...]" = (Union, _UNION_TYPE) if _UNION_TYPE is not None else (Union,)
+_UUID_TYPES: "tuple[type[Any], ...]" = (UUID, UUIDUtils) if UUID_UTILS_INSTALLED else (UUID,)
 
-DEFAULT_TYPE_DECODERS = [  # pyright: ignore[reportUnknownVariableType]
-    (lambda x: x is UUID, lambda t, v: t(v.hex)),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
-    (lambda x: x is dt.datetime, lambda t, v: t(v.isoformat())),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
-    (lambda x: x is dt.date, lambda t, v: t(v.isoformat())),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
-    (lambda x: x is dt.time, lambda t, v: t(v.isoformat())),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
-    (lambda x: x is Enum, lambda t, v: t(v.value)),  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType]
+
+def _is_uuid_type(target_type: Any) -> bool:
+    return isinstance(target_type, type) and issubclass(target_type, _UUID_TYPES)
+
+
+def _decode_uuid_type(target_type: Any, value: Any) -> Any:
+    hex_val = getattr(value, "hex", None)
+    if isinstance(hex_val, str):
+        return target_type(hex_val)
+    return target_type(value)
+
+
+DEFAULT_TYPE_DECODERS: list[tuple[Callable[[Any], bool], Callable[[Any, Any], Any]]] = [
+    (_is_uuid_type, _decode_uuid_type),
 ]
 
 
@@ -132,8 +162,6 @@ def find_filter(
     Returns:
         The match filter instance or None
     """
-    from advanced_alchemy.filters import FilterSet
-
     for filter_ in filters:
         if isinstance(filter_, filter_type):
             return filter_
@@ -358,9 +386,10 @@ class ResultConverter:
         """
         if filters is None:
             filters = []
-        cursor_page = self._to_cursor_page(data, filters, schema_type, pagination_type)
-        if cursor_page is not None:
-            return cursor_page
+        if filters or pagination_type is not None:
+            cursor_page = self._to_cursor_page(data, filters, schema_type, pagination_type)
+            if cursor_page is not None:
+                return cursor_page
         if schema_type is None:
             if not isinstance(data, Sequence):
                 return cast("ModelOrRowMappingT", data)  # type: ignore[unreachable,unused-ignore]
@@ -368,57 +397,33 @@ class ResultConverter:
                 "OffsetPagination[ModelOrRowMappingT]",
                 _create_pagination(cast("Sequence[ModelOrRowMappingT]", data), filters, total),
             )
-        if MSGSPEC_INSTALLED and _is_msgspec_schema(schema_type):
-            if not isinstance(data, Sequence):
-                return cast(
-                    "ModelDTOT",
-                    convert(
-                        obj=data,
-                        type=schema_type,
-                        from_attributes=True,
-                        dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
-                    ),
-                )
-            converted_items = convert(
-                obj=data,
-                type=_get_list_schema_type(cast("Any", schema_type)),
-                from_attributes=True,
-                dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
+        target_kind, unwrapped_schema = _get_schema_target(schema_type)
+        if MSGSPEC_INSTALLED and target_kind in ("msgspec", "dataclass"):
+            return cast(
+                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
+                _convert_with_msgspec(data, schema_type, filters, total),
             )
-            return cast("OffsetPagination[ModelDTOT]", _create_pagination(converted_items, filters, total))
 
-        if PYDANTIC_INSTALLED and issubclass(schema_type, BaseModel):
+        if PYDANTIC_INSTALLED and target_kind == "pydantic":
             if not isinstance(data, Sequence):
                 return cast(
                     "ModelDTOT",
                     get_type_adapter(schema_type).validate_python(data, from_attributes=True),
                 )
-            validated_items = get_type_adapter(_get_list_schema_type(schema_type)).validate_python(
+            validated_items = get_type_adapter(_get_list_schema_type(cast("Any", schema_type))).validate_python(
                 data, from_attributes=True
             )
             return cast("OffsetPagination[ModelDTOT]", _create_pagination(validated_items, filters, total))
-        if is_dataclass(schema_type):
+        if target_kind in ("dataclass", "pydantic_dataclass"):
             return cast(
                 "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
-                _convert_to_dataclass(data, schema_type, filters, total),
+                _convert_to_dataclass(data, schema_type, unwrapped_schema, filters, total),
             )
-        if CATTRS_INSTALLED and is_attrs_schema(schema_type):
-            cattrs_converter = _get_cattrs_converter()
-            if not isinstance(data, Sequence):
-                return cast("ModelDTOT", cattrs_converter.structure(schema_dump(data), schema_type))
-            structured_items = cattrs_converter.structure(
-                [schema_dump(item) for item in data], _get_list_schema_type(cast("Any", schema_type))
+        if (CATTRS_INSTALLED or ATTRS_INSTALLED) and target_kind == "attrs":
+            return cast(
+                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
+                _convert_to_attrs(data, schema_type, unwrapped_schema, filters, total),
             )
-            return cast("OffsetPagination[ModelDTOT]", _create_pagination(structured_items, filters, total))
-
-        if ATTRS_INSTALLED and is_attrs_schema(schema_type):
-            field_names = _get_attrs_field_names(schema_type)  # type: ignore[arg-type]
-
-            if not isinstance(data, Sequence):
-                return cast("ModelDTOT", _convert_attrs_item(data, schema_type, field_names))
-
-            converted_items = [_convert_attrs_item(item, schema_type, field_names) for item in data]
-            return cast("OffsetPagination[ModelDTOT]", _create_pagination(converted_items, filters, total))
 
         raise _unsupported_schema_type_error()
 
@@ -458,12 +463,80 @@ class ResultConverter:
         )
 
 
+def _convert_to_attrs(
+    data: Any,
+    schema_type: Any,
+    attrs_type: Any,
+    filters: Any,
+    total: "Optional[int]",
+) -> Any:
+    """Convert single items or sequences into an ``attrs`` schema target."""
+    is_sequence = isinstance(data, Sequence)
+    allows_none = _allows_none(schema_type)
+    if not is_sequence and data is None and allows_none:
+        return None
+    if CATTRS_INSTALLED:
+        cattrs_converter = _get_cattrs_converter()
+        if not is_sequence:
+            return cattrs_converter.structure(schema_dump(data), schema_type)
+        structured_items = cattrs_converter.structure(
+            [schema_dump(item) for item in cast("Sequence[Any]", data)], _get_list_schema_type(schema_type)
+        )
+        return _create_pagination(structured_items, filters, total)
+
+    field_names_attrs = _get_attrs_field_names(attrs_type)
+    if not is_sequence:
+        return _convert_attrs_item(data, attrs_type, field_names_attrs)
+    converted_items = [
+        None if (allows_none and item is None) else _convert_attrs_item(item, attrs_type, field_names_attrs)
+        for item in cast("Sequence[Any]", data)
+    ]
+    return _create_pagination(converted_items, filters, total)
+
+
+def _convert_with_msgspec(
+    data: Any,
+    schema_type: Any,
+    filters: Any,
+    total: "Optional[int]",
+) -> Any:
+    """Convert single items or sequences into a ``msgspec``-supported schema target."""
+    is_sequence = isinstance(data, Sequence)
+    convert_target = _get_list_schema_type(schema_type) if is_sequence else schema_type
+    try:
+        converted = convert(
+            obj=data,
+            type=convert_target,
+            from_attributes=True,
+            dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
+        )
+    except ValidationError:
+        typeddict_plan = _collect_typeddict_conversion_plan(schema_type)
+        if typeddict_plan is None:
+            raise
+        field_names, preserve_types = typeddict_plan
+        normalized_data = (
+            [_typeddict_item_to_dict(item, field_names, preserve_types) for item in cast("Sequence[Any]", data)]
+            if is_sequence
+            else _typeddict_item_to_dict(data, field_names, preserve_types)
+        )
+        converted = convert(
+            obj=normalized_data,
+            type=convert_target,
+            from_attributes=True,
+            dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
+        )
+    if not is_sequence:
+        return converted
+    return _create_pagination(converted, filters, total)
+
+
 def _default_msgspec_deserializer(
     target_type: Any,
     value: Any,
     type_decoders: "Union[Sequence[tuple[Callable[[Any], bool], Callable[[Any, Any], Any]]], None]" = None,
 ) -> Any:  # pragma: no cover
-    """Transform values non-natively supported by ``msgspec``
+    """Transform values non-natively supported by ``msgspec``.
 
     Args:
         target_type: Encountered type
@@ -471,28 +544,34 @@ def _default_msgspec_deserializer(
         type_decoders: Optional sequence of type decoders
 
     Raises:
-        TypeError: If the value cannot be coerced to the target type
+        NotImplementedError: If ``target_type`` is not handled by this deserializer
+        TypeError: If conversion fails for a supported target type
 
     Returns:
         A ``msgspec``-supported type
     """
-
-    if isinstance(value, target_type):
-        return value
-
-    if type_decoders:
-        for predicate, decoder in type_decoders:
-            if predicate(target_type):
-                return decoder(target_type, value)
-
-    if issubclass(target_type, (Path, PurePath, UUID)):
-        return target_type(value)
-
     try:
-        return target_type(value)
-    except Exception as e:
+        if isinstance(target_type, type) and isinstance(value, target_type):
+            return value
+
+        if type_decoders:
+            for predicate, decoder in type_decoders:
+                if predicate(target_type):
+                    return decoder(target_type, value)
+
+        if isinstance(target_type, type) and issubclass(target_type, (Path, PurePath)):
+            return target_type(value)
+
+        if isinstance(target_type, type) and not is_typeddict(target_type):
+            return target_type(value)
+    except (DecodeError, NotImplementedError, ValidationError):
+        raise
+    except Exception as exc:
         msg = f"Unsupported type: {type(value)!r}"
-        raise TypeError(msg) from e
+        raise TypeError(msg) from exc
+
+    msg = f"Unsupported target type: {target_type!r}"
+    raise NotImplementedError(msg)
 
 
 _DEFAULT_MSGSPEC_DEC_HOOK = partial(
@@ -548,9 +627,17 @@ def _get_cattrs_converter() -> Any:
 
 
 @lru_cache(maxsize=256)
-def _get_list_schema_type(schema_type: "type[Any]") -> Any:
+def _get_list_schema_type_cached(schema_type: Any) -> Any:
     """Return and cache ``list[schema_type]`` generic alias."""
-    return list[schema_type]  # type: ignore[valid-type]
+    return list[schema_type]
+
+
+def _get_list_schema_type(schema_type: Any) -> Any:
+    """Return ``list[schema_type]`` without failing when ``schema_type`` is unhashable."""
+    try:
+        return _get_list_schema_type_cached(schema_type)
+    except TypeError:
+        return list[schema_type]
 
 
 @lru_cache(maxsize=128)
@@ -596,18 +683,158 @@ def _unsupported_schema_type_error() -> AdvancedAlchemyError:
     return AdvancedAlchemyError("`schema_type` should be a valid Pydantic, Msgspec, attrs, or dataclass schema")
 
 
-def _is_msgspec_schema(schema_type: "type[Any]") -> bool:
-    """Return whether ``msgspec`` builds ``schema_type``: a ``Struct`` or a dataclass Pydantic does not validate.
+def _unwrap_schema_type(schema_type: Any) -> Any:
+    """Unwrap ``Annotated``, generic aliases, and ``Optional`` wrappers to their target schema class."""
+    current = schema_type
+    while True:
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        if origin in _UNION_ORIGINS:
+            non_none = [arg for arg in get_args(current) if arg is not _NONE_TYPE]
+            if len(non_none) == 1:
+                current = non_none[0]
+                continue
+            return current
+        if isinstance(origin, type):
+            return origin
+        return current
 
-    Args:
-        schema_type: Class to check.
 
-    Returns:
-        ``True`` when ``schema_type`` is converted with :func:`msgspec.convert`.
-    """
-    if issubclass(schema_type, Struct):
-        return True
-    return is_dataclass(schema_type) and not _is_pydantic_dataclass(schema_type)
+def _classify_schema_target_uncached(schema_type: Any) -> "tuple[str, Any]":
+    """Determine conversion target category and unwrapped type for ``schema_type``."""
+    unwrapped = _unwrap_schema_type(schema_type)
+    if is_typeddict(unwrapped):
+        return ("msgspec", unwrapped)
+    if isinstance(unwrapped, type):
+        if issubclass(unwrapped, Struct):
+            return ("msgspec", unwrapped)
+        if is_dataclass(unwrapped):
+            return ("pydantic_dataclass" if _is_pydantic_dataclass(unwrapped) else "dataclass", unwrapped)
+        if issubclass(unwrapped, BaseModel):
+            return ("pydantic", unwrapped)
+        if is_attrs_schema(unwrapped):
+            return ("attrs", unwrapped)
+        return ("unsupported", cast("Any", unwrapped))
+    origin = get_origin(unwrapped)
+    if origin in _UNION_ORIGINS:
+        non_none = [arg for arg in get_args(unwrapped) if arg is not _NONE_TYPE]
+        if non_none and all(_classify_schema_target_uncached(arg)[0] in ("msgspec", "dataclass") for arg in non_none):
+            return ("msgspec", unwrapped)
+    return ("unsupported", unwrapped)
+
+
+@lru_cache(maxsize=256)
+def _classify_schema_target_cached(schema_type: Any) -> "tuple[str, Any]":
+    """Cached wrapper around :func:`_classify_schema_target_uncached`."""
+    return _classify_schema_target_uncached(schema_type)
+
+
+def _get_schema_target(schema_type: Any) -> "tuple[str, Any]":
+    """Return cached conversion category and unwrapped target, falling back for unhashable annotations."""
+    try:
+        return _classify_schema_target_cached(schema_type)
+    except TypeError:
+        return _classify_schema_target_uncached(schema_type)
+
+
+def _allows_none(schema_type: Any) -> bool:
+    """Return whether ``schema_type`` accepts ``None`` via ``Optional`` or ``Union``."""
+    current = schema_type
+    while True:
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        if origin in _UNION_ORIGINS:
+            return any(arg is _NONE_TYPE or _allows_none(arg) for arg in get_args(current))
+        return current is _NONE_TYPE
+
+
+def _extract_typeddict_keys(typeddict_type: Any) -> "tuple[str, ...]":
+    """Return declared and inherited field names for a ``TypedDict`` class."""
+    required_keys = getattr(typeddict_type, "__required_keys__", None)
+    optional_keys = getattr(typeddict_type, "__optional_keys__", None)
+    if required_keys is not None or optional_keys is not None:
+        all_keys: set[str] = set()
+        if required_keys:
+            all_keys.update(required_keys)
+        if optional_keys:
+            all_keys.update(optional_keys)
+        return tuple(sorted(all_keys))
+    return tuple(getattr(typeddict_type, "__annotations__", ()))
+
+
+def _collect_arm_field_names(arm: Any) -> "tuple[str, ...]":
+    """Collect field names for a non-TypedDict union arm such as ``Struct`` or ``dataclass``."""
+    unwrapped = _unwrap_schema_type(arm)
+    if isinstance(unwrapped, type):
+        if issubclass(unwrapped, Struct):
+            return tuple(getattr(unwrapped, "__struct_fields__", ()))
+        if is_dataclass(unwrapped):
+            return tuple(field.name for field in dataclass_fields(unwrapped))
+    return ()
+
+
+def _collect_typeddict_conversion_plan(
+    schema_type: Any,
+) -> "Optional[tuple[tuple[str, ...], tuple[type[Any], ...]]]":
+    """Return union-wide field names and non-TypedDict classes when ``schema_type`` includes a ``TypedDict``."""
+    unwrapped = _unwrap_schema_type(schema_type)
+    if is_typeddict(unwrapped):
+        return (_extract_typeddict_keys(unwrapped), ())
+    origin = get_origin(unwrapped)
+    if origin in _UNION_ORIGINS:
+        names: list[str] = []
+        preserve_types: list[type[Any]] = []
+        has_typeddict = False
+        for arm in get_args(unwrapped):
+            if arm is _NONE_TYPE:
+                continue
+            arm_plan = _collect_typeddict_conversion_plan(arm)
+            if arm_plan is not None:
+                has_typeddict = True
+                for name in arm_plan[0]:
+                    if name not in names:
+                        names.append(name)
+                for preserve_type in arm_plan[1]:
+                    if preserve_type not in preserve_types:
+                        preserve_types.append(preserve_type)
+            else:
+                arm_unwrapped = _unwrap_schema_type(arm)
+                if isinstance(arm_unwrapped, type) and arm_unwrapped not in preserve_types:
+                    preserve_types.append(arm_unwrapped)
+                for name in _collect_arm_field_names(arm):
+                    if name not in names:
+                        names.append(name)
+        if has_typeddict:
+            return (tuple(names), tuple(preserve_types))
+    return None
+
+
+def _typeddict_item_to_dict(
+    item: Any,
+    field_names: "tuple[str, ...]",
+    preserve_types: "tuple[type[Any], ...]" = (),
+) -> Any:
+    """Coerce a mapping, row, or model instance into a ``dict`` for ``TypedDict`` conversion."""
+    if item is None:
+        return None
+    if preserve_types and isinstance(item, preserve_types):
+        return item
+    if isinstance(item, dict):
+        return cast("dict[object, object]", item)
+    source: Any = getattr(item, "_mapping", item)
+    if isinstance(source, Mapping):
+        return dict(cast("Mapping[object, object]", source))
+    if field_names:
+        return _read_field_values(item, field_names)
+    return schema_dump(item)
 
 
 def _is_pydantic_dataclass(schema_type: "type[Any]") -> bool:
@@ -659,39 +886,51 @@ def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, 
     return values
 
 
-def _convert_to_dataclass(data: Any, schema_type: "type[ModelDTOT]", filters: Any, total: "Optional[int]") -> Any:
+def _convert_to_dataclass(
+    data: Any,
+    schema_type: Any,
+    dataclass_type: Any,
+    filters: Any,
+    total: "Optional[int]",
+) -> Any:
     """Convert ``data`` to a dataclass that ``msgspec`` does not build.
 
     Pydantic dataclasses are validated by Pydantic. Other dataclasses receive the declared field values unchanged.
 
     Args:
         data: A single item or a sequence of items.
-        schema_type: Target dataclass.
+        schema_type: Target schema annotation (preserving ``Optional``, ``Annotated``, or generics).
+        dataclass_type: Unwrapped target dataclass class.
         filters: Filters used to build the pagination container.
         total: Total row count for the pagination container.
 
     Returns:
         A ``schema_type`` instance, or an :class:`~advanced_alchemy.service.pagination.OffsetPagination` of them.
     """
-    dataclass_type: Any = schema_type
     field_names = _get_dataclass_init_field_names(dataclass_type)
     validated = _is_pydantic_dataclass(dataclass_type)
+    allows_none = _allows_none(schema_type)
     if not isinstance(data, Sequence):
+        if data is None and allows_none:
+            return None
         values = _read_field_values(data, field_names)
         return (
-            get_type_adapter(dataclass_type).validate_python(values, from_attributes=True)
+            get_type_adapter(schema_type).validate_python(values, from_attributes=True)
             if validated
             else dataclass_type(**values)
         )
     rows = cast("Sequence[Any]", data)  # type: ignore[redundant-cast]
     items: Any
     if validated:
-        items = get_type_adapter(_get_list_schema_type(dataclass_type)).validate_python(
-            [_read_field_values(row, field_names) for row in rows],
+        items = get_type_adapter(_get_list_schema_type(schema_type)).validate_python(
+            [None if (allows_none and row is None) else _read_field_values(row, field_names) for row in rows],
             from_attributes=True,
         )
     else:
-        items = [dataclass_type(**_read_field_values(row, field_names)) for row in rows]
+        items = [
+            None if (allows_none and row is None) else dataclass_type(**_read_field_values(row, field_names))
+            for row in rows
+        ]
     return _create_pagination(items, filters, total)
 
 
@@ -706,10 +945,18 @@ def _create_pagination(items: Any, filters: Any, total: "Optional[int]") -> "Off
     Returns:
         OffsetPagination instance.
     """
-    limit_offset = find_filter(LimitOffsetFilter, filters=filters) or LimitOffsetFilter(limit=len(items), offset=0)
+    limit_offset = find_filter(LimitOffsetFilter, filters=filters) if filters else None
+    item_count = len(items)
+    if limit_offset is None:
+        return OffsetPagination(
+            items=items,
+            limit=item_count,
+            offset=0,
+            total=total if total is not None else item_count,
+        )
     return OffsetPagination(
         items=items,
         limit=limit_offset.limit,
         offset=limit_offset.offset,
-        total=total if total is not None else len(items),
+        total=total if total is not None else item_count,
     )
