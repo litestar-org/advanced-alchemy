@@ -4,4 +4,7 @@
 # For more info about code owners see https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-file-example
 
 # Global Assignment
-*      @litestar-org/maintainers @litestar-org/members
+*                  @litestar-org/maintainers @litestar-org/advanced-alchemy-maintainers @litestar-org/members
+
+# Maintainer-only workflow and repository automation paths
+/.github/          @litestar-org/maintainers
