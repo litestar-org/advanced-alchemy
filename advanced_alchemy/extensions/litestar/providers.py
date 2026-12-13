@@ -109,6 +109,7 @@ SyncServiceT_co = TypeVar("SyncServiceT_co", bound=SQLAlchemySyncRepositoryReadS
 AsyncQueryServiceT_co = TypeVar("AsyncQueryServiceT_co", bound=SQLAlchemyAsyncQueryService, covariant=True)
 SyncQueryServiceT_co = TypeVar("SyncQueryServiceT_co", bound=SQLAlchemySyncQueryService, covariant=True)
 ServiceGroupT = TypeVar("ServiceGroupT", bound=ServiceGroup)
+_PARAM_PREFIX_NON_WORD_RE = re.compile(r"\W+")
 
 __all__ = (
     "DEPENDENCY_DEFAULTS",
@@ -991,7 +992,7 @@ def _make_boolean_filter_builder(field_name: str) -> Callable[[Any], Optional[Bo
 
 
 def _normalize_param_prefix(clean_prefix: str) -> str:
-    ident = re.sub(r"\W+", "_", clean_prefix).strip("_")
+    ident = _PARAM_PREFIX_NON_WORD_RE.sub("_", clean_prefix).strip("_")
     return f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
 
 

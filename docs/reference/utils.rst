@@ -142,6 +142,8 @@ See :doc:`fixtures` for :mod:`advanced_alchemy.utils.fixtures` (``open_fixture_s
 .. py:module:: advanced_alchemy.utils.text
     :no-typesetting:
 
+.. autofunction:: advanced_alchemy.utils.text.camelize
+
 .. autofunction:: advanced_alchemy.utils.text.slugify
 
 .. autofunction:: advanced_alchemy.utils.text.check_email
