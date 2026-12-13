@@ -61,7 +61,6 @@ from advanced_alchemy.service import (
 from advanced_alchemy.utils.dependencies import (
     ChoiceField,
     CursorDefaults,
-    CursorSettings,
     DependencyCache,
     FieldNameType,
     FilterConfig,
@@ -86,6 +85,7 @@ from advanced_alchemy.utils.dependencies import (
     resolve_filter_aliases,
     resolve_filter_fields,
     resolve_pagination_bounds,
+    should_commit_for_status,
 )
 
 logger = logging.getLogger("advanced_alchemy.extensions.fastapi")
@@ -147,25 +147,6 @@ DEPENDENCY_DEFAULTS = DependencyDefaults()
 
 
 dep_cache = DependencyCache()
-
-
-def _should_commit_for_status(status_code: int, commit_mode: str) -> bool:
-    """Determine if we should commit based on status code and commit mode.
-
-    Args:
-        status_code: The HTTP response status code.
-        commit_mode: The configured commit mode.
-
-    Returns:
-        True if the transaction should be committed, False otherwise.
-    """
-    if commit_mode == "manual":
-        return False
-    if commit_mode == "autocommit":
-        return 200 <= status_code < 300  # noqa: PLR2004
-    if commit_mode == "autocommit_include_redirect":
-        return 200 <= status_code < 400  # noqa: PLR2004
-    return False
 
 
 _ASYNC_SERVICE_BASES: tuple[type[Any], ...] = (
@@ -425,7 +406,7 @@ def provide_service(  # noqa: C901, PLR0915
                 should_commit = (
                     exc_info is None
                     and response_status is not None
-                    and _should_commit_for_status(response_status, commit_mode)
+                    and should_commit_for_status(commit_mode, response_status)
                 )
 
                 commit_or_rollback_exc: Optional[Exception] = None
@@ -492,7 +473,7 @@ def provide_service(  # noqa: C901, PLR0915
             should_commit = (
                 exc_info is None
                 and response_status is not None
-                and _should_commit_for_status(response_status, commit_mode)
+                and should_commit_for_status(commit_mode, response_status)
             )
 
             commit_or_rollback_exc: Optional[Exception] = None
@@ -529,21 +510,6 @@ def _fastapi_query_param(alias: str, **kwargs: Any) -> Any:
     return Query(alias=alias, **kwargs)
 
 
-def _create_filterset_dependency(
-    filterset_type: type[FilterSet[Any]], dep_defaults: DependencyDefaults
-) -> Callable[..., list[FilterSet[Any]]]:
-    return create_filterset_dependency(
-        filterset_type,
-        prefix=getattr(dep_defaults, "prefix", None),
-        query_param_factory=_fastapi_query_param,
-        request_annotation=Request,
-        cursor_defaults_getter=_cursor_defaults,
-        error_factory=lambda exc: RequestValidationError(
-            errors=[{"loc": ["query"], "msg": str(exc), "type": "value_error"}]
-        ),
-    )
-
-
 @overload
 def provide_filters(
     config: FilterConfig, dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS, model: Optional[type[Any]] = None
@@ -569,7 +535,16 @@ def provide_filters(
         A FastAPI dependency provider function that aggregates multiple filter dependencies.
     """
     if isinstance(config, type):
-        return _create_filterset_dependency(config, dep_defaults)
+        return create_filterset_dependency(
+            config,
+            prefix=getattr(dep_defaults, "prefix", None),
+            query_param_factory=_fastapi_query_param,
+            request_annotation=Request,
+            cursor_defaults_getter=_cursor_defaults,
+            error_factory=lambda exc: RequestValidationError(
+                errors=[{"loc": ["query"], "msg": str(exc), "type": "value_error"}]
+            ),
+        )
     resolve_pagination_bounds(config, default_size=dep_defaults.DEFAULT_PAGINATION_SIZE)
     filter_keys = {
         "id_filter",
@@ -651,32 +626,6 @@ def _build_collection_filter_provider(
         provider_name=provider_name,
     )
     return cast("Any", Annotated)[return_annotation, Depends(provide_filter)]
-
-
-def _create_cursor_filter_provider(
-    settings: CursorSettings,
-    alias_for: Callable[[str], str],
-    default_size: int,
-    max_size: Optional[int],
-    *,
-    repeatable_order: bool,
-) -> Callable[..., CursorFilter]:
-    """Build the cursor pagination dependency; ordering parameters appear only when sorting is configured."""
-    return create_cursor_filter_provider(
-        settings,
-        alias_for,
-        default_size,
-        max_size,
-        repeatable_order=repeatable_order,
-        query_param_factory=_fastapi_query_param,
-        request_annotation=Request,
-        cursor_defaults_getter=_cursor_defaults,
-        error_factory=lambda exc, field_alias: RequestValidationError(
-            errors=[{"loc": ["query", field_alias], "msg": str(exc), "type": "value_error"}]
-        ),
-        sort_order_param_kwargs={"description": "Sort order ('asc' or 'desc')."},
-        size_param_description="Number of items per page.",
-    )
 
 
 def _cursor_defaults(request: Request) -> Optional[CursorDefaults]:
@@ -880,12 +829,20 @@ def _create_filter_aggregate_function_fastapi(  # noqa: C901, PLR0915
         )
         annotations[param_name] = Annotated[LimitOffsetFilter, Depends(provide_limit_offset_pagination)]
     elif config.get("pagination_type") == "cursor":
-        cursor_provider = _create_cursor_filter_provider(
+        cursor_provider = create_cursor_filter_provider(
             resolve_cursor_settings(config, model),
             alias_for,
             default_pagination_size,
             max_pagination_size,
             repeatable_order=bool(config.get("sort_fields")),
+            query_param_factory=_fastapi_query_param,
+            request_annotation=Request,
+            cursor_defaults_getter=_cursor_defaults,
+            error_factory=lambda exc, field_alias: RequestValidationError(
+                errors=[{"loc": ["query", field_alias], "msg": str(exc), "type": "value_error"}]
+            ),
+            sort_order_param_kwargs={"description": "Sort order ('asc' or 'desc')."},
+            size_param_description="Number of items per page.",
         )
         param_name = dep_defaults.CURSOR_FILTER_DEPENDENCY_KEY
         params.append(

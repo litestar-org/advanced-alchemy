@@ -38,6 +38,39 @@ Installation
 
             poetry add "advanced-alchemy[cli]"
 
+To launch the interactive ``alchemy shell`` with IPython (tab completion, syntax highlighting, and top-level ``await``), install the ``shell`` extra instead or alongside ``cli``:
+
+.. tab-set::
+    :sync-group: pkg
+
+    .. tab-item:: uv
+        :sync: uv
+
+        .. code-block:: bash
+
+            uv add "advanced-alchemy[shell]"
+
+    .. tab-item:: pip
+        :sync: pip
+
+        .. code-block:: bash
+
+            pip install "advanced-alchemy[shell]"
+
+    .. tab-item:: pdm
+        :sync: pdm
+
+        .. code-block:: bash
+
+            pdm add "advanced-alchemy[shell]"
+
+    .. tab-item:: poetry
+        :sync: poetry
+
+        .. code-block:: bash
+
+            poetry add "advanced-alchemy[shell]"
+
 Pointing the CLI at Your Database Config
 ----------------------------------------
 

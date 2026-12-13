@@ -88,6 +88,7 @@ pwdlib = ["pwdlib[argon2]"]
 pyodbc = ["pyodbc>=5.2.0"]
 pyotp = ["pyotp"]
 sanic = ["sanic", "sanic[ext]>=24.6.0"]
+shell = ["ipython", "rich-click"]
 spanner = ["sqlalchemy-spanner>=1.7.0"]
 starlette = ["starlette"]
 uuid = ["uuid-utils>=0.6.1"]
@@ -143,6 +144,7 @@ extras = [
   { include-group = "psycopg2" },
   { include-group = "pyodbc" },
   { include-group = "sanic" },
+  { include-group = "shell" },
   { include-group = "spanner" },
 ]
 fastapi = ["fastapi[all]>=0.115.3", "starlette"]
@@ -174,6 +176,7 @@ psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]
 psycopg2 = ["psycopg2-binary>=2.9.10", "alembic-postgresql-enum>=1.10.0"]
 pyodbc = ["pyodbc>=5.2.0"]
 sanic = ["sanic", "sanic-testing>=24.6.0", "sanic[ext]>=24.6.0"]
+shell = ["ipython", "rich-click"]
 spanner = ["sqlalchemy-spanner>=1.7.0"]
 test = [
   "attrs",

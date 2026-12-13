@@ -5,6 +5,28 @@
 
 .. changelog:: 1.13.0
 
+    .. change:: finalize 1.13 release fixes, native SQLAlchemy utilities, performance improvements, and shell discovery
+        :type: bugfix
+        :pr: 921
+
+        Fixes streaming session finalization across Starlette and Sanic (including
+        rollbacks on mid-stream errors and commits when a session is opened inside
+        a stream body), preserves default ``Mark.READ_ONLY`` on annotated DTO
+        descriptors/properties when ``mark`` is omitted, isolates per-instance
+        ``EncryptedString`` vault state across engines while delegating cache keys to
+        SQLAlchemy ``ExternalType``, makes ``StoreModelMixin.expires_at`` nullable
+        while treating exact expiration timestamps as expired, avoids eager engine
+        creation in routing ``create_session_maker()`` calls across framework configs,
+        uses SQLAlchemy ``make_url`` / ``duck_type_collection`` / ``local_table``
+        and hot-path optimizations across ``FilterSet``, ``Vector``, hydration, and
+        routing makers, and adds ``shell`` to ``[dependency-groups]`` alongside
+        IPython install discoverability in ``alchemy shell``.
+        Upgrade note: :attr:`~advanced_alchemy.extensions.litestar.store.StoreModelMixin.expires_at`
+        is now ``Optional[datetime.datetime]`` (``nullable=True``) so entries without an
+        expiration store ``NULL`` instead of ``datetime.max``; existing tables with
+        ``NOT NULL`` ``expires_at`` columns should be altered to allow ``NULL`` before
+        storing non-expiring entries.
+
     .. change:: propagate autocommit failures in Starlette and Litestar and unify extension helpers
         :type: bugfix
         :pr: 915

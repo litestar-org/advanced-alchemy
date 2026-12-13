@@ -143,12 +143,14 @@ def test_backend_config_backend_class_sync(
 
 
 def test_session_model_mixin_is_expired_property() -> None:
-    """Test the is_expired hybrid property."""
+    """Test the is_expired hybrid property including exact expiration boundary."""
     now = dt.datetime.now(dt.timezone.utc)
     expired_session = MockSessionModel(expires_at=now - dt.timedelta(seconds=1))
+    boundary_session = MockSessionModel(expires_at=now)
     active_session = MockSessionModel(expires_at=now + dt.timedelta(seconds=10))
 
     assert expired_session.is_expired is True
+    assert boundary_session.is_expired is True
     assert active_session.is_expired is False
 
 
@@ -411,7 +413,7 @@ async def test_async_backend_delete_expired(
     call_args, _ = mock_async_session.execute.call_args
     delete_stmt = call_args[0]
     assert str(delete_stmt).startswith(f"DELETE FROM {mock_session_model.__tablename__}")
-    assert "WHERE" in str(delete_stmt) and "now() >" in str(delete_stmt)
+    assert "WHERE" in str(delete_stmt) and "expires_at <=" in str(delete_stmt)
     mock_async_session.commit.assert_awaited_once()
 
 
@@ -796,7 +798,7 @@ def test_sync_backend_internal_delete_expired_sync(
     call_args, _ = mock_sync_session.execute.call_args
     delete_stmt = call_args[0]
     assert str(delete_stmt).startswith(f"DELETE FROM {mock_session_model.__tablename__}")
-    assert "WHERE" in str(delete_stmt) and "now() >" in str(delete_stmt)
+    assert "WHERE" in str(delete_stmt) and "expires_at <=" in str(delete_stmt)
     mock_sync_session.commit.assert_called_once()
 
 

@@ -18,6 +18,7 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
+from advanced_alchemy.utils.dependencies import should_commit_for_status
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 if TYPE_CHECKING:
@@ -67,7 +68,7 @@ class EngineConfig(_EngineConfig):
     """For dialects that support the JSON datatype, this is a Python callable that will render a given object as JSON."""
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """Flask-specific synchronous SQLAlchemy configuration.
 
@@ -93,7 +94,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 
@@ -126,9 +127,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
 
             db_session = cast("Optional[Session]", g.pop(f"advanced_alchemy_session_{self.bind_key}", None))
             if db_session is not None:
-                if (self.commit_mode == "autocommit" and 200 <= response.status_code < 300) or (  # noqa: PLR2004
-                    self.commit_mode == "autocommit_include_redirect" and 200 <= response.status_code < 400  # noqa: PLR2004
-                ):
+                if should_commit_for_status(self.commit_mode, response.status_code):
                     db_session.commit()
                 db_session.close()
             return response
@@ -156,7 +155,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
                 echo(" * Created target metadata.")
 
 
-@dataclass
+@dataclass(repr=False)
 class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """Flask-specific asynchronous SQLAlchemy configuration.
 
@@ -181,7 +180,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         if self.session_maker:
             return self.session_maker
-        if self.engine_instance is None:
+        if self.engine_instance is None and self.routing_config is None:
             self.engine_instance = self.get_engine()
         return super().create_session_maker()
 
@@ -221,9 +220,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             db_session = cast("Optional[AsyncSession]", g.pop(f"advanced_alchemy_session_{self.bind_key}", None))
             if db_session is not None:
                 p = getattr(db_session, "_session_portal", None) or portal
-                if (self.commit_mode == "autocommit" and 200 <= response.status_code < 300) or (  # noqa: PLR2004
-                    self.commit_mode == "autocommit_include_redirect" and 200 <= response.status_code < 400  # noqa: PLR2004
-                ):
+                if should_commit_for_status(self.commit_mode, response.status_code):
                     _ = p.call(db_session.commit)
                 _ = p.call(db_session.close)
             return response

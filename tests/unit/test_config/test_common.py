@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import os
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from advanced_alchemy.config import (
     SQLAlchemySyncConfig,
 )
 from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.utils.dataclass import simple_asdict
 
 
 @pytest.fixture(autouse=True)
@@ -203,7 +205,8 @@ def test_shared_alembic_config_preserves_explicit_fields_across_configs(
     assert c2.alembic_config.script_location == "custom_migrations"
     assert c1.alembic_config.version_table_name == "env_versions"
     assert c2.alembic_config.version_table_name == "env_versions"
-    assert "_explicit_fields" not in shared_alembic.__dict__
+    assert "_explicit_fields" not in simple_asdict(shared_alembic)
+    assert "_explicit_fields" not in repr(shared_alembic)
     assert "_explicit_fields" not in copy.copy(c1).__dict__
 
 
@@ -304,3 +307,45 @@ pool_size = true
 
     with pytest.raises(ImproperConfigurationError, match="Invalid integer value"):
         SQLAlchemyAsyncConfig.from_pyproject()
+
+
+def test_from_pyproject_missing_tomli_raises_missing_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify missing tomli raises MissingDependencyError when reading pyproject.toml."""
+    from advanced_alchemy.config import common as config_common
+    from advanced_alchemy.exceptions import MissingDependencyError
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text("[tool.advanced-alchemy]\ncreate_all = true\n", encoding="utf-8")
+
+    def _raise_import_error(_path: Path) -> dict[str, object]:
+        msg = "No module named 'tomli'"
+        raise ModuleNotFoundError(msg)
+
+    monkeypatch.setattr(config_common, "_load_toml_file", _raise_import_error)
+    with pytest.raises(MissingDependencyError, match="tomli"):
+        SQLAlchemyAsyncConfig.from_pyproject(pyproject)
+
+
+def test_alembic_config_explicit_fields_invisible_to_dataclass_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify tracked explicit fields stay hidden from dataclass helpers and survive shallow copies."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", "env_migrations")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", "env_versions")
+
+    cfg = AlembicAsyncConfig(script_location="custom_migrations")
+    copied = copy.copy(cfg)
+
+    assert [f.name for f in dataclasses.fields(cfg)] == [f.name for f in dataclasses.fields(AlembicAsyncConfig)]
+    assert "_explicit_fields" not in dataclasses.asdict(cfg)
+    assert "_explicit_fields" not in simple_asdict(cfg)
+    assert "_explicit_fields" not in repr(cfg)
+    assert cfg == AlembicAsyncConfig(script_location="custom_migrations")
+
+    resolved = SQLAlchemyAsyncConfig.from_env(connection_string="sqlite+aiosqlite:///:memory:", alembic_config=copied)
+    assert resolved.alembic_config.script_location == "custom_migrations"
+    assert resolved.alembic_config.version_table_name == "env_versions"

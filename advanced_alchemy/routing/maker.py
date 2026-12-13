@@ -76,13 +76,12 @@ class RoutingSyncSessionMaker:
         self._routing_config = routing_config
         self._engine_config = engine_config or {}
         self._session_config = (session_config or {}).copy()
-        session_maker_kwargs = self._session_config.copy()
-        session_maker_kwargs.pop("bind", None)
-        session_maker_kwargs.pop("binds", None)
-        session_maker_kwargs.pop("class_", None)
+        self._session_config.pop("bind", None)
+        self._session_config.pop("binds", None)
+        self._session_config.pop("class_", None)
         self._session_maker: sessionmaker[RoutingSyncSession] = sessionmaker(
             class_=RoutingSyncSession,
-            **session_maker_kwargs,
+            **self._session_config,
         )
 
         self._engines: dict[str, list[Engine]] = {}
@@ -122,14 +121,11 @@ class RoutingSyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("bind", None)
-        maker_kwargs.pop("binds", None)
-        maker_kwargs.pop("class_", None)
-        self._session_maker.configure(**maker_kwargs)
+        kwargs.pop("bind", None)
+        kwargs.pop("binds", None)
+        kwargs.pop("class_", None)
+        self._session_config.update(kwargs)
+        self._session_maker.configure(**kwargs)
 
     @property
     def session_maker(self) -> sessionmaker[RoutingSyncSession]:
@@ -215,20 +211,16 @@ class RoutingSyncSessionMaker:
     def __call__(self) -> RoutingSyncSession:
         """Create a new routing session.
 
-        Any ``bind`` passed in the session config is ignored because
-        routing controls bind selection.
+        Any ``bind``, ``binds``, or ``class_`` passed in the session config is ignored
+        because routing controls bind selection and session class.
 
         Returns:
             A new :class:`RoutingSyncSession` instance.
         """
-        session_config = self._session_config.copy()
-        session_config.pop("bind", None)
-        session_config.pop("class_", None)
         return self._session_maker(
             routing_config=self._routing_config,
             selectors=self._selectors,
             default_engine=self._default_engine,
-            **session_config,
         )
 
 
@@ -283,6 +275,8 @@ class RoutingAsyncSessionMaker:
         self._routing_config = routing_config
         self._engine_config = engine_config or {}
         self._session_config = (session_config or {}).copy()
+        self._session_config.pop("bind", None)
+        self._session_config.pop("binds", None)
         self._session_config.pop("class_", None)
 
         self._engines: dict[str, list[AsyncEngine]] = {}
@@ -320,9 +314,10 @@ class RoutingAsyncSessionMaker:
         Args:
             **kwargs: Session configuration options to merge into the maker.
         """
-        maker_kwargs = kwargs.copy()
-        maker_kwargs.pop("class_", None)
-        self._session_config.update(maker_kwargs)
+        kwargs.pop("bind", None)
+        kwargs.pop("binds", None)
+        kwargs.pop("class_", None)
+        self._session_config.update(kwargs)
 
     @property
     def primary_engine(self) -> AsyncEngine:
@@ -399,20 +394,17 @@ class RoutingAsyncSessionMaker:
     def __call__(self) -> RoutingAsyncSession:
         """Create a new async routing session.
 
-        Any ``bind`` passed in the session config is ignored because
-        routing controls bind selection.
+        Any ``bind``, ``binds``, or ``class_`` passed in the session config is ignored
+        because routing controls bind selection and session class.
 
         Returns:
             A new :class:`RoutingAsyncSession` instance.
         """
-        session_config = self._session_config.copy()
-        session_config.pop("bind", None)
-        session_config.pop("class_", None)
         return RoutingAsyncSession(
             routing_config=self._routing_config,
             selectors=self._selectors,
             default_engine=self._default_engine,
-            **session_config,
+            **self._session_config,
         )
 
 

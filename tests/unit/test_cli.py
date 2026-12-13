@@ -1569,3 +1569,208 @@ def test_shell_async_file_config_uses_null_pool_and_supports_run_and_multi_loop(
 
     assert result.exit_code == 0, result.output
     assert results == [1, 1, 1, 1]
+
+
+def test_shell_prepare_config_clears_queue_pool_options(tmp_path: Path) -> None:
+    """Verify _prepare_shell_config clears QueuePool-only options when switching to NullPool."""
+    from sqlalchemy.pool import NullPool
+
+    from advanced_alchemy.cli import _prepare_shell_config  # pyright: ignore[reportPrivateUsage]
+    from advanced_alchemy.config import EngineConfig, SQLAlchemyAsyncConfig
+    from advanced_alchemy.utils.dataclass import Empty
+
+    db_file = tmp_path / "pooled.db"
+    config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{db_file}",
+        engine_config=EngineConfig(pool_size=5, max_overflow=10, pool_timeout=30, pool_use_lifo=True),
+    )
+    prepared = _prepare_shell_config(config)
+    assert prepared.engine_config.poolclass is NullPool
+    assert prepared.engine_config.pool_size is Empty
+    assert prepared.engine_config.max_overflow is Empty
+    assert prepared.engine_config.pool_timeout is Empty
+    assert prepared.engine_config.pool_use_lifo is Empty
+
+    engine = prepared.get_engine()
+    assert isinstance(engine.sync_engine.pool, NullPool)
+
+
+def test_shell_prepare_config_respects_explicit_pool_and_memory_replica(tmp_path: Path) -> None:
+    """Verify _prepare_shell_config skips NullPool for prebuilt pools and in-memory SQLite replicas."""
+    from sqlalchemy.pool import StaticPool
+
+    from advanced_alchemy.cli import _prepare_shell_config  # pyright: ignore[reportPrivateUsage]
+    from advanced_alchemy.config import EngineConfig, SQLAlchemyAsyncConfig
+    from advanced_alchemy.config.routing import RoutingConfig
+    from advanced_alchemy.utils.dataclass import Empty
+
+    db_file = tmp_path / "primary.db"
+    prebuilt_pool = StaticPool(MagicMock())
+    pool_cfg = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{db_file}",
+        engine_config=EngineConfig(pool=prebuilt_pool),
+    )
+    assert _prepare_shell_config(pool_cfg).engine_config.poolclass is Empty
+
+    routing_cfg = SQLAlchemyAsyncConfig(
+        routing_config=RoutingConfig(
+            engines={
+                "default": [f"sqlite+aiosqlite:///{db_file}"],
+                "read": ["sqlite+aiosqlite:///:memory:"],
+            }
+        )
+    )
+    assert _prepare_shell_config(routing_cfg).engine_config.poolclass is Empty
+
+
+def test_shell_routing_reuses_primary_engine_and_handles_cross_loop_dispose(
+    cli_runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """Verify shell exposes RoutingAsyncSessionMaker.primary_engine and disposes every engine safely."""
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+    from advanced_alchemy.config.routing import RoutingConfig
+
+    primary_db = tmp_path / "primary_route.db"
+    replica_db = tmp_path / "replica_route.db"
+    config = SQLAlchemyAsyncConfig(
+        routing_config=RoutingConfig(
+            engines={
+                "default": [f"sqlite+aiosqlite:///{primary_db}"],
+                "read": [f"sqlite+aiosqlite:///{replica_db}"],
+            }
+        )
+    )
+    dispose_calls: list[tuple[int, bool]] = []
+    seen_engine_ids: list[int] = []
+    original_dispose = AsyncEngine.dispose
+
+    async def _flaky_dispose(self: AsyncEngine, close: bool = True) -> None:
+        dispose_calls.append((id(self), close))
+        if close:
+            msg = "Event loop is closed"
+            raise RuntimeError(msg)
+        await original_dispose(self, close=False)
+
+    class _InspectConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            self._locals = locals
+
+        def interact(self, banner: str = "") -> None:
+            sm = self._locals["session_maker"]
+            assert self._locals["engine"] is sm.primary_engine
+            seen_engine_ids.extend(id(eng) for engines in sm.engines.values() for eng in engines)
+
+    cli = add_migration_commands()
+    with (
+        patch.object(AsyncEngine, "dispose", _flaky_dispose),
+        patch("code.InteractiveConsole", _InspectConsole),
+    ):
+        result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result.exit_code == 0, result.output
+    assert len(seen_engine_ids) == 2
+    for engine_id in seen_engine_ids:
+        assert (engine_id, True) in dispose_calls
+        assert (engine_id, False) in dispose_calls
+
+
+def test_shell_run_helper_rejects_active_event_loop_and_closes_coro(cli_runner: CliRunner) -> None:
+    """Verify shell run(coro) closes the coroutine and raises clearly inside an already-running loop."""
+    import asyncio
+
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    observed_error: list[str] = []
+
+    class _RunningLoopConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            self._locals = locals
+
+        def interact(self, banner: str = "") -> None:
+            async def _inner() -> int:
+                return 42
+
+            async def _caller() -> None:
+                coro = _inner()
+                with pytest.raises(RuntimeError, match="use 'await' directly") as exc_info:
+                    self._locals["run"](coro)
+                observed_error.append(str(exc_info.value))
+                assert coro.cr_frame is None
+
+            asyncio.run(_caller())
+
+    cli = add_migration_commands()
+    with patch("code.InteractiveConsole", _RunningLoopConsole):
+        result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert result.exit_code == 0, result.output
+    assert observed_error
+
+
+def test_shell_help_and_ipython_discoverability_banner(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify shell help and fallback banner advertise advanced-alchemy[shell] unless --plain is set."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    cli = add_migration_commands()
+    help_result = cli_runner.invoke(cli, ["shell", "--help"])
+    assert help_result.exit_code == 0, help_result.output
+    assert "advanced-alchemy[shell]" in help_result.output
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    monkeypatch.setitem(sys.modules, "IPython", None)
+    captured_banners: list[str] = []
+
+    class _BannerConsole:
+        def __init__(self, locals: dict[str, Any]) -> None:
+            self._locals = locals
+
+        def interact(self, banner: str = "") -> None:
+            captured_banners.append(banner)
+
+    with patch("code.InteractiveConsole", _BannerConsole):
+        fallback_result = cli_runner.invoke(cli, ["shell"], obj={"configs": [config]})
+        plain_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
+
+    assert fallback_result.exit_code == 0, fallback_result.output
+    assert plain_result.exit_code == 0, plain_result.output
+    assert len(captured_banners) == 2
+    assert "advanced-alchemy[shell]" in captured_banners[0]
+    assert "advanced-alchemy[shell]" not in captured_banners[1]
+
+
+@pytest.mark.parametrize(
+    ("connection_string", "expected"),
+    [
+        (None, False),
+        ("", False),
+        ("sqlite://", True),
+        ("sqlite+pysqlite://", True),
+        ("sqlite+aiosqlite://", True),
+        ("sqlite:///:memory:", True),
+        ("sqlite:///file:mem?mode=memory&cache=shared", True),
+        ("sqlite:///tmp/mode=memory_notes.db", False),
+        ("postgresql+asyncpg://user:pass@localhost/db", False),
+        ("not-a-valid-url", False),
+    ],
+)
+def test_is_in_memory_sqlite_url_uses_make_url(connection_string: str | None, expected: bool) -> None:
+    """Verify _is_in_memory_sqlite_url accurately classifies SQLite memory vs file/invalid URLs."""
+    from advanced_alchemy.cli import _is_in_memory_sqlite_url  # pyright: ignore[reportPrivateUsage]
+
+    assert _is_in_memory_sqlite_url(connection_string) is expected
+
+
+def test_shell_import_error_disposes_engine_and_exits_cleanly(cli_runner: CliRunner) -> None:
+    """Verify shell disposes resources cleanly if --import fails."""
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    cli = add_migration_commands()
+    result = cli_runner.invoke(cli, ["shell", "--import", "nonexistent_aa_shell_mod_xyz"], obj={"configs": [config]})
+    assert result.exit_code != 0
+    assert "No module named" in result.output or isinstance(result.exception, ModuleNotFoundError)

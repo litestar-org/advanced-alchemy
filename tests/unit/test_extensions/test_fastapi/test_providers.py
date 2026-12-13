@@ -35,7 +35,6 @@ from advanced_alchemy.extensions.fastapi.providers import (
     _clear_request_state,  # pyright: ignore[reportPrivateUsage]
     _create_filter_aggregate_function_fastapi,  # pyright: ignore[reportPrivateUsage]
     _is_async_service_target,  # pyright: ignore[reportPrivateUsage]
-    _should_commit_for_status,  # pyright: ignore[reportPrivateUsage]
     dep_cache,  # Import the global cache instance
     provide_filters,
     provide_service,
@@ -1195,22 +1194,6 @@ class _FastAPIUndeterminedGroup(ServiceGroup):
     """ServiceGroup composed strictly of plain helpers with undetermined execution mode."""
 
     helper: _FastAPIPlainHelper
-
-
-@pytest.mark.parametrize(
-    ("status_code", "commit_mode", "expected"),
-    [
-        (200, "manual", False),
-        (200, "autocommit", True),
-        (404, "autocommit", False),
-        (307, "autocommit_include_redirect", True),
-        (400, "autocommit_include_redirect", False),
-        (200, "unknown", False),
-    ],
-)
-def test_should_commit_for_status_modes(status_code: int, commit_mode: str, expected: bool) -> None:
-    """Verify FastAPI auto-commit status code policy across all commit modes."""
-    assert _should_commit_for_status(status_code, commit_mode) is expected
 
 
 def test_clear_request_state_removes_present_key_safely() -> None:

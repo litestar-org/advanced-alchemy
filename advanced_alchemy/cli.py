@@ -1,6 +1,8 @@
 """Command-line interface utilities and migration commands for Advanced Alchemy."""
 
 import asyncio
+import code
+import copy
 import inspect
 import sys
 from collections.abc import Callable, Coroutine, Sequence
@@ -9,6 +11,12 @@ from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
+
+from advanced_alchemy.config.common import (
+    _PYPROJECT_TOOL_SECTIONS,  # pyright: ignore[reportPrivateUsage]
+    _find_pyproject_toml,  # pyright: ignore[reportPrivateUsage]
+    _load_toml_file,  # pyright: ignore[reportPrivateUsage]
+)
 
 if TYPE_CHECKING:
     from alembic.migration import MigrationContext
@@ -28,11 +36,7 @@ __all__ = (
     "resolve_config_sync",
 )
 
-from advanced_alchemy.config.common import (
-    _PYPROJECT_TOOL_SECTIONS,  # pyright: ignore[reportPrivateUsage]
-    _find_pyproject_toml,  # pyright: ignore[reportPrivateUsage]
-    _load_toml_file,  # pyright: ignore[reportPrivateUsage]
-)
+_QUEUE_POOL_ONLY_FIELDS: tuple[str, ...] = ("pool_size", "max_overflow", "pool_timeout", "pool_use_lifo")
 
 
 def discover_config_from_pyproject() -> Optional[str]:
@@ -913,7 +917,7 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
 
     @database_group.command(
         name="shell",
-        help="Launch an interactive Python shell with database models and session helpers.",
+        help="Launch an interactive Python shell with database models and session helpers. Install 'advanced-alchemy[shell]' for IPython.",
     )
     @config_option
     @validate_config_option
@@ -938,15 +942,9 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
         import_modules: tuple[str, ...],
     ) -> None:
         """Launch an interactive Python shell pre-populated with SQLAlchemy helpers and models."""
-        from sqlalchemy.engine import Engine
         from sqlalchemy.ext.asyncio import AsyncEngine
 
-        from advanced_alchemy.routing import (
-            RoutingAsyncSessionMaker,
-            RoutingSyncSessionMaker,
-            dispose_session_maker_async,
-            dispose_session_maker_sync,
-        )
+        from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
 
         ctx = cast("click.Context", click.get_current_context())
         config = _prepare_shell_config(get_config_by_bind_key(ctx, bind_key))
@@ -955,11 +953,19 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
 
         engine: Any = None
         session_maker: Any = None
+        owns_standalone_engine = False
         shell_loop: Optional[asyncio.AbstractEventLoop] = None
 
         try:
-            engine = config.get_engine()
-            session_maker = config.create_session_maker()
+            if config.routing_config is not None:
+                session_maker = config.create_session_maker()
+                is_routing_maker = isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker))
+                engine = session_maker.primary_engine if is_routing_maker else config.get_engine()
+                owns_standalone_engine = not is_routing_maker
+            else:
+                engine = config.get_engine()
+                owns_standalone_engine = True
+                session_maker = config.create_session_maker()
             is_async = isinstance(engine, AsyncEngine) or isinstance(session_maker, RoutingAsyncSessionMaker)
             if is_async:
                 shell_loop = asyncio.new_event_loop()
@@ -972,20 +978,13 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
             banner = _format_shell_banner(config, model_names, has_async_runner=shell_loop is not None)
             _launch_shell(namespace=namespace, banner=banner, plain=plain)
         finally:
-            try:
-                if isinstance(session_maker, RoutingAsyncSessionMaker):
-                    _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
-                elif isinstance(session_maker, RoutingSyncSessionMaker):
-                    dispose_session_maker_sync(session_maker)
-            finally:
-                try:
-                    if isinstance(engine, AsyncEngine):
-                        _dispose_async_engine(engine, shell_loop=shell_loop)
-                    elif isinstance(engine, Engine):
-                        engine.dispose()
-                finally:
-                    if shell_loop is not None and not shell_loop.is_closed():
-                        shell_loop.close()
+            _dispose_shell_resources(
+                config,
+                engine=engine,
+                session_maker=session_maker,
+                owns_standalone_engine=owns_standalone_engine,
+                shell_loop=shell_loop,
+            )
 
     return database_group
 
@@ -1378,15 +1377,15 @@ def _discover_shell_models(
 
     from advanced_alchemy.base import metadata_registry, orm_registry
 
-    target_metadatas: set[Any] = set()
+    target_metadata: Any = None
     if config.metadata is not None:
-        target_metadatas.add(config.metadata)
+        target_metadata = config.metadata
     else:
         lookup_key = None if config.bind_key == "default" else config.bind_key
         if lookup_key in metadata_registry:
-            target_metadatas.add(metadata_registry[lookup_key])
+            target_metadata = metadata_registry[lookup_key]
 
-    if not target_metadatas:
+    if target_metadata is None:
         return {}
 
     registries: list[Any] = [orm_registry]
@@ -1401,12 +1400,9 @@ def _discover_shell_models(
         registry_metadata = getattr(registry, "metadata", None)
         for mapper in list(getattr(registry, "mappers", ())):
             model_cls = mapper.class_
-            table = getattr(model_cls, "__table__", None)
-            table_metadata = getattr(table, "metadata", None)
-            if table_metadata is not None:
-                if table_metadata in target_metadatas:
-                    discovered[model_cls.__name__] = model_cls
-            elif registry_metadata in target_metadatas:
+            table_metadata = getattr(mapper.local_table, "metadata", None)
+            resolved_metadata = table_metadata if table_metadata is not None else registry_metadata
+            if resolved_metadata is target_metadata:
                 discovered[model_cls.__name__] = model_cls
 
     return dict(sorted(discovered.items()))
@@ -1416,27 +1412,46 @@ def _is_in_memory_sqlite_url(connection_string: Optional[str]) -> bool:
     """Return ``True`` when ``connection_string`` targets an in-memory SQLite database."""
     if not connection_string:
         return False
-    lowered = connection_string.lower()
-    if not lowered.startswith("sqlite"):
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError
+
+    try:
+        url = make_url(connection_string)
+    except ArgumentError:
         return False
-    return (
-        ":memory:" in lowered
-        or "mode=memory" in lowered
-        or lowered.rstrip("/")
-        in {
-            "sqlite:",
-            "sqlite+pysqlite:",
-            "sqlite+aiosqlite:",
-        }
-    )
+
+    if url.get_backend_name() != "sqlite":
+        return False
+
+    database = url.database or ""
+    if not database or ":memory:" in database.lower():
+        return True
+    mode = url.query.get("mode")
+    if isinstance(mode, tuple):
+        return any(val.lower() == "memory" for val in mode)
+    return isinstance(mode, str) and mode.lower() == "memory"
+
+
+def _has_in_memory_sqlite_url(config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]") -> bool:
+    """Return ``True`` when ``config`` or any configured routing engine targets in-memory SQLite."""
+    if _is_in_memory_sqlite_url(config.connection_string):
+        return True
+    routing_config = config.routing_config
+    if routing_config is None:
+        return False
+    for group_entries in routing_config.engines.values():
+        for entry in group_entries:
+            url = entry if isinstance(entry, str) else entry.connection_string
+            if _is_in_memory_sqlite_url(url):
+                return True
+    return False
 
 
 def _prepare_shell_config(
     config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
 ) -> "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]":
     """Configure non-memory async configs with ``NullPool`` so connections stay safe across event loops."""
-    import copy
-
     from sqlalchemy.pool import NullPool
 
     from advanced_alchemy.config import SQLAlchemyAsyncConfig
@@ -1446,14 +1461,16 @@ def _prepare_shell_config(
         return config
     if config.engine_instance is not None or config.session_maker is not None:
         return config
-    if config.engine_config.poolclass is not Empty:
+    if config.engine_config.poolclass is not Empty or config.engine_config.pool is not Empty:
         return config
-    if _is_in_memory_sqlite_url(config.connection_string):
+    if _has_in_memory_sqlite_url(config):
         return config
 
     shell_config = copy.copy(config)
     shell_engine_config = copy.copy(config.engine_config)
     shell_engine_config.poolclass = NullPool
+    for field_name in _QUEUE_POOL_ONLY_FIELDS:
+        setattr(shell_engine_config, field_name, Empty)
     shell_config.engine_config = shell_engine_config
     return shell_config
 
@@ -1508,11 +1525,92 @@ def _dispose_async_engine(
         _dispose_async_resource(engine.dispose(close=False), shell_loop=shell_loop)
 
 
+def _dispose_single_engine(engine: Any, *, shell_loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    """Dispose a standalone sync or async engine on shell shutdown."""
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    if isinstance(engine, AsyncEngine):
+        _dispose_async_engine(engine, shell_loop=shell_loop)
+    elif isinstance(engine, Engine):
+        engine.dispose()
+
+
+def _dispose_routing_async_engines(
+    session_maker: Any,
+    *,
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose individual routing async engines when pool cleanup hits a closed loop."""
+    for group_engines in session_maker.engines.values():
+        for routing_engine in group_engines:
+            _dispose_async_engine(routing_engine, shell_loop=shell_loop)
+
+
+def _dispose_routing_session_maker(
+    session_maker: Any,
+    *,
+    disposed_engine_ids: set[int],
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose a routing session maker and track its engines as disposed."""
+    from advanced_alchemy.routing import (
+        RoutingAsyncSessionMaker,
+        RoutingSyncSessionMaker,
+        dispose_session_maker_async,
+        dispose_session_maker_sync,
+    )
+
+    if not isinstance(session_maker, (RoutingAsyncSessionMaker, RoutingSyncSessionMaker)):
+        return
+
+    disposed_engine_ids.update(
+        id(routing_engine) for group_engines in session_maker.engines.values() for routing_engine in group_engines
+    )
+    if isinstance(session_maker, RoutingSyncSessionMaker):
+        dispose_session_maker_sync(session_maker)
+        return
+
+    try:
+        _dispose_async_resource(dispose_session_maker_async(session_maker), shell_loop=shell_loop)
+    except RuntimeError:
+        _dispose_routing_async_engines(session_maker, shell_loop=shell_loop)
+
+
+def _dispose_shell_resources(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+    *,
+    engine: Any,
+    session_maker: Any,
+    owns_standalone_engine: bool,
+    shell_loop: Optional[asyncio.AbstractEventLoop],
+) -> None:
+    """Dispose routing makers, standalone engines, and the shell event loop cleanly."""
+    disposed_engine_ids: set[int] = set()
+    try:
+        _dispose_routing_session_maker(
+            session_maker,
+            disposed_engine_ids=disposed_engine_ids,
+            shell_loop=shell_loop,
+        )
+    finally:
+        try:
+            if owns_standalone_engine and engine is not None:
+                disposed_engine_ids.add(id(engine))
+                _dispose_single_engine(engine, shell_loop=shell_loop)
+            extra_engine = config.engine_instance
+            if extra_engine is not None and id(extra_engine) not in disposed_engine_ids:
+                _dispose_single_engine(extra_engine, shell_loop=shell_loop)
+        finally:
+            if shell_loop is not None and not shell_loop.is_closed():
+                shell_loop.close()
+
+
 def _build_shell_namespace(
     config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
     *,
-    engine: Any = None,
-    session_maker: Any = None,
+    engine: Any,
+    session_maker: Any,
     shell_loop: Optional[asyncio.AbstractEventLoop] = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Build the interactive shell namespace and return ``(namespace, model_names)``."""
@@ -1521,8 +1619,8 @@ def _build_shell_namespace(
     models = _discover_shell_models(config)
     namespace: dict[str, Any] = {
         "config": config,
-        "engine": config.get_engine() if engine is None else engine,
-        "session_maker": config.create_session_maker() if session_maker is None else session_maker,
+        "engine": engine,
+        "session_maker": session_maker,
         "get_session": config.get_session,
         "select": select,
     }
@@ -1530,6 +1628,16 @@ def _build_shell_namespace(
 
         def run(coro: "Coroutine[Any, Any, Any]") -> Any:
             """Run an async coroutine on the shell's persistent event loop."""
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                coro.close()
+                msg = (
+                    "An asyncio event loop is already running in this shell; use 'await' directly instead of run(...)."
+                )
+                raise RuntimeError(msg)
             return shell_loop.run_until_complete(coro)
 
         namespace["run"] = run
@@ -1565,7 +1673,11 @@ def _launch_shell(*, namespace: dict[str, Any], banner: str, plain: bool = False
         try:
             ipython_mod = import_module("IPython")
         except ImportError:
-            pass
+            banner = (
+                f"{banner}\n"
+                "Tip: install 'advanced-alchemy[shell]' for IPython "
+                "(tab completion, syntax highlighting, and top-level await)."
+            )
         else:
             start_ipython = getattr(ipython_mod, "start_ipython", None)
             if callable(start_ipython):
@@ -1574,7 +1686,5 @@ def _launch_shell(*, namespace: dict[str, Any], banner: str, plain: bool = False
                 get_console().print(banner, markup=False)
                 start_ipython(argv=[], user_ns=namespace)
                 return
-
-    import code
 
     code.InteractiveConsole(locals=namespace).interact(banner=banner)

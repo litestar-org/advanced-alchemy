@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Collection, Generator
+from collections.abc import Collection, Generator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property, singledispatchmethod
@@ -17,7 +17,7 @@ from typing import (
 from litestar.dto.base_dto import AbstractDTO
 from litestar.dto.config import DTOConfig
 from litestar.dto.data_structures import DTOFieldDefinition
-from litestar.dto.field import DTO_FIELD_META_KEY, DTOField, Mark
+from litestar.dto.field import DTO_FIELD_META_KEY, DTOField, Mark, extract_dto_field
 from litestar.types.empty import Empty
 from litestar.typing import FieldDefinition
 from litestar.utils.signature import ParsedSignature
@@ -190,11 +190,10 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
         except KeyError:
             field_definition = parse_type_from_element(elem, orm_descriptor)  # pyright: ignore
 
-        dto_field = elem.info.get(DTO_FIELD_META_KEY) if hasattr(elem, "info") else None  # pyright: ignore
-        if dto_field is None and isinstance(orm_descriptor, InstrumentedAttribute) and hasattr(orm_descriptor, "info"):  # pyright: ignore
-            dto_field = orm_descriptor.info.get(DTO_FIELD_META_KEY)  # pyright: ignore
-        if dto_field is None:
-            dto_field = DTOField()
+        field_info: Mapping[str, Any] = getattr(elem, "info", None) or {}  # pyright: ignore[reportUnknownArgumentType]
+        if field_info.get(DTO_FIELD_META_KEY) is None and isinstance(orm_descriptor, InstrumentedAttribute):
+            field_info = orm_descriptor.info
+        dto_field = cls._extract_dto_field(field_definition, field_info)
 
         return [
             DTOFieldDefinition.from_field_definition(
@@ -237,9 +236,11 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
                     default=Empty,
                 ),
                 default_factory=None,
-                dto_field=orm_descriptor.info.get(
-                    DTO_FIELD_META_KEY, DTOField(mark=Mark.READ_ONLY)
-                ),  # Mark as read-only
+                dto_field=cls._extract_dto_field(
+                    field_definition,
+                    orm_descriptor.info,
+                    default_mark=Mark.READ_ONLY,
+                ),
                 model_name=model_name,
             ),
         ]
@@ -268,26 +269,31 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
                     default=Empty,
                 ),
                 default_factory=None,
-                dto_field=orm_descriptor.info.get(
-                    DTO_FIELD_META_KEY, DTOField(mark=Mark.READ_ONLY)
-                ),  # Mark as read-only
+                dto_field=cls._extract_dto_field(
+                    getter_sig.return_type,
+                    orm_descriptor.info,
+                    default_mark=Mark.READ_ONLY,
+                ),
                 model_name=model_name,
             ),
         ]
 
         if orm_descriptor.fset is not None:  # pyright: ignore[reportUnknownMemberType]
             setter_sig = ParsedSignature.from_fn(orm_descriptor.fset, {})  # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType]
+            setter_param = next(iter(setter_sig.parameters.values()))
             field_defs.append(
                 DTOFieldDefinition.from_field_definition(
                     field_definition=replace(
-                        next(iter(setter_sig.parameters.values())),
+                        setter_param,
                         name=orm_descriptor.__name__,
                         default=Empty,
                     ),
                     default_factory=None,
-                    dto_field=orm_descriptor.info.get(
-                        DTO_FIELD_META_KEY, DTOField(mark=Mark.WRITE_ONLY)
-                    ),  # Mark as read-only
+                    dto_field=cls._extract_dto_field(
+                        setter_param,
+                        orm_descriptor.info,
+                        default_mark=Mark.WRITE_ONLY,
+                    ),
                     model_name=model_name,
                 ),
             )
@@ -431,7 +437,11 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
                 ),
                 model_name=model_name,
                 default_factory=None,
-                dto_field=DTOField(mark=Mark.READ_ONLY),
+                dto_field=cls._extract_dto_field(
+                    property_field_definition,
+                    {},
+                    default_mark=Mark.READ_ONLY,
+                ),
             )
 
     @classmethod
@@ -530,6 +540,27 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
             raise
 
         return [d for d in definitions if not (is_filtered_out and d.annotation is Empty)]
+
+    @staticmethod
+    def _extract_dto_field(
+        field_definition: FieldDefinition,
+        field_info: Mapping[str, Any],
+        *,
+        default_mark: Optional[Mark] = None,
+    ) -> DTOField:
+        """Extract a ``DTOField`` from SQLAlchemy ``info`` or ``Annotated`` metadata.
+
+        Values in ``field_info`` take precedence over ``Annotated`` metadata. When an
+        annotated ``DTOField`` leaves ``mark`` unset, ``default_mark`` is preserved.
+        """
+        if field_info.get(DTO_FIELD_META_KEY) is not None:
+            return extract_dto_field(field_definition, field_info)
+        annotated = next((m for m in field_definition.metadata if isinstance(m, DTOField)), None)
+        if annotated is None:
+            return DTOField(mark=default_mark)
+        if annotated.mark is None and default_mark is not None:
+            return replace(annotated, mark=default_mark)
+        return annotated
 
 
 def _detect_defaults(elem: ElementType) -> tuple[Any, Any]:

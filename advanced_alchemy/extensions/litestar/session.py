@@ -99,7 +99,7 @@ class SessionModelMixin(UUIDv7Base):
         Returns:
             `True` if the session has expired, otherwise `False`
         """
-        return dt.datetime.now(dt.timezone.utc) > self.expires_at
+        return dt.datetime.now(dt.timezone.utc) >= self.expires_at
 
     @is_expired.expression  # type: ignore[no-redef]
     def is_expired(cls) -> "BooleanClauseList":  # noqa: N805
@@ -108,7 +108,7 @@ class SessionModelMixin(UUIDv7Base):
         Returns:
             SQL-Expression to check if the session has expired.
         """
-        return cast("BooleanClauseList", func.now() > cls.expires_at)
+        return cast("BooleanClauseList", cls.expires_at <= func.now())
 
 
 class SQLAlchemySessionBackendBase(ServerSideSessionBackend, ABC, Generic[SQLAlchemyConfigT]):

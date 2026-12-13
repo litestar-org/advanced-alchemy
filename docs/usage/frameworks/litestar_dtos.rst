@@ -144,6 +144,8 @@ Instead of maintaining separate schema classes for simple tables, ``SQLAlchemyDT
 
 Use ``max_nested_depth`` to control how many relationship levels ``SQLAlchemyDTO`` serializes, and dotted paths such as ``"books.0.internal_notes"`` to filter fields on related items while always excluding back-reference cycles.
 
+``@property``, ``@cached_property``, ``hybrid_property``, and ``AssociationProxy`` descriptors default to ``Mark.READ_ONLY`` even when ``Annotated[..., DTOField()]`` leaves ``mark`` unset. Set an explicit ``mark`` such as ``DTOField(mark=Mark.PRIVATE)`` or ``DTOField(mark=Mark.WRITE_ONLY)`` to override that default.
+
 Related Guides
 --------------
 
