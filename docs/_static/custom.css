@@ -873,3 +873,30 @@ html.dark .yue details.sd-dropdown > summary.sd-card-header {
   color: #f8fafc;
   font-weight: 650;
 }
+
+/* =====================================================
+ * Announcement Banner
+ * ===================================================== */
+
+.announcement {
+  background-color: var(--aa-navy-800);
+  color: #f8fafc;
+}
+
+.announcement a {
+  color: var(--aa-gold-400);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.announcement a:hover {
+  color: var(--aa-gold-300);
+}
+
+.announcement-close {
+  color: var(--aa-silver-200);
+}
+
+.announcement-close:hover {
+  color: #ffffff;
+}
