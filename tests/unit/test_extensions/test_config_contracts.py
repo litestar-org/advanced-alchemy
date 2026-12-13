@@ -13,6 +13,7 @@ from advanced_alchemy.extensions.flask import (
 from advanced_alchemy.extensions.flask import (
     SQLAlchemySyncConfig as FlaskSyncConfig,
 )
+from advanced_alchemy.extensions.flask.config import serializer as flask_serializer
 from advanced_alchemy.extensions.litestar import (
     SQLAlchemyAsyncConfig as LitestarAsyncConfig,
 )
@@ -25,13 +26,78 @@ from advanced_alchemy.extensions.sanic import (
 from advanced_alchemy.extensions.sanic import (
     SQLAlchemySyncConfig as SanicSyncConfig,
 )
+from advanced_alchemy.extensions.sanic.config import serializer as sanic_serializer
 from advanced_alchemy.extensions.starlette import (
     SQLAlchemyAsyncConfig as StarletteAsyncConfig,
 )
 from advanced_alchemy.extensions.starlette import (
     SQLAlchemySyncConfig as StarletteSyncConfig,
 )
+from advanced_alchemy.extensions.starlette.config import serializer as starlette_serializer
 from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
+from advanced_alchemy.utils.serialization import decode_json
+
+
+@pytest.mark.parametrize(
+    ("serializer_fn", "module_path"),
+    [
+        pytest.param(flask_serializer, "advanced_alchemy.extensions.flask.config", id="flask"),
+        pytest.param(sanic_serializer, "advanced_alchemy.extensions.sanic.config", id="sanic"),
+        pytest.param(starlette_serializer, "advanced_alchemy.extensions.starlette.config", id="starlette"),
+    ],
+)
+@pytest.mark.parametrize("payload", [{"a": 1, "b": "ok"}, [1, "two", {"three": 3}]])
+def test_framework_json_serializers_skip_schema_dump_for_plain_dict_and_list(
+    monkeypatch: pytest.MonkeyPatch,
+    serializer_fn: Any,
+    module_path: str,
+    payload: Any,
+) -> None:
+    """Verify framework JSON serializers bypass schema_dump for plain dict and list inputs."""
+
+    def _fail_schema_dump(_value: Any) -> Any:
+        msg = "schema_dump should not be called for plain dict or list inputs"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(f"{module_path}.schema_dump", _fail_schema_dump)
+    rendered = serializer_fn(payload)
+    assert isinstance(rendered, str)
+    assert decode_json(rendered) == payload
+
+
+@pytest.mark.parametrize(
+    "serializer_fn",
+    [
+        pytest.param(flask_serializer, id="flask"),
+        pytest.param(sanic_serializer, id="sanic"),
+        pytest.param(starlette_serializer, id="starlette"),
+    ],
+)
+def test_framework_json_serializers_still_dump_custom_objects(serializer_fn: Any) -> None:
+    """Verify framework JSON serializers still delegate objects with __dict__ through schema_dump."""
+
+    class _Item:
+        def __init__(self) -> None:
+            self.name = "alpha"
+
+    assert decode_json(serializer_fn(_Item())) == {"name": "alpha"}
+
+
+@pytest.mark.parametrize(
+    "serializer_fn",
+    [
+        pytest.param(flask_serializer, id="flask"),
+        pytest.param(sanic_serializer, id="sanic"),
+        pytest.param(starlette_serializer, id="starlette"),
+    ],
+)
+def test_framework_json_serializers_encode_list_subclasses(serializer_fn: Any) -> None:
+    """Verify framework JSON serializers encode list subclasses as JSON arrays."""
+
+    class _CustomList(list[int]):
+        pass
+
+    assert decode_json(serializer_fn(_CustomList([1, 2, 3]))) == [1, 2, 3]
 
 
 @pytest.mark.parametrize(

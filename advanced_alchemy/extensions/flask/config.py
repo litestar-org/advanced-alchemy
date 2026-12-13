@@ -36,7 +36,8 @@ ConfigT = TypeVar("ConfigT", bound="Union[SQLAlchemySyncConfig, SQLAlchemyAsyncC
 def serializer(value: "Any") -> str:
     """Serialize JSON field values.
 
-    Calls the `:func:schema_dump` function to convert the value to a built-in before encoding.
+    Encodes plain ``dict`` and ``list`` inputs directly via :func:`encode_json`, and delegates
+    other values to :func:`schema_dump` before encoding.
 
     Args:
         value: Any JSON serializable value.
@@ -44,7 +45,8 @@ def serializer(value: "Any") -> str:
     Returns:
         str: JSON string representation of the value.
     """
-
+    if type(value) is dict or isinstance(value, list):
+        return encode_json(value)
     return encode_json(schema_dump(value))
 
 

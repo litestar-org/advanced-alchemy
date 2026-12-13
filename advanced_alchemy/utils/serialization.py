@@ -349,7 +349,7 @@ def is_sqlmodel_table_model(v: Any) -> bool:
     return isinstance(v, BaseModel) and hasattr(type(v), "__mapper__")
 
 
-def is_msgspec_struct(v: Any) -> TypeGuard[StructLike]:
+def is_msgspec_struct(v: Any) -> TypeGuard[Struct]:
     """Check if a value is a msgspec struct."""
     return MSGSPEC_INSTALLED and isinstance(v, Struct)
 
@@ -424,12 +424,12 @@ def is_pydantic_model_without_field(v: Any, field_name: str) -> TypeGuard[BaseMo
     return is_pydantic_model(v) and not hasattr(v, field_name)
 
 
-def is_msgspec_struct_with_field(v: Any, field_name: str) -> TypeGuard[StructLike]:
+def is_msgspec_struct_with_field(v: Any, field_name: str) -> TypeGuard[Struct]:
     """Check if a msgspec struct has a specific field."""
     return is_msgspec_struct(v) and hasattr(v, field_name)
 
 
-def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[StructLike]":
+def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
     """Check if a msgspec struct does not have a specific field."""
     return is_msgspec_struct(v) and not hasattr(v, field_name)
 
@@ -488,7 +488,7 @@ def _dump_pydantic_model(data: BaseModelLike, dump_config: SchemaDumpConfig) -> 
     return dumped
 
 
-def _dump_msgspec_struct(data: StructLike, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
+def _dump_msgspec_struct(data: Struct, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
     """Dump a msgspec struct according to the schema dump config."""
     try:
         values = msgspec_asdict(data)
