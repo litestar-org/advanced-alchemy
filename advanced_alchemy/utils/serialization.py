@@ -87,6 +87,7 @@ from advanced_alchemy.typing import (
     TypeAdapter,
     attrs_nothing,
     convert,
+    is_struct_type,
     msgspec_asdict,
 )
 from advanced_alchemy.typing import attrs_asdict as asdict
@@ -795,8 +796,8 @@ class BaseJSONSerializer(ABC):
             type_encoders: Custom type encoders to merge with defaults.
                 User-provided encoders take precedence over defaults.
         """
-        self._custom_type_encoders: dict[type, Callable[[Any], Any]] = dict(type_encoders or {})
-        self._type_encoders: dict[type, Callable[[Any], Any]] = {
+        self._custom_type_encoders: dict[type[Any], Callable[[Any], Any]] = dict(type_encoders or {})
+        self._type_encoders: dict[type[Any], Callable[[Any], Any]] = {
             **DEFAULT_TYPE_ENCODERS,
             **(type_encoders or {}),
         }
@@ -862,13 +863,17 @@ class BaseJSONSerializer(ABC):
         Returns:
             Encoding hook function suitable for msgspec/orjson.
         """
+        custom_type_encoders = self._custom_type_encoders
         type_encoders = self._type_encoders
 
         def enc_hook(value: Any) -> Any:
-            encoder = self._get_type_encoder(value, type_encoders)
+            encoder = self._get_type_encoder(value, custom_type_encoders) if custom_type_encoders else None
+            if encoder is None:
+                encoder = self._get_type_encoder(value, type_encoders)
             if encoder is not None:
                 return encoder(value)
-            # Fallback: try string conversion
+            if isinstance(value, Mapping):
+                return dict(cast("Mapping[object, object]", value))
             try:
                 return str(value)
             except Exception as exc:
@@ -905,6 +910,30 @@ class BaseJSONSerializer(ABC):
 # ============================================================================
 
 
+_MSGSPEC_NATIVE_TYPES: Final[tuple[type[Any], ...]] = (
+    type(None),
+    bool,
+    int,
+    float,
+    str,
+    bytes,
+    bytearray,
+    memoryview,
+    list,
+    tuple,
+    set,
+    frozenset,
+    dict,
+    datetime.datetime,
+    datetime.date,
+    datetime.time,
+    datetime.timedelta,
+    UUID,
+    Decimal,
+    enum.Enum,
+)
+
+
 class MsgspecSerializer(BaseJSONSerializer):
     """High-performance JSON serializer using msgspec.
 
@@ -922,7 +951,15 @@ class MsgspecSerializer(BaseJSONSerializer):
         '{"items":[1,2,3]}'
     """
 
-    __slots__ = ("_decoder", "_enc_hook", "_encoder")
+    __slots__ = (
+        "_decoder",
+        "_enc_hook",
+        "_encoder",
+        "_needs_prewalk",
+        "_raw_type",
+        "_state_lock",
+        "_subclass_counts",
+    )
 
     def __init__(
         self,
@@ -936,12 +973,21 @@ class MsgspecSerializer(BaseJSONSerializer):
             enc_hook: Optional custom encoding hook. If provided, type_encoders
                 is ignored and this hook is used directly for complete control.
         """
+        from msgspec import Raw as MsgspecRaw
         from msgspec.json import Decoder, Encoder
 
         super().__init__(None if enc_hook is not None else type_encoders)
 
+        self._raw_type: Final[type[Any]] = MsgspecRaw
         self._enc_hook = enc_hook if enc_hook is not None else self._create_enc_hook()
-        self._encoder: Final = Encoder(enc_hook=self._enc_hook)
+
+        needs_prewalk = self._requires_custom_encoder_prewalk(MsgspecRaw)
+        self._needs_prewalk: bool = needs_prewalk
+        self._state_lock = threading.RLock()
+        self._subclass_counts: tuple[tuple[type[Any], int], ...] = (
+            () if needs_prewalk or not self._custom_type_encoders else self._snapshot_custom_subclasses()
+        )
+        self._encoder: Any = Encoder(enc_hook=self._enc_hook)
         self._decoder: Final = Decoder()
 
     @overload
@@ -963,7 +1009,23 @@ class MsgspecSerializer(BaseJSONSerializer):
         Returns:
             JSON representation as string or bytes.
         """
-        result = self._encoder.encode(self._prepare_data_for_encode(data))
+        needs_prewalk = self._needs_prewalk
+        if not needs_prewalk and self._subclass_counts:
+            for tracked_type, prev_count in self._subclass_counts:
+                if len(tracked_type.__subclasses__()) != prev_count:
+                    needs_prewalk = self._refresh_prewalk_state()
+                    break
+
+        result: bytes
+        if needs_prewalk:
+            result = self._encoder.encode(self._apply_custom_type_encoders(data))
+        else:
+            try:
+                result = self._encoder.encode(data)
+            except TypeError as exc:
+                if not self._custom_type_encoders or "Only dicts with" not in str(exc):
+                    raise
+                result = self._encoder.encode(self._apply_custom_type_encoders(data))
         return result if as_bytes else result.decode("utf-8")
 
     def decode(self, data: "Union[str, bytes]", *, decode_bytes: bool = True) -> Any:
@@ -976,11 +1038,73 @@ class MsgspecSerializer(BaseJSONSerializer):
         Returns:
             Decoded Python object.
         """
-        if isinstance(data, str):
-            data = data.encode("utf-8")
-        elif not decode_bytes:
+        if not decode_bytes and not isinstance(data, str):
             return data
         return self._decoder.decode(data)
+
+    def _snapshot_custom_subclasses(self) -> "tuple[tuple[type[Any], int], ...]":
+        """Capture direct subclass counts across non-native custom encoder hierarchies."""
+        counts: list[tuple[type[Any], int]] = []
+        visited: set[type[Any]] = set()
+        stack: list[type[Any]] = list(self._custom_type_encoders)
+        while stack:
+            cls = stack.pop()
+            if cls in visited:
+                continue
+            visited.add(cls)
+            children = cls.__subclasses__()
+            counts.append((cls, len(children)))
+            stack.extend(children)
+        return tuple(counts)
+
+    def _refresh_prewalk_state(self) -> bool:
+        """Re-evaluate native subclass prewalk requirement after new subclasses are defined."""
+        with self._state_lock:
+            if self._needs_prewalk:
+                return True
+            needs_prewalk = self._requires_custom_encoder_prewalk(self._raw_type)
+            if needs_prewalk:
+                self._subclass_counts = ()
+                self._needs_prewalk = True
+            else:
+                self._subclass_counts = self._snapshot_custom_subclasses()
+            return needs_prewalk
+
+    @staticmethod
+    def _has_native_subclass(base_type: type[Any], native_types: "tuple[type[Any], ...]") -> bool:
+        """Return True when ``base_type`` has a native, dataclass, msgspec Struct, or attrs subclass."""
+        visited: set[type[Any]] = set()
+        stack: list[type[Any]] = list(base_type.__subclasses__())
+        while stack:
+            sub = stack.pop()
+            if sub in visited:
+                continue
+            visited.add(sub)
+            if issubclass(sub, native_types) or is_dataclass(sub) or is_struct_type(sub) or is_attrs_schema(sub):
+                return True
+            stack.extend(sub.__subclasses__())
+        return False
+
+    def _requires_custom_encoder_prewalk(self, raw_type: type[Any]) -> bool:
+        """Return True when custom encoders override types handled natively by msgspec."""
+        if not self._custom_type_encoders:
+            return False
+        native_types: tuple[type[Any], ...] = (*_MSGSPEC_NATIVE_TYPES, raw_type)
+        for key in self._custom_type_encoders:
+            encoder_type: type[Any] = key
+            try:
+                if (
+                    issubclass(encoder_type, native_types)
+                    or any(issubclass(native, encoder_type) for native in native_types)
+                    or is_dataclass(encoder_type)
+                    or is_struct_type(encoder_type)
+                    or is_attrs_schema(encoder_type)
+                    or self._has_native_subclass(key, native_types)
+                ):
+                    return True
+            except TypeError:
+                return True
+        return False
 
 
 class OrjsonSerializer(BaseJSONSerializer):
