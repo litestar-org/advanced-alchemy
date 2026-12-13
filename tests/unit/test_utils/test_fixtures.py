@@ -189,6 +189,17 @@ class TestOpenFixture:
         result = open_fixture_sync(temp_fixtures_dir, "users_multi")
         assert result == sample_data
 
+    @pytest.mark.parametrize("root_match", [False, True])
+    def test_zipped_fixture_nested(self, tmp_path: Path, root_match: bool) -> None:
+        """A matching basename beats an unrelated member but not a root match."""
+        with zipfile.ZipFile(tmp_path / "users.json.zip", "w") as archive:
+            archive.writestr("export/groups.json", '[{"id": 1}]')
+            archive.writestr("export/users.json", '[{"id": 2}]')
+            if root_match:
+                archive.writestr("users.json", '[{"id": 3}]')
+
+        assert open_fixture_sync(tmp_path, "users") == [{"id": 3 if root_match else 2}]
+
     def test_open_zipped_fixture_preferred_name(
         self, temp_fixtures_dir: Path, sample_data: "list[dict[str, Any]]"
     ) -> None:

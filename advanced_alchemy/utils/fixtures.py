@@ -482,9 +482,14 @@ class _FixtureFile:
         if not members:
             msg = f"No {self.file_format.upper()} files found in zip archive: {self.path}"
             raise ValueError(msg)
-        for candidate in (self.path.stem, f"{self.fixture_name}{suffix}"):
+        candidates = (self.path.stem, f"{self.fixture_name}{suffix}")
+        for candidate in candidates:
             if candidate in members:
                 return candidate
+        for candidate in candidates:
+            for member in members:
+                if member.endswith(f"/{candidate}"):
+                    return member
         return members[0]
 
     def _decode_line(self, line: str, lineno: int) -> Any:
