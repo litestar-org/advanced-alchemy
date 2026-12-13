@@ -8,5 +8,6 @@ class SlotsBase:
     __slots__ = (
         "_config",
         "_cursor_defaults",
+        "_type_dto_lock",
         "_type_dto_map",
     )

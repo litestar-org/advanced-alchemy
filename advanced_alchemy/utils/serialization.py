@@ -32,11 +32,12 @@ import enum
 import json
 import threading
 from abc import ABC, abstractmethod
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import MISSING as DATACLASS_MISSING
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass as _stdlib_is_dataclass
 from decimal import Decimal
 from functools import lru_cache
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Address, IPv6Interface, IPv6Network
@@ -366,7 +367,7 @@ def is_attrs_schema(cls: Any) -> TypeGuard["type[AttrsLike]"]:
 
 def is_dataclass(obj: Any) -> TypeGuard[Any]:
     """Check if an object is a dataclass."""
-    return hasattr(obj, "__dataclass_fields__")
+    return _stdlib_is_dataclass(obj)
 
 
 def is_dataclass_with_field(obj: Any, field_name: str) -> TypeGuard[object]:
@@ -1118,7 +1119,8 @@ class StandardLibSerializer(BaseJSONSerializer):
 # Serializer factory with caching
 # ============================================================================
 
-_serializer_cache: "dict[frozenset[tuple[type, int]], JSONSerializer]" = {}
+_SERIALIZER_CACHE_MAX_SIZE: Final[int] = 256
+_serializer_cache: "OrderedDict[frozenset[tuple[type, Callable[[Any], Any]]], JSONSerializer]" = OrderedDict()
 _cache_lock: Final[threading.RLock] = threading.RLock()
 _default_serializer: "Optional[JSONSerializer]" = None
 
@@ -1185,23 +1187,29 @@ def get_serializer(type_encoders: "Optional[TypeEncodersMap]" = None) -> "JSONSe
     global _default_serializer  # noqa: PLW0603
 
     if type_encoders is None:
+        default = _default_serializer
+        if default is not None:
+            return default
         with _cache_lock:
             if _default_serializer is None:
                 _default_serializer = _create_default_serializer()
             return _default_serializer
 
-    # Create hashable cache key using type and function id
-    # Note: Different lambda objects create different keys even if equivalent
     try:
-        cache_key = frozenset((k, id(v)) for k, v in type_encoders.items())
+        cache_key = frozenset(type_encoders.items())
     except TypeError:
-        # Fallback for unhashable keys - create without caching
         return _create_serializer(type_encoders)
 
     with _cache_lock:
-        if cache_key not in _serializer_cache:
-            _serializer_cache[cache_key] = _create_serializer(type_encoders)
-        return _serializer_cache[cache_key]
+        cached = _serializer_cache.get(cache_key)
+        if cached is not None:
+            _serializer_cache.move_to_end(cache_key)
+            return cached
+        serializer = _create_serializer(type_encoders)
+        if len(_serializer_cache) >= _SERIALIZER_CACHE_MAX_SIZE:
+            _serializer_cache.popitem(last=False)
+        _serializer_cache[cache_key] = serializer
+        return serializer
 
 
 # ============================================================================
