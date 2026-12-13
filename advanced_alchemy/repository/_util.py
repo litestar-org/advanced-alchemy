@@ -1221,7 +1221,7 @@ def _build_cache_key(  # pyright: ignore[reportUnusedFunction]
         payload["bind_group"] = bind_group
 
     try:
-        encoded = encode_json(_canonicalize_cache_key_value(payload)).encode("utf-8")
+        encoded = encode_json(_canonicalize_cache_key_value(payload), as_bytes=True)
     except TypeError:  # pragma: no cover
         return None
 
