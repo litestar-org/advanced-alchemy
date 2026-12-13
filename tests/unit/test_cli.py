@@ -1023,17 +1023,22 @@ invalid_list = ["not_a_config"]
 
 
 @pytest.mark.parametrize(
-    ("extension_module", "blocked_top_level"),
+    ("extension_module", "blocked_top_level", "attrs_to_resolve"),
     [
-        ("advanced_alchemy.extensions.fastapi", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.sanic", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.starlette", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.flask", ("rich_click", "rich")),
+        (
+            "advanced_alchemy.extensions.fastapi",
+            ("click", "rich_click", "rich"),
+            ("AdvancedAlchemy", "SQLAlchemyAsyncConfig", "get_database_migration_plugin", "providers"),
+        ),
+        ("advanced_alchemy.extensions.sanic", ("click", "rich_click", "rich"), ()),
+        ("advanced_alchemy.extensions.starlette", ("click", "rich_click", "rich"), ()),
+        ("advanced_alchemy.extensions.flask", ("rich_click", "rich"), ()),
     ],
 )
 def test_framework_extensions_do_not_require_optional_cli_packages_on_import(
     extension_module: str,
     blocked_top_level: tuple[str, ...],
+    attrs_to_resolve: tuple[str, ...],
 ) -> None:
     """Framework extensions must import cleanly when optional CLI packages are absent."""
     pytest.importorskip(extension_module.rsplit(".", 1)[-1])
@@ -1046,7 +1051,9 @@ def test_framework_extensions_do_not_require_optional_cli_packages_on_import(
         "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
         "    return real_import(name, *args, **kwargs)\n"
         "builtins.__import__ = guarded_import\n"
-        f"importlib.import_module({extension_module!r})\n"
+        f"mod = importlib.import_module({extension_module!r})\n"
+        f"for attr in {attrs_to_resolve!r}:\n"
+        "    assert getattr(mod, attr) is not None\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", script],

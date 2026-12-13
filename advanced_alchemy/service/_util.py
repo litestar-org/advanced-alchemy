@@ -5,6 +5,7 @@ should be a SQLAlchemy model.
 """
 
 import datetime as dt
+import sys
 import types
 from collections.abc import Mapping, Sequence
 from dataclasses import fields as dataclass_fields
@@ -28,6 +29,7 @@ from uuid import UUID
 
 from typing_extensions import is_typeddict
 
+import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.exceptions import AdvancedAlchemyError, ImproperConfigurationError
 from advanced_alchemy.filters import CursorFilter, FilterSet, LimitOffsetFilter, StatementFilter
 from advanced_alchemy.repository._util import (
@@ -43,19 +45,10 @@ from advanced_alchemy.typing import (
     MSGSPEC_INSTALLED,
     PYDANTIC_INSTALLED,
     UUID_UTILS_INSTALLED,
-    CattrsStructureHandlerNotFoundError,
-    DecodeError,
-    UUIDUtils,
-    ValidationError,
-    cattrs_global_converter,
 )
 from advanced_alchemy.utils.serialization import (
-    BaseModel,
     FilterTypeT,
     ModelDTOT,
-    Struct,
-    convert,
-    fields,
     get_type_adapter,
     is_attrs_schema,
     is_dataclass,
@@ -75,11 +68,18 @@ _MISSING: Any = object()
 _NONE_TYPE: Any = type(None)
 _UNION_TYPE: Any = getattr(types, "UnionType", None)
 _UNION_ORIGINS: "tuple[Any, ...]" = (Union, _UNION_TYPE) if _UNION_TYPE is not None else (Union,)
-_UUID_TYPES: "tuple[type[Any], ...]" = (UUID, UUIDUtils) if UUID_UTILS_INSTALLED else (UUID,)
 
 
 def _is_uuid_type(target_type: Any) -> bool:
-    return isinstance(target_type, type) and issubclass(target_type, _UUID_TYPES)
+    if not isinstance(target_type, type):
+        return False
+    if issubclass(target_type, UUID):
+        return True
+    return (
+        UUID_UTILS_INSTALLED
+        and sys.modules.get("uuid_utils") is not None
+        and issubclass(target_type, aa_typing.UUIDUtils)
+    )
 
 
 def _decode_uuid_type(target_type: Any, value: Any) -> Any:
@@ -504,13 +504,13 @@ def _convert_with_msgspec(
     is_sequence = isinstance(data, Sequence)
     convert_target = _get_list_schema_type(schema_type) if is_sequence else schema_type
     try:
-        converted = convert(
+        converted = aa_typing.convert(
             obj=data,
             type=convert_target,
             from_attributes=True,
             dec_hook=_DEFAULT_MSGSPEC_DEC_HOOK,
         )
-    except ValidationError:
+    except aa_typing.ValidationError:
         typeddict_plan = _collect_typeddict_conversion_plan(schema_type)
         if typeddict_plan is None:
             raise
@@ -520,7 +520,7 @@ def _convert_with_msgspec(
             if is_sequence
             else _typeddict_item_to_dict(data, field_names, preserve_types)
         )
-        converted = convert(
+        converted = aa_typing.convert(
             obj=normalized_data,
             type=convert_target,
             from_attributes=True,
@@ -561,10 +561,9 @@ def _default_msgspec_deserializer(
 
         if isinstance(target_type, type) and issubclass(target_type, (Path, PurePath)):
             return target_type(value)
-
         if isinstance(target_type, type) and not is_typeddict(target_type):
             return target_type(value)
-    except (DecodeError, NotImplementedError, ValidationError):
+    except (aa_typing.DecodeError, NotImplementedError, aa_typing.ValidationError):
         raise
     except Exception as exc:
         msg = f"Unsupported type: {type(value)!r}"
@@ -617,11 +616,11 @@ def _get_cattrs_converter() -> Any:
     Returns:
         A configured ``cattrs`` converter.
     """
-    converter = cattrs_global_converter.copy()
+    converter = aa_typing.cattrs_global_converter.copy()
     for scalar_type in _CATTRS_SCALAR_TYPES:
         try:
             converter.get_structure_hook(scalar_type)
-        except CattrsStructureHandlerNotFoundError:
+        except aa_typing.CattrsStructureHandlerNotFoundError:
             converter.register_structure_hook(scalar_type, _structure_cattrs_scalar)
     return converter
 
@@ -651,7 +650,7 @@ def _get_attrs_field_names(schema_type: "type[Any]") -> "set[str]":
         Set of field names for the attrs class.
     """
     if ATTRS_INSTALLED and is_attrs_schema(schema_type):
-        return {field.name for field in fields(schema_type)}
+        return {field.name for field in aa_typing.attrs_fields(schema_type)}
     return set()
 
 
@@ -710,11 +709,11 @@ def _classify_schema_target_uncached(schema_type: Any) -> "tuple[str, Any]":
     if is_typeddict(unwrapped):
         return ("msgspec", unwrapped)
     if isinstance(unwrapped, type):
-        if issubclass(unwrapped, Struct):
+        if sys.modules.get("msgspec") is not None and issubclass(unwrapped, aa_typing.Struct):
             return ("msgspec", unwrapped)
         if is_dataclass(unwrapped):
             return ("pydantic_dataclass" if _is_pydantic_dataclass(unwrapped) else "dataclass", unwrapped)
-        if issubclass(unwrapped, BaseModel):
+        if sys.modules.get("pydantic") is not None and issubclass(unwrapped, aa_typing.BaseModel):
             return ("pydantic", unwrapped)
         if is_attrs_schema(unwrapped):
             return ("attrs", unwrapped)
@@ -774,7 +773,7 @@ def _collect_arm_field_names(arm: Any) -> "tuple[str, ...]":
     """Collect field names for a non-TypedDict union arm such as ``Struct`` or ``dataclass``."""
     unwrapped = _unwrap_schema_type(arm)
     if isinstance(unwrapped, type):
-        if issubclass(unwrapped, Struct):
+        if sys.modules.get("msgspec") is not None and issubclass(unwrapped, aa_typing.Struct):
             return tuple(getattr(unwrapped, "__struct_fields__", ()))
         if is_dataclass(unwrapped):
             return tuple(field.name for field in dataclass_fields(unwrapped))
