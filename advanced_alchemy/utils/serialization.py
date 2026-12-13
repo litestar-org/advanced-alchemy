@@ -578,10 +578,17 @@ def _dump_attrs_instance(data: AttrsLike, dump_config: SchemaDumpConfig) -> "dic
     return asdict(data)
 
 
+@lru_cache(maxsize=256)
+def _get_dataclass_fields(dataclass_type: "type[Any]") -> "tuple[Any, ...]":
+    """Return and cache dataclass field metadata for ``dataclass_type``."""
+    return dataclass_fields(dataclass_type)
+
+
 def _dump_dataclass_instance(data: Any, dump_config: SchemaDumpConfig) -> "dict[str, Any]":
     """Dump a dataclass instance according to the schema dump config."""
     dumped: dict[str, Any] = {}
-    for field in dataclass_fields(data):
+    dataclass_type = data if isinstance(data, type) else type(data)
+    for field in _get_dataclass_fields(dataclass_type):
         value = getattr(data, field.name)
         if dump_config.exclude_sentinels and value is DataclassEmpty:
             continue
@@ -883,7 +890,7 @@ class BaseJSONSerializer(ABC):
         if encoder is not None:
             return encoder(value)
 
-        if isinstance(value, Mapping):
+        if type(value) is dict or isinstance(value, Mapping):
             return self._apply_custom_type_encoders_to_mapping(cast("Mapping[object, object]", value))
         if isinstance(value, list):
             return self._apply_custom_type_encoders_to_list(cast("list[object]", value))
@@ -1475,6 +1482,24 @@ def decode_json(data: "Union[str, bytes]", *, decode_bytes: bool = True) -> Any:
     return serializer.decode(data, decode_bytes=decode_bytes)
 
 
+def _decode_timedelta_marker(seconds: float) -> datetime.timedelta:
+    """Decode serialized timedelta seconds back into ``datetime.timedelta``."""
+    return datetime.timedelta(seconds=seconds)
+
+
+_PLAIN_JSON_SCALAR_TYPES: Final[frozenset[type[Any]]] = frozenset({str, int, float, bool, type(None)})
+_TYPED_MARKER_DECODERS: Final[dict[str, Callable[[Any], Any]]] = {
+    "datetime": datetime.datetime.fromisoformat,
+    "date": datetime.date.fromisoformat,
+    "time": datetime.time.fromisoformat,
+    "timedelta": _decode_timedelta_marker,
+    "decimal": Decimal,
+    "bytes": bytes.fromhex,
+    "uuid": UUID,
+    "set": set,
+}
+
+
 def encode_complex_type(obj: Any) -> Any:  # noqa: PLR0911
     """Convert an object to a JSON-serializable format if possible.
 
@@ -1492,6 +1517,8 @@ def encode_complex_type(obj: Any) -> Any:  # noqa: PLR0911
     Returns:
         A JSON-serializable representation of the object, or None if the type is not supported.
     """
+    if type(obj) in _PLAIN_JSON_SCALAR_TYPES:
+        return None
     if isinstance(obj, datetime.datetime):
         return {"__type__": "datetime", "value": obj.isoformat()}
     if isinstance(obj, datetime.date):
@@ -1517,25 +1544,26 @@ def decode_complex_type(value: Any) -> Any:
 
     Decodes the special `{"__type__": ..., "value": ...}` structures.
     """
+    if type(value) in _PLAIN_JSON_SCALAR_TYPES:
+        return value
     if isinstance(value, list):
-        value_list = cast("list[Any]", value)  # type: ignore[redundant-cast]
-        return [decode_complex_type(v) for v in value_list]
+        return [decode_complex_type(v) for v in value]  # pyright: ignore[reportUnknownVariableType]
 
     if not isinstance(value, dict):
         return value
 
-    # Decode any nested values first
-    value_dict = cast("dict[Any, Any]", value)  # type: ignore[redundant-cast]
-    decoded: dict[str, Any] = {str(k): decode_complex_type(v) for k, v in value_dict.items()}
+    decoded: dict[str, Any] = {
+        key if type(key) is str else str(key): decode_complex_type(item)  # pyright: ignore[reportUnknownArgumentType]
+        for key, item in value.items()  # pyright: ignore[reportUnknownVariableType]
+    }
 
-    # Then decode "typed" marker dicts
     if "__type__" in decoded and "value" in decoded:
         return _decode_typed_marker(decoded)
 
     return decoded
 
 
-def _decode_typed_marker(obj: dict[str, Any]) -> Any:  # noqa: PLR0911
+def _decode_typed_marker(obj: dict[str, Any]) -> Any:
     """Custom JSON decoder for special types.
 
     Args:
@@ -1545,23 +1573,8 @@ def _decode_typed_marker(obj: dict[str, Any]) -> Any:  # noqa: PLR0911
         The decoded object, or the original dict if not a special type.
     """
     type_name = obj["__type__"]
-    value = obj["value"]
-
-    if type_name == "datetime":
-        return datetime.datetime.fromisoformat(value)
-    if type_name == "date":
-        return datetime.date.fromisoformat(value)
-    if type_name == "time":
-        return datetime.time.fromisoformat(value)
-    if type_name == "timedelta":
-        return datetime.timedelta(seconds=value)
-    if type_name == "decimal":
-        return Decimal(value)
-    if type_name == "bytes":
-        return bytes.fromhex(value)
-    if type_name == "uuid":
-        return UUID(value)
-    if type_name == "set":
-        return set(value)
-
+    if type(type_name) is str:
+        decoder = _TYPED_MARKER_DECODERS.get(type_name)
+        if decoder is not None:
+            return decoder(obj["value"])
     return obj
