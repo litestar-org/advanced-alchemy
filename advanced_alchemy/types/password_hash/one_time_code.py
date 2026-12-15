@@ -14,9 +14,13 @@ import string
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional, Union
 
+from sqlalchemy import util
 from sqlalchemy.types import TypeDecorator
 
 from advanced_alchemy.types.json import JsonB
+from advanced_alchemy.types.password_hash.base import (
+    _replace_backend_cache_key,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.utils.serialization import decode_json
 
 if TYPE_CHECKING:
@@ -205,6 +209,12 @@ class OneTimeCode(TypeDecorator[Any]):
     def python_type(self) -> "type[dict[str, Any]]":
         """Returns the Python type for this type decorator."""
         return dict
+
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        raw_key: Any = super()._static_cache_key
+        self.__dict__.pop("_static_cache_key", None)
+        return _replace_backend_cache_key(raw_key, self.backend)
 
     def process_bind_param(self, value: Any, dialect: Any) -> "Optional[dict[str, Any]]":
         """Hash a new code or serialize an updated wrapper to the stored JSON shape.

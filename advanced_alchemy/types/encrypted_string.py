@@ -1,6 +1,7 @@
 import abc
 import base64
 import hashlib
+import hmac
 import os
 import threading
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional, Union
@@ -308,6 +309,8 @@ class FernetBackend(EncryptionBackend):
 
 DEFAULT_ENCRYPTION_KEY = os.urandom(32)
 DEFAULT_ENCRYPTION_KEY_ENV = "ADVANCED_ALCHEMY_ENCRYPTION_KEY"
+_FALLBACK_ENCRYPTION_KEY_ENV = "SECRET_KEY"
+_FALLBACK_ENCRYPTION_KEY_INFO = b"advanced-alchemy-encrypted-string-enc-v1"
 
 _PGCRYPTO_KEY_SENTINEL = "__aa_pgcrypto_key__"
 _default_encryption_key_lock = threading.Lock()
@@ -388,7 +391,9 @@ class EncryptedString(TypeDecorator[str]):
     2. Explicit ``key_env`` environment variable (when passed to the constructor; missing or empty raises).
     3. Engine-scoped key configured via ``SQLAlchemy*Config(encryption_key=...)`` (called if callable).
     4. Process-wide default configured via :func:`set_default_encryption_key` (called if callable).
-    5. Default ``ADVANCED_ALCHEMY_ENCRYPTION_KEY`` environment variable (empty raises).
+    5. Default ``ADVANCED_ALCHEMY_ENCRYPTION_KEY`` environment variable (empty raises),
+       then a key derived via HMAC-SHA256 from non-empty ``SECRET_KEY`` when ``key_env`` is omitted
+       (disallowed by :class:`TOTPSecret`).
     6. Deprecated process-random fallback key (scheduled for removal in 2.0.0; disallowed by :class:`TOTPSecret`).
 
     Args:
@@ -396,7 +401,8 @@ class EncryptedString(TypeDecorator[str]):
         backend: The encryption backend class to use. Defaults to :class:`FernetBackend`.
         length: The length of the unencrypted string. This is used for documentation and validation purposes only, as encrypted strings will be longer.
         key_env: Optional environment variable name consulted for key lookup. When explicitly passed,
-            the variable must be set and non-empty. Defaults to ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``.
+            the variable must be set and non-empty. When omitted, ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``
+            is consulted first (empty raises), followed by non-empty ``SECRET_KEY``.
         **kwargs: Additional arguments passed to the underlying String type.
 
     Attributes:
@@ -409,6 +415,7 @@ class EncryptedString(TypeDecorator[str]):
     impl = String
     cache_ok = True
     _allow_random_default_key: ClassVar[bool] = True
+    _allow_secret_key_fallback: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -619,6 +626,36 @@ class EncryptedString(TypeDecorator[str]):
         Returns:
             The resolved encryption key.
         """
+        resolved = self._resolve_configured_key(dialect)
+        if resolved is not None:
+            return resolved
+
+        if not self._allow_random_default_key:
+            env_hint = (
+                f"{self.key_env} or {_FALLBACK_ENCRYPTION_KEY_ENV}" if self._allow_secret_key_fallback else self.key_env
+            )
+            msg = (
+                f"{type(self).__name__} requires an encryption key. Provide an explicit 'key', "
+                f"configure set_default_encryption_key() / SQLAlchemy*Config(encryption_key=...), "
+                f"or set the {env_hint} environment variable."
+            )
+            raise ImproperConfigurationError(msg)
+
+        warn_deprecation(
+            version="1.11.0",
+            deprecated_name="EncryptedString(key=<default>)",
+            kind="parameter",
+            removal_in="2.0.0",
+            alternative=(
+                f"an explicit key (str/bytes or callable), set_default_encryption_key(), "
+                f"SQLAlchemy*Config(encryption_key=...), or the {self.key_env} / "
+                f"{_FALLBACK_ENCRYPTION_KEY_ENV} environment variable"
+            ),
+            info="The random default key changes on every process restart, making previously written rows undecryptable. Provide a stable key.",
+        )
+        return DEFAULT_ENCRYPTION_KEY
+
+    def _resolve_configured_key(self, dialect: "Optional[Dialect]") -> "Optional[Union[str, bytes]]":
         if self.key is not None:
             resolved = self.key() if callable(self.key) else self.key
             if not resolved:
@@ -659,26 +696,12 @@ class EncryptedString(TypeDecorator[str]):
                 raise ImproperConfigurationError(msg)
             return env_key
 
-        if not self._allow_random_default_key:
-            msg = (
-                f"{type(self).__name__} requires an encryption key. Provide an explicit 'key', "
-                f"configure set_default_encryption_key() / SQLAlchemy*Config(encryption_key=...), "
-                f"or set the {self.key_env} environment variable."
-            )
-            raise ImproperConfigurationError(msg)
-
-        warn_deprecation(
-            version="1.11.0",
-            deprecated_name="EncryptedString(key=<default>)",
-            kind="parameter",
-            removal_in="2.0.0",
-            alternative=(
-                f"an explicit key (str/bytes or callable), set_default_encryption_key(), "
-                f"SQLAlchemy*Config(encryption_key=...), or the {self.key_env} environment variable"
-            ),
-            info="The random default key changes on every process restart, making previously written rows undecryptable. Provide a stable key.",
+        fallback_key = os.environ.get(_FALLBACK_ENCRYPTION_KEY_ENV) if self._allow_secret_key_fallback else None
+        return (
+            hmac.new(fallback_key.encode("utf-8"), _FALLBACK_ENCRYPTION_KEY_INFO, hashlib.sha256).digest()
+            if fallback_key
+            else None
         )
-        return DEFAULT_ENCRYPTION_KEY
 
     def __repr__(self) -> str:
         """Return a secret-safe reconstructable representation of the type.

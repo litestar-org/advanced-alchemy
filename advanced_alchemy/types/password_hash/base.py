@@ -1,9 +1,26 @@
 """Base classes for password hashing backends."""
 
 import abc
+import contextlib
+from enum import Enum
 from typing import Any, Optional, Union, cast
 
-from sqlalchemy import BinaryExpression, ColumnElement, FunctionElement, String, TypeDecorator
+from sqlalchemy import BinaryExpression, ColumnElement, FunctionElement, String, TypeDecorator, util
+from sqlalchemy.sql.cache_key import NO_CACHE
+
+_ARGON2_CACHE_ATTRS = ("time_cost", "memory_cost", "parallelism", "hash_len", "salt_len", "encoding", "type")
+_PWDLIB_CACHE_ATTRS = (
+    "rounds",
+    "prefix",
+    "time_cost",
+    "memory_cost",
+    "parallelism",
+    "hash_len",
+    "salt_len",
+    "encoding",
+    "type",
+)
+_UNHASHABLE = object()
 
 
 class HashingBackend(abc.ABC):
@@ -159,6 +176,12 @@ class PasswordHash(TypeDecorator[str]):
         """
         return str
 
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        raw_key: Any = super()._static_cache_key
+        self.__dict__.pop("_static_cache_key", None)
+        return _replace_backend_cache_key(raw_key, self.backend)
+
     def process_bind_param(self, value: Any, dialect: Any) -> "Union[str, FunctionElement[str], None]":
         """Process the value before binding it to the SQL statement.
 
@@ -235,3 +258,131 @@ class _PreHashedPassword(str):
     """String subclass marking an already-hashed password returned by ``verify_and_update``."""
 
     __slots__ = ()
+
+
+def _replace_backend_cache_key(raw_key: Any, backend: object) -> Any:
+    """Return ``raw_key`` with its ``backend`` entry replaced by a hashable descriptor."""
+    if raw_key is NO_CACHE:
+        return NO_CACHE
+    backend_key = _backend_cache_key(backend)
+    if backend_key is NO_CACHE:
+        return NO_CACHE
+    filtered = tuple(item for item in raw_key[1:] if item[0] != "backend")
+    return (raw_key[0], *filtered, ("backend", backend_key))
+
+
+def _backend_cache_key(backend: object) -> Any:
+    """Build a hashable cache-key descriptor for a hashing backend instance."""
+    backend_cls = type(backend)
+    module_name = backend_cls.__module__
+    class_name = backend_cls.__name__
+    backend_any = cast("Any", backend)
+    result: Any = NO_CACHE
+
+    if module_name == "advanced_alchemy.types.password_hash.bcrypt" and class_name == "BcryptHasher":
+        result = (backend_cls, ("rounds", backend_any.rounds), ("prefix", backend_any.prefix))
+    elif module_name == "advanced_alchemy.types.password_hash.argon2" and class_name == "Argon2Hasher":
+        items = _extract_attr_key(backend_any.hasher, _ARGON2_CACHE_ATTRS)
+        if items is not _UNHASHABLE:
+            result = (backend_cls, *items)
+    elif module_name == "advanced_alchemy.types.password_hash.passlib" and class_name == "PasslibHasher":
+        to_dict = getattr(backend_any.context, "to_dict", None)
+        if callable(to_dict):
+            frozen = _freeze_cache_value(to_dict(), allow_containers=True)
+            if frozen is not _UNHASHABLE:
+                result = (backend_cls, frozen)
+    elif module_name == "advanced_alchemy.types.password_hash.pwdlib" and class_name == "PwdlibHasher":
+        if type(backend_any.hasher).__module__.startswith("pwdlib.hashers."):
+            inner: Any = getattr(backend_any.hasher, "_hasher", backend_any.hasher)
+            items = _extract_attr_key(inner, _PWDLIB_CACHE_ATTRS)
+            if items is not _UNHASHABLE and items:
+                result = (backend_cls, type(backend_any.hasher), *items)
+    else:
+        result = _custom_backend_cache_key(backend, backend_cls)
+
+    if result is NO_CACHE:
+        return NO_CACHE
+    try:
+        hash(result)
+    except TypeError:
+        return NO_CACHE
+    return result
+
+
+def _freeze_cache_value(value: object, *, allow_containers: bool = False) -> Any:
+    """Convert scalar or snapshot configuration values into a hashable tuple."""
+    frozen: Any = _UNHASHABLE
+    if value is None or isinstance(value, (bool, int, float, str, bytes, Enum)):
+        frozen = value
+    elif isinstance(value, tuple):
+        tuple_items = cast("tuple[object, ...]", value)
+        items = tuple(_freeze_cache_value(item, allow_containers=allow_containers) for item in tuple_items)
+        if all(item is not _UNHASHABLE for item in items):
+            frozen = items
+    elif isinstance(value, frozenset):
+        set_items = cast("frozenset[object]", value)
+        items = tuple(_freeze_cache_value(item, allow_containers=allow_containers) for item in set_items)
+        if all(item is not _UNHASHABLE for item in items):
+            frozen = ("frozenset", frozenset(items))
+    elif allow_containers and isinstance(value, list):
+        list_items = cast("list[object]", value)
+        items = tuple(_freeze_cache_value(item, allow_containers=True) for item in list_items)
+        if all(item is not _UNHASHABLE for item in items):
+            frozen = items
+    elif allow_containers and isinstance(value, dict):
+        mapping = cast("dict[object, object]", value)
+        entries: list[tuple[Any, Any]] = []
+        valid = True
+        for key, item in sorted(mapping.items(), key=lambda pair: repr(pair[0])):
+            frozen_k = _freeze_cache_value(key, allow_containers=True)
+            frozen_v = _freeze_cache_value(item, allow_containers=True)
+            if frozen_k is _UNHASHABLE or frozen_v is _UNHASHABLE:
+                valid = False
+                break
+            entries.append((frozen_k, frozen_v))
+        if valid:
+            frozen = tuple(entries)
+    return frozen
+
+
+def _extract_attr_key(obj: Any, attr_names: tuple[str, ...]) -> Any:
+    items: list[tuple[str, Any]] = []
+    for name in attr_names:
+        if hasattr(obj, name):
+            frozen = _freeze_cache_value(getattr(obj, name))
+            if frozen is _UNHASHABLE:
+                return _UNHASHABLE
+            items.append((name, frozen))
+    return tuple(items)
+
+
+def _custom_backend_cache_key(backend: object, backend_cls: type[object]) -> Any:
+    attrs: dict[str, object] = {}
+    with contextlib.suppress(TypeError):
+        attrs.update(vars(backend))
+    for cls in backend_cls.__mro__:
+        raw_slots = cls.__dict__.get("__slots__")
+        if raw_slots is None:
+            continue
+        slot_names: tuple[str, ...] = (raw_slots,) if isinstance(raw_slots, str) else tuple(raw_slots)
+        for slot_name in slot_names:
+            if slot_name in ("__dict__", "__weakref__") or slot_name in attrs:
+                continue
+            attr_name = (
+                f"_{cls.__name__.lstrip('_')}{slot_name}"
+                if slot_name.startswith("__") and not slot_name.endswith("__")
+                else slot_name
+            )
+            try:
+                attrs[attr_name] = getattr(backend, attr_name)
+            except AttributeError:
+                continue
+    if not attrs:
+        return (backend_cls,)
+    frozen_pairs: list[tuple[str, Any]] = []
+    for name, value in sorted(attrs.items()):
+        frozen = _freeze_cache_value(value, allow_containers=False)
+        if frozen is _UNHASHABLE:
+            return NO_CACHE
+        frozen_pairs.append((name, frozen))
+    return (backend_cls, *frozen_pairs)

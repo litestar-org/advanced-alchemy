@@ -158,7 +158,9 @@ class RoutingSyncSession(Session):
                 set_sticky_primary()
             return True
 
-        if clause is not None and isinstance(clause, (Insert, Update, Delete)):
+        if clause is not None and (
+            isinstance(clause, (Insert, Update, Delete)) or getattr(clause, "is_dml", False) is True
+        ):
             if self._routing_config.sticky_after_write:
                 set_sticky_primary()
             return True

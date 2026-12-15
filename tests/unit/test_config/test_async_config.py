@@ -1,9 +1,11 @@
 """Unit tests for SQLAlchemyAsyncConfig.create_session_maker and __post_init__."""
 
+import dataclasses
 from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from advanced_alchemy.config.asyncio import AsyncSessionConfig, SQLAlchemyAsyncConfig
 from advanced_alchemy.config.common import GenericSQLAlchemyConfig
@@ -279,3 +281,125 @@ async def test_get_engine_uses_default_sqlalchemy_async_factory_without_patch() 
         assert engine.url.drivername == "sqlite+aiosqlite"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_create_session_maker_preserves_custom_sync_session_subclass() -> None:
+    """Caller sync_session_class Session subclasses are preserved and receive configured listeners."""
+
+    class CustomSyncSession(Session):
+        pass
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_config=AsyncSessionConfig(sync_session_class=CustomSyncSession),
+    )
+    engine = config.get_engine()
+    try:
+        async with config.get_session() as session:
+            assert isinstance(session.sync_session, CustomSyncSession)
+            assert session.sync_session.dispatch.before_flush
+            assert session.sync_session.dispatch.after_commit
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_create_session_maker_preserves_custom_sync_sessionmaker() -> None:
+    """Caller sync_sessionmaker instances are preserved without mutating shared makers."""
+    from sqlalchemy import event
+
+    from advanced_alchemy._listeners import AsyncCacheListener, AsyncFileObjectListener, touch_updated_timestamp
+
+    class CustomSyncSession(Session):
+        pass
+
+    custom_maker = sessionmaker(class_=CustomSyncSession)
+    config_enabled = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_config=AsyncSessionConfig(sync_session_class=custom_maker),
+    )
+    config_disabled = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_config=AsyncSessionConfig(sync_session_class=custom_maker),
+        enable_file_object_listener=False,
+        enable_touch_updated_timestamp_listener=False,
+    )
+    engine_enabled = config_enabled.get_engine()
+    engine_disabled = config_disabled.get_engine()
+    try:
+        async with config_enabled.get_session() as session:
+            assert isinstance(session.sync_session, CustomSyncSession)
+            assert config_enabled.session_config.sync_session_class is custom_maker
+            assert event.contains(session.sync_session, "before_flush", AsyncFileObjectListener.before_flush)
+            assert event.contains(session.sync_session, "before_flush", touch_updated_timestamp)
+            assert event.contains(session.sync_session, "after_commit", AsyncCacheListener.after_commit)
+            assert event.contains(session.sync_session, "after_rollback", AsyncCacheListener.after_rollback)
+
+        async with config_disabled.get_session() as session_disabled:
+            assert not event.contains(
+                session_disabled.sync_session, "before_flush", AsyncFileObjectListener.before_flush
+            )
+            assert not event.contains(session_disabled.sync_session, "before_flush", touch_updated_timestamp)
+            assert event.contains(session_disabled.sync_session, "after_commit", AsyncCacheListener.after_commit)
+
+        assert not event.contains(custom_maker, "before_flush", touch_updated_timestamp)
+    finally:
+        await engine_enabled.dispose()
+        await engine_disabled.dispose()
+
+
+@pytest.mark.asyncio
+async def test_create_session_maker_wraps_plain_sync_factory_callable() -> None:
+    """Plain callable sync_session_class factories receive listeners on created sessions."""
+    from typing import Any
+
+    class CustomSyncSession(Session):
+        pass
+
+    def custom_factory(**kwargs: Any) -> CustomSyncSession:
+        return CustomSyncSession(**kwargs)
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_config=AsyncSessionConfig(sync_session_class=custom_factory),
+    )
+    engine = config.get_engine()
+    try:
+        async with config.get_session() as session:
+            assert isinstance(session.sync_session, CustomSyncSession)
+            assert config.session_config.sync_session_class is custom_factory
+            assert session.sync_session.dispatch.before_flush
+            assert session.sync_session.dispatch.after_commit
+    finally:
+        await engine.dispose()
+
+
+def test_async_session_config_close_resets_only_field_order_and_propagation() -> None:
+    """close_resets_only is appended after twophase and propagated into session_config_dict."""
+    field_names = [f.name for f in dataclasses.fields(AsyncSessionConfig)]
+    twophase_idx = field_names.index("twophase")
+    assert field_names[twophase_idx + 1] == "close_resets_only"
+
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_config=AsyncSessionConfig(close_resets_only=True),
+    )
+    assert config.session_config_dict["close_resets_only"] is True
+
+
+def test_async_config_rejects_sync_session_class_with_routing_config() -> None:
+    """Combining sync_session_class with routing_config raises ImproperConfigurationError."""
+
+    class _CustomSession(Session):
+        pass
+
+    config = SQLAlchemyAsyncConfig(
+        routing_config=RoutingConfig(
+            default_group="default",
+            engines={"default": ["sqlite+aiosqlite:///:memory:"]},
+        ),
+        session_config=AsyncSessionConfig(sync_session_class=_CustomSession),
+    )
+    with pytest.raises(ImproperConfigurationError, match="sync_session_class"):
+        config._configure_sync_session_class(is_routing_maker=True)

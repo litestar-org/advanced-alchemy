@@ -2393,6 +2393,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options = self._get_loader_options(load, uniquify)[0]
             supports_returning = self._dialect.update_executemany_returning and self._dialect.name != "oracle"
+            if supports_returning:
+                execution_options = dict(execution_options)
+                execution_options.setdefault("populate_existing", True)
             statement = self._get_update_many_statement(
                 self.model_type,
                 supports_returning,
@@ -3198,6 +3201,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 update_columns=update_columns,
                 dialect_name=strategy.dialect_name,
             )
+            if execution_options:
+                merge_statement = merge_statement.execution_options(**execution_options)
             self.session.execute(
                 merge_statement,
                 execution_options=execution_options or {},
@@ -3223,8 +3228,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             returning_statement = statement.returning(self.model_type)
             if loader_options:
                 returning_statement = returning_statement.options(*loader_options)
+            if execution_options:
+                returning_statement = returning_statement.execution_options(**execution_options)
             returned_rows = self.session.scalars(returning_statement, execution_options=execution_options or {})
             return list(returned_rows)
+        if execution_options:
+            statement = statement.execution_options(**execution_options)
         self.session.execute(statement, execution_options=execution_options or {})
         return None
 
