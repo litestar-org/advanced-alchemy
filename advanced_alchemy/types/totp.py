@@ -132,6 +132,7 @@ class TOTPSecret(EncryptedString):
 
     cache_ok = True
     _allow_random_default_key: ClassVar[bool] = False
+    _allow_secret_key_fallback: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -150,7 +151,7 @@ class TOTPSecret(EncryptedString):
         Args:
             key: Optional encryption key (``str``, ``bytes``, or callable returning either). When omitted,
                 resolved lazily from :func:`set_default_encryption_key`, ``SQLAlchemy*Config(encryption_key=...)``,
-                or the ``key_env`` environment variable.
+                ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``, or the explicit ``key_env`` environment variable.
             backend: The encryption backend class. Defaults to FernetBackend.
             digits: Number of digits in generated codes. Defaults to 6.
             interval: Time step in seconds. Defaults to 30.

@@ -77,6 +77,7 @@ fastapi = ["fastapi>=0.115.3"]
 flask = ["flask-sqlalchemy>=3.1.1", "flask[async]"]
 fsspec = ["fsspec"]
 litestar = ["litestar[cli]>=2.23.0"]
+mssql-python = ["mssql-python ; python_version >= '3.10'"]
 nanoid = ["fastnanoid>=0.4.1"]
 obstore = ["obstore"]
 oracledb = ["oracledb>=2.4.1"]
@@ -139,6 +140,7 @@ extras = [
   { include-group = "fastapi" },
   { include-group = "flask" },
   { include-group = "litestar" },
+  { include-group = "mssql-python" },
   { include-group = "oracledb" },
   { include-group = "psycopg" },
   { include-group = "psycopg2" },
@@ -171,6 +173,7 @@ lint = [
   "types-passlib",
 ]
 litestar = ["litestar[cli]>=2.23.0"]
+mssql-python = ["mssql-python ; python_version >= '3.10'"]
 oracledb = ["oracledb>=2.4.1"]
 psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]
 psycopg2 = ["psycopg2-binary>=2.9.10", "alembic-postgresql-enum>=1.10.0"]
