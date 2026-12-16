@@ -1,5 +1,6 @@
 import contextlib
-from typing import TYPE_CHECKING, Any
+import threading
+from typing import TYPE_CHECKING, Any, Optional
 
 from litestar.plugins import InitPluginProtocol, SerializationPlugin
 from litestar.typing import FieldDefinition
@@ -93,9 +94,32 @@ def merge_aa_litestar_type_encoders(app_config: "AppConfig", *, include_default_
     app_config.type_decoders = type_decoders
 
 
+_PLUGIN_LOCK_INIT = threading.Lock()
+
+
 class SQLAlchemySerializationPlugin(SerializationPlugin, InitPluginProtocol, _slots_base.SlotsBase):
     def __init__(self) -> None:
         self._type_dto_map: dict[type[DeclarativeBase], type[SQLAlchemyDTO[Any]]] = {}
+        self._type_dto_lock = threading.Lock()
+
+    def __getstate__(self) -> tuple[Any, dict[str, Any]]:
+        """Serialize plugin state without its synchronization lock."""
+        slot_state = {
+            slot: getattr(self, slot)
+            for slot in _slots_base.SlotsBase.__slots__
+            if slot != "_type_dto_lock" and hasattr(self, slot)
+        }
+        return (getattr(self, "__dict__", None), slot_state)
+
+    def __setstate__(self, state: tuple[Any, dict[str, Any]]) -> None:
+        """Restore plugin state and create a fresh synchronization lock."""
+        dict_state, slot_state = state
+        if dict_state is not None:
+            for key, value in dict_state.items():
+                setattr(self, key, value)
+        for slot, value in slot_state.items():
+            setattr(self, slot, value)
+        self._type_dto_lock = threading.Lock()
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Register Advanced Alchemy's built-in type encoders and decoders.
@@ -121,9 +145,25 @@ class SQLAlchemySerializationPlugin(SerializationPlugin, InitPluginProtocol, _sl
             ),
             field_definition.annotation,
         )
-        if annotation in self._type_dto_map:
-            return self._type_dto_map[annotation]
+        cached = self._type_dto_map.get(annotation)
+        if cached is not None:
+            return cached
 
-        self._type_dto_map[annotation] = dto_type = SQLAlchemyDTO[annotation]  # type:ignore[valid-type]
+        with self._get_type_dto_lock():
+            cached = self._type_dto_map.get(annotation)
+            if cached is not None:
+                return cached
+            self._type_dto_map[annotation] = dto_type = SQLAlchemyDTO[annotation]  # type:ignore[valid-type]
+            return dto_type
 
-        return dto_type
+    def _get_type_dto_lock(self) -> threading.Lock:
+        """Return the per-instance DTO lock, creating one for subclasses that skip ``super().__init__``."""
+        lock: Optional[threading.Lock] = getattr(self, "_type_dto_lock", None)
+        if lock is not None:
+            return lock
+        with _PLUGIN_LOCK_INIT:
+            lock = getattr(self, "_type_dto_lock", None)
+            if lock is None:
+                lock = threading.Lock()
+                self._type_dto_lock = lock
+            return lock
