@@ -8,10 +8,8 @@ if TYPE_CHECKING:
     from sqlalchemy import RowMapping, Select
 
     from advanced_alchemy import base
-    from advanced_alchemy.repository._async import SQLAlchemyAsyncRepository
-    from advanced_alchemy.repository._sync import SQLAlchemySyncRepository
-    from advanced_alchemy.repository.memory._async import SQLAlchemyAsyncMockRepository
-    from advanced_alchemy.repository.memory._sync import SQLAlchemySyncMockRepository
+    from advanced_alchemy.repository._async import SQLAlchemyAsyncRepositoryProtocol
+    from advanced_alchemy.repository._sync import SQLAlchemySyncRepositoryProtocol
 
 __all__ = (
     "MISSING",
@@ -55,21 +53,21 @@ ModelOrRowMappingT = TypeVar("ModelOrRowMappingT", bound="Union[base.ModelProtoc
 """
 SQLAlchemySyncRepositoryT = TypeVar(
     "SQLAlchemySyncRepositoryT",
-    bound="Union[SQLAlchemySyncRepository[Any], SQLAlchemySyncMockRepository[Any]]",
+    bound="SQLAlchemySyncRepositoryProtocol[Any]",
     default="Any",
 )
 """Type variable for synchronous SQLAlchemy repositories.
 
-:class:`~advanced_alchemy.repository.SQLAlchemySyncRepository`
+:class:`~advanced_alchemy.repository.SQLAlchemySyncRepositoryProtocol`
 """
 SQLAlchemyAsyncRepositoryT = TypeVar(
     "SQLAlchemyAsyncRepositoryT",
-    bound="Union[SQLAlchemyAsyncRepository[Any], SQLAlchemyAsyncMockRepository[Any]]",
+    bound="SQLAlchemyAsyncRepositoryProtocol[Any]",
     default="Any",
 )
 """Type variable for asynchronous SQLAlchemy repositories.
 
-:class:`~advanced_alchemy.repository.SQLAlchemyAsyncRepository`
+:class:`~advanced_alchemy.repository.SQLAlchemyAsyncRepositoryProtocol`
 """
 OrderingPair: TypeAlias = Union[tuple[Union[str, InstrumentedAttribute[Any]], bool], UnaryExpression[Any]]
 """Type alias for ordering pairs.
