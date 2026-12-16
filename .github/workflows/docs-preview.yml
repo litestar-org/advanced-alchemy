@@ -21,6 +21,7 @@ jobs:
           persist-credentials: false
 
       - name: Download artifact
+        continue-on-error: true
         uses: dawidd6/action-download-artifact@v28
         with:
           workflow_conclusion: success
@@ -29,15 +30,23 @@ jobs:
           name: docs-preview
 
       - name: Validate and set PR number
+        id: pr-number
         run: |
+          if [ ! -f docs-preview/.pr_number ]; then
+            echo "No docs-preview artifact uploaded; skipping preview deployment."
+            echo "has_preview=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           PR_NUMBER=$(cat docs-preview/.pr_number)
           if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
             echo "Invalid PR number: $PR_NUMBER"
             exit 1
           fi
-          echo "PR_NUMBER=$PR_NUMBER" >> $GITHUB_ENV
+          echo "PR_NUMBER=$PR_NUMBER" >> "$GITHUB_ENV"
+          echo "has_preview=true" >> "$GITHUB_OUTPUT"
 
       - name: Generate GitHub App Token
+        if: steps.pr-number.outputs.has_preview == 'true'
         id: generate-token
         uses: actions/create-github-app-token@v3
         with:
@@ -48,6 +57,7 @@ jobs:
           permission-contents: write
 
       - name: Deploy docs preview
+        if: steps.pr-number.outputs.has_preview == 'true'
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           folder: docs-preview/docs/_build/html
@@ -58,6 +68,7 @@ jobs:
           branch: gh-pages
 
       - uses: actions/github-script@v9
+        if: steps.pr-number.outputs.has_preview == 'true'
         env:
           PR_NUMBER: ${{ env.PR_NUMBER }}
         with:

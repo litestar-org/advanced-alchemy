@@ -2,20 +2,226 @@ name: Tests And Linting
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      full_ci:
+        description: "Run the full multi-Python integration matrix"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: test-${{ github.head_ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
 
 jobs:
-  validate:
+  ci-scope:
     runs-on: ubuntu-latest
+    outputs:
+      ci_required: ${{ steps.scope.outputs.ci_required }}
+      docs_required: ${{ steps.scope.outputs.docs_required }}
+      full_ci: ${{ steps.scope.outputs.full_ci }}
+      run_integration: ${{ steps.scope.outputs.run_integration }}
+      integration_matrix: ${{ steps.scope.outputs.integration_matrix }}
+      integration_pythons: ${{ steps.scope.outputs.integration_pythons }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect CI scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HAS_FULL_CI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          DISPATCH_FULL_CI: ${{ github.event.inputs.full_ci }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          enable_all_shards() {
+            run_postgres=true
+            run_mysql_spanner_storage=true
+            run_oracle=true
+            run_mssql=true
+          }
+
+          ci_required=true
+          docs_required=true
+          full_ci=false
+          enable_all_shards
+
+          if { [ "$EVENT_NAME" = "pull_request" ] && [ "$HAS_FULL_CI_LABEL" = "true" ]; } || \
+             { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_FULL_CI" = "true" ]; }; then
+            full_ci=true
+          fi
+
+          base_sha=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base_sha="$PR_BASE_SHA"
+          elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+            base_sha="$PUSH_BEFORE_SHA"
+          fi
+
+          if [ "$full_ci" = "false" ] && [ -n "$base_sha" ] && \
+             git cat-file -e "$base_sha^{commit}" && git cat-file -e "$HEAD_SHA^{commit}"; then
+            changed_files="$(git diff --name-only "$base_sha...$HEAD_SHA")"
+            if [ -n "$changed_files" ]; then
+              ci_required=false
+              docs_required=false
+              run_postgres=false
+              run_mysql_spanner_storage=false
+              run_oracle=false
+              run_mssql=false
+
+              while IFS= read -r path; do
+                [ -z "$path" ] && continue
+
+                case "$path" in
+                  docs/examples|docs/examples/*)
+                    ci_required=true
+                    docs_required=true
+                    ;;
+                  docs/*|CONTRIBUTING.rst|tools/docs/*|tools/sphinx_ext/*|tools/build_docs.py|.github/workflows/docs.yml|.github/workflows/docs-preview.yml)
+                    docs_required=true
+                    ;;
+                  pyproject.toml|uv.lock|Makefile|.pre-commit-config.yaml|.github/workflows/ci.yml)
+                    ci_required=true
+                    docs_required=true
+                    enable_all_shards
+                    ;;
+                  tests/unit/docs/*|tests/unit/test_docs.py)
+                    ci_required=true
+                    docs_required=true
+                    ;;
+                  tests/unit/*)
+                    ci_required=true
+                    ;;
+                  tests/integration/conftest.py|tests/integration/helpers.py|tests/integration/repository_fixtures.py|tests/conftest.py)
+                    ci_required=true
+                    enable_all_shards
+                    ;;
+                  tests/integration/test_oracledb_json.py)
+                    ci_required=true
+                    run_oracle=true
+                    ;;
+                  tests/integration/test_spanner_dialect.py)
+                    ci_required=true
+                    run_mysql_spanner_storage=true
+                    ;;
+                  tests/integration/test_extensions/test_fastapi/test_asyncpg_lifecycle.py)
+                    ci_required=true
+                    run_postgres=true
+                    ;;
+                  tests/integration/*)
+                    ci_required=true
+                    enable_all_shards
+                    ;;
+                  advanced_alchemy/extensions/flask/*|advanced_alchemy/extensions/sanic/*|advanced_alchemy/extensions/starlette/*)
+                    ci_required=true
+                    docs_required=true
+                    ;;
+                  advanced_alchemy/extensions/fastapi/*|advanced_alchemy/extensions/adk/*)
+                    ci_required=true
+                    docs_required=true
+                    run_postgres=true
+                    ;;
+                  advanced_alchemy/types/file_object/*)
+                    ci_required=true
+                    docs_required=true
+                    run_mysql_spanner_storage=true
+                    ;;
+                  advanced_alchemy/*)
+                    ci_required=true
+                    docs_required=true
+                    enable_all_shards
+                    ;;
+                  *.md|*.rst|*.txt)
+                    case "$path" in
+                      */*)
+                        ci_required=true
+                        ;;
+                    esac
+                    ;;
+                  *)
+                    ci_required=true
+                    ;;
+                esac
+              done <<< "$changed_files"
+            fi
+          fi
+
+          matrix="$(jq -cn \
+            --argjson run_postgres "$run_postgres" \
+            --argjson run_mysql_spanner_storage "$run_mysql_spanner_storage" \
+            --argjson run_oracle "$run_oracle" \
+            --argjson run_mssql "$run_mssql" \
+            '[
+              (if $run_postgres then {
+                shard: "postgres-cockroach",
+                install_odbc: false,
+                marker: "asyncpg or psycopg_async or psycopg_sync or cockroachdb_async or cockroachdb_sync"
+              } else empty end),
+              (if $run_mysql_spanner_storage then {
+                shard: "mysql-spanner-storage",
+                install_odbc: false,
+                marker: "asyncmy or spanner or rustfs"
+              } else empty end),
+              (if $run_oracle then {
+                shard: "oracle",
+                install_odbc: false,
+                marker: "oracledb_async or oracledb_sync"
+              } else empty end),
+              (if $run_mssql then {
+                shard: "mssql",
+                install_odbc: true,
+                marker: "mssql_async or mssql_sync"
+              } else empty end)
+            ]')"
+
+          shard_count="$(jq 'length' <<< "$matrix")"
+          run_integration=false
+          if [ "$ci_required" = "true" ] && [ "$shard_count" -gt 0 ]; then
+            run_integration=true
+          fi
+
+          integration_pythons='["3.14"]'
+          if [ "$full_ci" = "true" ]; then
+            integration_pythons='["3.11","3.12","3.13","3.14"]'
+          fi
+
+          {
+            echo "ci_required=$ci_required"
+            echo "docs_required=$docs_required"
+            echo "full_ci=$full_ci"
+            echo "run_integration=$run_integration"
+            echo "integration_matrix=$matrix"
+            echo "integration_pythons=$integration_pythons"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "ci_required=$ci_required docs_required=$docs_required full_ci=$full_ci shards=$shard_count"
+
+  quality:
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.ci_required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -24,89 +230,53 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.13
 
-      - name: Create virtual environment
+      - name: Cache uv-managed virtualenv
+        uses: actions/cache@v5
+        with:
+          path: .venv
+          key: venv-quality-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-quality-${{ runner.os }}-py3.13-
+
+      - name: Install dependencies
         run: uv sync --all-extras --dev
-
-      - name: Install Pre-Commit hooks
-        run: uv run pre-commit install
 
       - name: Load cached Pre-Commit Dependencies
         id: cached-pre-commit-dependencies
         uses: actions/cache@v5
         with:
           path: ~/.cache/pre-commit/
-          key: pre-commit|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}
+          key: pre-commit|py3.13|${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Execute Pre-Commit
+        id: pre-commit
         run: uv run pre-commit run --show-diff-on-failure --color=always --all-files
-  mypy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.13
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
 
       - name: Run mypy
+        id: mypy
+        if: always() && steps.pre-commit.conclusion != 'skipped' && steps.pre-commit.conclusion != 'cancelled'
         run: uv run mypy
 
-  pyright:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.13
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-
       - name: Run pyright
+        id: pyright
+        if: always() && steps.mypy.conclusion != 'skipped' && steps.mypy.conclusion != 'cancelled'
         run: uv run pyright
 
-  # # TODO(cofin)
-  # # AttributeError: 'SuiteRequirements' object has no attribute 'computed_reflects_normally'
-  slotscheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Set up Python
-        run: uv python install 3.13
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-
       - name: Run slotscheck
-        run: uv run slotscheck -m advanced_alchemy.config  -m advanced_alchemy.repository -m advanced_alchemy.service -m advanced_alchemy.extensions -m advanced_alchemy.base -m advanced_alchemy.types -m advanced_alchemy.operations
+        if: always() && steps.pyright.conclusion != 'skipped' && steps.pyright.conclusion != 'cancelled'
+        run: uv run slotscheck -m advanced_alchemy.config -m advanced_alchemy.repository -m advanced_alchemy.service -m advanced_alchemy.extensions -m advanced_alchemy.base -m advanced_alchemy.types -m advanced_alchemy.operations
 
   minimal-install:
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.ci_required == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -138,87 +308,280 @@ jobs:
           assert not CRYPTOGRAPHY_INSTALLED
           "
 
-  test:
-    name: "test (${{ matrix.python-version }}"
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
-    uses: ./.github/workflows/test.yml
-    with:
-      coverage: ${{ matrix.python-version == '3.13' }}
-      python-version: ${{ matrix.python-version }}
-      # Python 3.15 is non-blocking until every dependency ships 3.15 wheels
-      experimental: ${{ matrix.python-version == '3.15' || matrix.python-version == '3.9' || matrix.python-version == '3.10' }}
-  sonar:
-    needs:
-      - test
-      - validate
-    if: github.event.pull_request.head.repo.fork == false && github.repository_owner == 'litestar-org'
+  test-canary:
+    name: "test-canary (3.14)"
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.ci_required == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0 # Shallow clones should be disabled for a better relevancy of analysis
-      - name: Download Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: coverage-xml
+          persist-credentials: false
 
-      - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v8
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      - name: Cache uv-managed virtualenv
+        uses: actions/cache@v5
+        with:
+          path: .venv
+          key: venv-test-${{ runner.os }}-py3.14-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-test-${{ runner.os }}-py3.14-
+
+      - name: Install dependencies
+        run: uv sync --all-extras --no-default-groups --group test --group extras
+
+      - name: Set PYTHONPATH
+        run: echo "PYTHONPATH=$PWD" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: >-
+          uv run pytest tests/unit
+          -n auto --dist=loadgroup
+          --cov=advanced_alchemy --cov-report= --cov-fail-under=0
+
+      - name: Run containerless integration tests
+        run: >-
+          uv run pytest tests/integration
+          -m "not (asyncpg or psycopg_async or psycopg_sync or cockroachdb_async or cockroachdb_sync or asyncmy or oracledb_async or oracledb_sync or mssql_async or mssql_sync or spanner or rustfs)"
+          -n auto --dist=loadgroup
+          --cov=advanced_alchemy --cov-append --cov-report= --cov-fail-under=0
+
+      - name: Prepare coverage data
+        run: |
+          if ls .coverage.* >/dev/null 2>&1; then
+            uv run coverage combine
+          fi
+          mv .coverage coverage.canary
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-canary
+          path: coverage.canary
+
+  test-unit-matrix:
+    name: "test-unit (${{ matrix.python-version }})"
+    needs: [ci-scope, quality, minimal-install, test-canary]
+    if: >-
+      needs.ci-scope.outputs.ci_required == 'true' &&
+      needs.quality.result == 'success' &&
+      needs.minimal-install.result == 'success' &&
+      needs.test-canary.result == 'success'
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.python-version == '3.9' || matrix.python-version == '3.10' || matrix.python-version == '3.15' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.15"]
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Cache uv-managed virtualenv
+        uses: actions/cache@v5
+        with:
+          path: .venv
+          key: venv-test-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-test-${{ runner.os }}-py${{ matrix.python-version }}-
+
+      - name: Install dependencies
+        id: install-deps
+        continue-on-error: ${{ matrix.python-version == '3.9' || matrix.python-version == '3.10' || matrix.python-version == '3.15' }}
+        run: uv sync --all-extras --no-default-groups --group test --group extras
+
+      - name: Set PYTHONPATH
+        if: steps.install-deps.outcome == 'success'
+        run: echo "PYTHONPATH=$PWD" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        if: steps.install-deps.outcome == 'success'
+        continue-on-error: ${{ matrix.python-version == '3.9' || matrix.python-version == '3.10' || matrix.python-version == '3.15' }}
+        run: uv run pytest tests/unit -n auto --dist=loadgroup
+
+  test-integration:
+    name: "test-integration (${{ matrix.python-version }}, ${{ matrix.shard.shard }})"
+    needs: [ci-scope, quality, minimal-install, test-canary]
+    if: >-
+      needs.ci-scope.outputs.run_integration == 'true' &&
+      needs.quality.result == 'success' &&
+      needs.minimal-install.result == 'success' &&
+      needs.test-canary.result == 'success'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        python-version: ${{ fromJSON(needs.ci-scope.outputs.integration_pythons) }}
+        shard: ${{ fromJSON(needs.ci-scope.outputs.integration_matrix) }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Cache uv-managed virtualenv
+        uses: actions/cache@v5
+        with:
+          path: .venv
+          key: venv-test-${{ runner.os }}-u24-py${{ matrix.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-test-${{ runner.os }}-u24-py${{ matrix.python-version }}-
+
+      - name: Install dependencies
+        run: uv sync --all-extras --no-default-groups --group test --group extras
+
+      - name: Install SQL Server ODBC driver
+        if: matrix.shard.install_odbc
+        run: |
+          set -eu
+          key_url="https://packages.microsoft.com/keys/microsoft.asc"
+          key_file="microsoft.asc"
+          keyring_file="microsoft-prod.gpg"
+          trap 'rm -f microsoft.asc microsoft-prod.gpg' EXIT
+
+          for attempt in 1 2 3 4 5; do
+            rm -f "${key_file}"
+            if curl --fail --location --show-error --silent --output "${key_file}" "${key_url}" && gpg --show-keys "${key_file}" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "Failed to download a valid Microsoft signing key" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          gpg --dearmor --yes --output "${keyring_file}" "${key_file}"
+          sudo install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d
+          sudo install -m 0644 "${keyring_file}" /usr/share/keyrings/microsoft-prod.gpg
+          echo "deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/24.04/prod noble main" | sudo tee /etc/apt/sources.list.d/microsoft-prod.list >/dev/null
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18 unixodbc-dev
+
+      - name: Set PYTHONPATH
+        run: echo "PYTHONPATH=$PWD" >> "$GITHUB_ENV"
+
+      - name: Run integration shard
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+          PYTEST_MARKER: ${{ matrix.shard.marker }}
+        run: |
+          set -euo pipefail
+          cov_flags=()
+          if [ "$PYTHON_VERSION" = "3.14" ]; then
+            cov_flags=(--cov=advanced_alchemy --cov-report= --cov-fail-under=0)
+          fi
+          uv run pytest tests/integration -m "$PYTEST_MARKER" -n 2 --dist=loadgroup "${cov_flags[@]}"
+
+      - name: Prepare coverage data
+        if: matrix.python-version == '3.14'
+        env:
+          SHARD_NAME: ${{ matrix.shard.shard }}
+        run: |
+          if ls .coverage.* >/dev/null 2>&1; then
+            uv run coverage combine
+          fi
+          mv .coverage "coverage.${SHARD_NAME}"
+
+      - name: Upload coverage data
+        if: matrix.python-version == '3.14'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-${{ matrix.shard.shard }}
+          path: coverage.${{ matrix.shard.shard }}
 
   codecov:
-    needs:
-      - test
-      - validate
+    needs: [ci-scope, test-canary, test-integration]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.ci-scope.outputs.ci_required == 'true' &&
+      needs.test-canary.result == 'success' &&
+      (needs.test-integration.result == 'success' || needs.test-integration.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       security-events: write
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
+          persist-credentials: false
 
-      - name: Download Artifacts
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      - name: Download coverage artifacts
         uses: actions/download-artifact@v8
         with:
-          name: coverage-xml
-          path: coverage.xml
+          pattern: coverage-data-*
+          path: coverage-data
           merge-multiple: true
 
-      # - name: Combine coverage files
-      #   run: |
-      #     python -Im pip install coverage covdefaults
-      #     python -Im coverage combine
-      #     python -Im coverage xml -i
-
-      # - name: Fix coverage file name
-      #   run: sed -i "s/home\/runner\/work\/advanced-alchemy\/advanced-alchemy/github\/workspace/g" coverage.xml
+      - name: Combine coverage reports
+        run: |
+          uv run --no-project --with coverage coverage combine --keep coverage-data/coverage.*
+          uv run --no-project --with coverage coverage xml -i -o coverage.xml
 
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@v6
         with:
           files: coverage.xml
+          fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: litestar-org/advanced-alchemy
 
   build-docs:
-    needs:
-      - validate
-    if: github.event_name == 'pull_request'
+    needs: [ci-scope]
+    if: github.event_name == 'pull_request' && needs.ci-scope.outputs.docs_required == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
-
-      - name: Install Microsoft ODBC
-        run: sudo apt-get update && sudo ACCEPT_EULA=Y apt-get install msodbcsql18 -y
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -228,6 +591,14 @@ jobs:
 
       - name: Set up Python
         run: uv python install 3.13
+
+      - name: Cache uv-managed virtualenv
+        uses: actions/cache@v5
+        with:
+          path: .venv
+          key: venv-docs-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            venv-docs-${{ runner.os }}-py3.13-
 
       - name: Install dependencies
         run: uv sync --all-extras --dev
@@ -248,8 +619,7 @@ jobs:
         run: uv run make docs-linkcheck
 
       - name: Save PR number
-        run: |
-          echo "${{ github.event.number }}" > .pr_number
+        run: echo "${{ github.event.number }}" > .pr_number
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -259,3 +629,69 @@ jobs:
             docs/_build/html
             .pr_number
           include-hidden-files: true
+
+  ci-required:
+    needs:
+      - ci-scope
+      - quality
+      - minimal-install
+      - test-canary
+      - test-unit-matrix
+      - test-integration
+      - build-docs
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required CI result
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCOPE_RESULT: ${{ needs.ci-scope.result }}
+          CI_REQUIRED: ${{ needs.ci-scope.outputs.ci_required }}
+          DOCS_REQUIRED: ${{ needs.ci-scope.outputs.docs_required }}
+          RUN_INTEGRATION: ${{ needs.ci-scope.outputs.run_integration }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          MINIMAL_RESULT: ${{ needs.minimal-install.result }}
+          CANARY_RESULT: ${{ needs.test-canary.result }}
+          UNIT_MATRIX_RESULT: ${{ needs.test-unit-matrix.result }}
+          INTEGRATION_RESULT: ${{ needs.test-integration.result }}
+          DOCS_RESULT: ${{ needs.build-docs.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "$SCOPE_RESULT" != "success" ]; then
+            echo "::error::ci-scope was $SCOPE_RESULT"
+            exit 1
+          fi
+
+          failed=0
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$DOCS_REQUIRED" = "true" ] && [ "$DOCS_RESULT" != "success" ]; then
+            echo "::error::build-docs was $DOCS_RESULT"
+            failed=1
+          fi
+
+          if [ "$CI_REQUIRED" = "false" ]; then
+            echo "Code CI skipped for docs-only or root markdown changes."
+            exit "$failed"
+          fi
+
+          if [ "$CI_REQUIRED" != "true" ]; then
+            echo "::error::ci_required was '$CI_REQUIRED'"
+            exit 1
+          fi
+
+          for check in QUALITY_RESULT MINIMAL_RESULT CANARY_RESULT UNIT_MATRIX_RESULT; do
+            result="${!check}"
+            if [ "$result" != "success" ]; then
+              echo "::error::$check was $result"
+              failed=1
+            fi
+          done
+
+          if [ "$RUN_INTEGRATION" = "true" ] && [ "$INTEGRATION_RESULT" != "success" ]; then
+            echo "::error::test-integration was $INTEGRATION_RESULT"
+            failed=1
+          fi
+
+          exit "$failed"
