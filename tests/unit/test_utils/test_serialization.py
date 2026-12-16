@@ -1464,3 +1464,78 @@ def test_msgspec_serializer_custom_mapping_keys_mixins_and_late_subclasses() -> 
         value: int
 
     assert json.loads(late_serializer.encode({"late": LateDataclassChild(value=12)})) == {"late": "late:12"}
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_schema_dump_msgspec_struct_default_factory_and_nested() -> None:
+    """Verify _dump_msgspec_struct handles default_factory fields, fast path, and nested exclusions."""
+    import msgspec
+
+    class ChildStruct(msgspec.Struct):
+        label: str
+        note: Any = None
+        marker: Any = msgspec.UNSET
+
+    class ParentStruct(msgspec.Struct):
+        name: str
+        tags: list[str] = msgspec.field(default_factory=list)
+        count: int = 0
+        child: Any = None
+        extra: Any = msgspec.UNSET
+
+    defaulted = ParentStruct(name="Ada", child=ChildStruct(label="inner"))
+    assert schema_dump(
+        defaulted,
+        config=SchemaDumpConfig(
+            exclude_unset=False, exclude_sentinels=False, exclude_none=False, exclude_defaults=False
+        ),
+    ) == {
+        "name": "Ada",
+        "tags": [],
+        "count": 0,
+        "child": ChildStruct(label="inner"),
+        "extra": msgspec.UNSET,
+    }
+    assert schema_dump(defaulted, config=SchemaDumpConfig(exclude_none=True, exclude_sentinels=True)) == {
+        "name": "Ada",
+        "tags": [],
+        "count": 0,
+        "child": ChildStruct(label="inner"),
+    }
+    assert schema_dump(defaulted, config=SchemaDumpConfig(exclude_defaults=True, exclude_none=True)) == {
+        "name": "Ada",
+        "child": ChildStruct(label="inner"),
+    }
+
+    populated = ParentStruct(name="Ada", tags=["sql"], count=3, child=ChildStruct(label="inner", note="ok"))
+    assert schema_dump(populated, config=SchemaDumpConfig(exclude_defaults=True)) == {
+        "name": "Ada",
+        "tags": ["sql"],
+        "count": 3,
+        "child": ChildStruct(label="inner", note="ok"),
+    }
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_schema_dump_msgspec_struct_preserves_nested_metadata_and_cycles() -> None:
+    """Verify schema_dump keeps nested Struct metadata (tag/rename) and handles cycles without recursing."""
+    import msgspec
+
+    class _Inner(msgspec.Struct, tag="a", rename="camel"):
+        first_name: str
+
+    class _Outer(msgspec.Struct):
+        payload: _Inner
+
+    class _Node(msgspec.Struct):
+        value: int
+        nxt: Any = None
+
+    outer = _Outer(payload=_Inner(first_name="Ada"))
+    assert json.loads(encode_json(schema_dump(outer))) == {"payload": {"type": "a", "firstName": "Ada"}}
+
+    node = _Node(value=1)
+    node.nxt = node
+    dumped = schema_dump(node)
+    assert dumped["value"] == 1
+    assert dumped["nxt"] is node

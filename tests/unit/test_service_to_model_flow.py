@@ -8,21 +8,27 @@ input normalization before repository delegation.
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
+import sys
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Generic, Optional, Protocol, TypeVar, Union, cast
+from enum import Enum
+from pathlib import Path
+from typing import Annotated, Any, Generic, Optional, Protocol, TypeVar, Union, cast
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
-from sqlalchemy import String, create_engine
+from sqlalchemy import String, create_engine, select
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, Session, mapped_column
 from sqlalchemy.pool import StaticPool
+from typing_extensions import TypedDict
 
 from advanced_alchemy.base import UUIDAuditBase
-from advanced_alchemy.exceptions import IntegrityError
+from advanced_alchemy.exceptions import AdvancedAlchemyError, IntegrityError
 from advanced_alchemy.repository import (
     SQLAlchemyAsyncRepository,
     SQLAlchemyAsyncRepositoryProtocol,
@@ -42,12 +48,14 @@ from advanced_alchemy.repository.memory import (
 )
 from advanced_alchemy.repository.typing import PrimaryKeyType
 from advanced_alchemy.service import (
+    ResultConverter,
     SchemaDumpConfig,
     SQLAlchemyAsyncRepositoryReadService,
     SQLAlchemyAsyncRepositoryService,
     SQLAlchemySyncRepositoryReadService,
     SQLAlchemySyncRepositoryService,
 )
+from advanced_alchemy.typing import UUID_UTILS_INSTALLED, DecodeError, UUIDUtils, ValidationError
 from advanced_alchemy.utils.serialization import ATTRS_INSTALLED, MSGSPEC_INSTALLED, PYDANTIC_INSTALLED, ModelDictT
 from tests.helpers import maybe_async
 
@@ -1357,3 +1365,317 @@ async def test_service_accepts_repository_protocols_and_mock_overrides() -> None
     finally:
         FakeAsyncRepo.__database_clear__()
         FakeSyncRepo.__database_clear__()
+
+
+_GENERIC_SCHEMA_ITEM_T = TypeVar("_GENERIC_SCHEMA_ITEM_T")
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_to_schema_annotated_generic_union_and_typeddict(dataclass_schema_session: Session) -> None:
+    """Verify to_schema handles Annotated, generic Structs, PEP 604 unions, and TypedDict rows/models."""
+    import msgspec
+
+    class _GenericStruct(msgspec.Struct, Generic[_GENERIC_SCHEMA_ITEM_T]):
+        id: _GENERIC_SCHEMA_ITEM_T
+        title: str
+
+    class _TaggedBook(msgspec.Struct, Generic[_GENERIC_SCHEMA_ITEM_T], tag="book"):
+        id: _GENERIC_SCHEMA_ITEM_T
+        title: str
+
+    class _TaggedAlt(msgspec.Struct, tag="alt"):
+        code: str
+
+    class _ArrayAlt(msgspec.Struct, array_like=True):
+        code: str
+
+    class _BookTypedDict(TypedDict):
+        id: int
+        title: str
+
+    converter = ResultConverter()
+    book = _schema_books(dataclass_schema_session)[0]
+    mapping = (
+        dataclass_schema_session.execute(
+            select(_DataclassSchemaBook.id, _DataclassSchemaBook.title).where(_DataclassSchemaBook.id == 2)
+        )
+        .mappings()
+        .one()
+    )
+
+    annotated_result = converter.to_schema(book, schema_type=cast("Any", Annotated[_GenericStruct[int], "meta"]))
+    optional_result = converter.to_schema(book, schema_type=cast("Any", Optional[_GenericStruct[int]]))
+    mixed_td_union = converter.to_schema(book, schema_type=cast("Any", Union[_BookTypedDict, _ArrayAlt]))
+    generic_result = converter.to_schema(book, schema_type=cast("Any", _GenericStruct[int]))
+    typeddict_from_model = converter.to_schema(book, schema_type=cast("Any", _BookTypedDict))
+    typeddict_from_mapping = converter.to_schema(mapping, schema_type=cast("Any", _BookTypedDict))
+    typeddict_page = converter.to_schema([mapping], schema_type=cast("Any", _BookTypedDict))
+
+    assert annotated_result == _GenericStruct(id=1, title="book 1")
+    assert optional_result == _GenericStruct(id=1, title="book 1")
+    assert mixed_td_union == {"id": 1, "title": "book 1"}
+    assert generic_result == _GenericStruct(id=1, title="book 1")
+    assert typeddict_from_model == {"id": 1, "title": "book 1"}
+    assert typeddict_from_mapping == {"id": 2, "title": "book 2"}
+    assert typeddict_page.items == [{"id": 2, "title": "book 2"}]
+
+    if sys.version_info >= (3, 10):
+        pep604_optional = converter.to_schema(book, schema_type=cast("Any", _GenericStruct[int] | None))
+        pep604_none = converter.to_schema(cast("Any", None), schema_type=cast("Any", _GenericStruct[int] | None))
+        pep604_union = converter.to_schema(
+            cast("Any", {"type": "book", "id": 1, "title": "book 1"}),
+            schema_type=cast("Any", _TaggedBook[int] | _TaggedAlt),
+        )
+        pep604_td_union = converter.to_schema(book, schema_type=cast("Any", _BookTypedDict | _ArrayAlt))
+        assert pep604_optional == _GenericStruct(id=1, title="book 1")
+        assert pep604_none is None
+        assert pep604_union == _TaggedBook(id=1, title="book 1")
+        assert pep604_td_union == {"id": 1, "title": "book 1"}
+
+
+def test_to_schema_optional_dataclass_and_attrs_preserve_none(dataclass_schema_session: Session) -> None:
+    """Verify Optional wrappers on dataclass and attrs targets preserve None instead of stripping the wrapper."""
+
+    @dataclass
+    class _PlainBookDC:
+        id: int
+        title: str
+
+    converter = ResultConverter()
+    book = _schema_books(dataclass_schema_session)[0]
+    assert converter.to_schema(cast("Any", None), schema_type=cast("Any", Optional[_PlainBookDC])) is None
+    if sys.version_info >= (3, 10):
+        assert converter.to_schema(cast("Any", None), schema_type=cast("Any", _PlainBookDC | None)) is None
+    assert converter.to_schema(book, schema_type=cast("Any", Optional[_PlainBookDC])) == _PlainBookDC(
+        id=1, title="book 1"
+    )
+
+    if PYDANTIC_INSTALLED:
+        from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+        @pydantic_dataclass
+        class _PydanticBookDC:
+            id: int
+            title: str
+
+        assert converter.to_schema(cast("Any", None), schema_type=cast("Any", Optional[_PydanticBookDC])) is None
+        assert converter.to_schema(book, schema_type=cast("Any", Optional[_PydanticBookDC])) == _PydanticBookDC(
+            id=1, title="book 1"
+        )
+
+    if ATTRS_INSTALLED:
+        import attrs
+
+        @attrs.define
+        class _AttrsBook:
+            id: int
+            title: str
+
+        assert converter.to_schema(cast("Any", None), schema_type=cast("Any", Optional[_AttrsBook])) is None
+        assert converter.to_schema(book, schema_type=cast("Any", Optional[_AttrsBook])) == _AttrsBook(
+            id=1, title="book 1"
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_type",
+    [
+        Annotated[object, "meta"],
+        Union[object, int],
+        *([object | int] if sys.version_info >= (3, 10) else []),
+    ],
+)
+def test_to_schema_non_type_annotations_raise_advanced_alchemy_error(
+    dataclass_schema_session: Session,
+    bad_type: Any,
+) -> None:
+    """Verify non-class typing annotations raise AdvancedAlchemyError instead of issubclass TypeError."""
+    book = _schema_books(dataclass_schema_session)[0]
+    converter = ResultConverter()
+
+    with pytest.raises(AdvancedAlchemyError):
+        converter.to_schema(book, schema_type=cast("Any", bad_type))
+
+
+class _CustomUUID(UUID):
+    pass
+
+
+class _UnsupportedTarget:
+    pass
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_to_schema_msgspec_dec_hook_contract() -> None:
+    """Verify to_schema converts UUID, Path, and datetime via msgspec and preserves validation/decode errors."""
+    import msgspec
+
+    from advanced_alchemy.service._util import DEFAULT_TYPE_DECODERS, _default_msgspec_deserializer
+
+    class _HexUUID:
+        def __init__(self, hex_value: str) -> None:
+            self.hex = hex_value
+
+    class _RichStruct(msgspec.Struct):
+        uid: _CustomUUID
+        location: Path
+        created: dt.datetime
+
+    class _UnsupportedStruct(msgspec.Struct):
+        item: _UnsupportedTarget
+
+    uid_hex = "12345678123456781234567812345678"
+    created = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.timezone.utc)
+    converter = ResultConverter()
+    converted = converter.to_schema(
+        cast("Any", {"uid": _HexUUID(uid_hex), "location": "foo/bar", "created": created}),
+        schema_type=_RichStruct,
+    )
+    assert converted == _RichStruct(uid=_CustomUUID(uid_hex), location=Path("foo/bar"), created=created)
+
+    assert len(DEFAULT_TYPE_DECODERS) >= 1
+    assert not any(predicate(dt.datetime) for predicate, _ in DEFAULT_TYPE_DECODERS)
+    assert not any(predicate(dt.date) for predicate, _ in DEFAULT_TYPE_DECODERS)
+    assert not any(predicate(dt.time) for predicate, _ in DEFAULT_TYPE_DECODERS)
+
+    class _IPv4Struct(msgspec.Struct):
+        addr: ipaddress.IPv4Address
+
+    assert converter.to_schema(cast("Any", {"addr": "1.2.3.4"}), schema_type=_IPv4Struct) == _IPv4Struct(
+        addr=ipaddress.IPv4Address("1.2.3.4")
+    )
+    with pytest.raises(NotImplementedError):
+        _default_msgspec_deserializer(object(), "raw")
+
+    def _raise_validation(_t: Any, _v: Any) -> Any:
+        raise ValidationError("bad field")
+
+    def _raise_decode(_t: Any, _v: Any) -> Any:
+        raise DecodeError("bad payload")
+
+    with pytest.raises(ValidationError, match="bad field"):
+        _default_msgspec_deserializer(_UnsupportedTarget, "x", type_decoders=[(lambda _: True, _raise_validation)])
+    with pytest.raises(DecodeError, match="bad payload"):
+        _default_msgspec_deserializer(_UnsupportedTarget, "x", type_decoders=[(lambda _: True, _raise_decode)])
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_to_schema_unhashable_annotated_sequence_and_mixed_union(dataclass_schema_session: Session) -> None:
+    """Verify unhashable Annotated metadata, inherited TypedDicts, mixed unions, and None elements work."""
+    import msgspec
+
+    class _BaseTypedDict(TypedDict):
+        id: int
+
+    class _ChildTypedDict(_BaseTypedDict):
+        title: str
+
+    class _SummaryStruct(msgspec.Struct, array_like=True):
+        code: str
+
+    converter = ResultConverter()
+    books = _schema_books(dataclass_schema_session)[:2]
+    unhashable_td = Annotated[_ChildTypedDict, ["unhashable"]]
+
+    single = converter.to_schema(books[0], schema_type=cast("Any", unhashable_td))
+    page = converter.to_schema(cast("Any", [books[0], None]), schema_type=cast("Any", Optional[_ChildTypedDict]))
+    mixed_page = converter.to_schema(
+        cast("Any", [books[0], _SummaryStruct(code="custom")]),
+        schema_type=cast("Any", Union[_ChildTypedDict, _SummaryStruct]),
+    )
+
+    assert single == {"id": 1, "title": "book 1"}
+    assert page.items == [{"id": 1, "title": "book 1"}, None]
+    assert mixed_page.items == [{"id": 1, "title": "book 1"}, _SummaryStruct(code="custom")]
+
+
+@pytest.mark.usefixtures("dataclass_msgspec_installed")
+def test_to_schema_dataclass_and_attrs_dynamic_flags(
+    dataclass_schema_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify to_schema honors dynamic CATTRS_INSTALLED and optional None sequence entries."""
+    import advanced_alchemy.service._util as service_util
+
+    converter = ResultConverter()
+    books = _schema_books(dataclass_schema_session)[:1]
+    if MSGSPEC_INSTALLED:
+        monkeypatch.setattr(service_util, "MSGSPEC_INSTALLED", False)
+        assert converter.to_schema(books[0], schema_type=_BookRead) == _BookRead(id=1, title="book 1")
+        monkeypatch.undo()
+
+    if ATTRS_INSTALLED:
+        import attrs
+
+        @attrs.define
+        class _DynAttrsBook:
+            id: int
+            title: str
+
+        monkeypatch.setattr(service_util, "CATTRS_INSTALLED", False)
+        page = converter.to_schema(cast("Any", [books[0], None]), schema_type=cast("Any", Optional[_DynAttrsBook]))
+        assert page.items == [_DynAttrsBook(id=1, title="book 1"), None]
+
+
+class _StatusEnum(str, Enum):
+    ACTIVE = "active"
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_to_schema_msgspec_temporal_enum_and_uuid_utils() -> None:
+    """Verify to_schema converts date/time/datetime/Enum values and uuid_utils.UUID objects."""
+    import msgspec
+
+    class _HexHolder:
+        def __init__(self, hex_value: str) -> None:
+            self.hex = hex_value
+
+    class _TemporalStruct(msgspec.Struct):
+        day: dt.date
+        moment: dt.time
+        created: dt.datetime
+        status: _StatusEnum
+        uid: UUID
+        custom_uid: _CustomUUID
+
+    uid_hex = "abcdef0123456789abcdef0123456789"
+    day = dt.date(2026, 2, 3)
+    moment = dt.time(4, 5, 6)
+    created = dt.datetime(2026, 2, 3, 4, 5, 6, tzinfo=dt.timezone.utc)
+    converter = ResultConverter()
+    converted = converter.to_schema(
+        cast(
+            "Any",
+            {
+                "day": day.isoformat(),
+                "moment": moment.isoformat(),
+                "created": created.isoformat(),
+                "status": "active",
+                "uid": uid_hex,
+                "custom_uid": _HexHolder(uid_hex),
+            },
+        ),
+        schema_type=_TemporalStruct,
+    )
+    assert converted == _TemporalStruct(
+        day=day,
+        moment=moment,
+        created=created,
+        status=_StatusEnum.ACTIVE,
+        uid=UUID(uid_hex),
+        custom_uid=_CustomUUID(uid_hex),
+    )
+
+    if UUID_UTILS_INSTALLED:
+
+        class _UUIDUtilsStruct(msgspec.Struct):
+            raw_uid: UUIDUtils
+            from_std: UUIDUtils
+
+        std_uuid = UUID(uid_hex)
+        uuid_converted = converter.to_schema(
+            cast("Any", {"raw_uid": uid_hex, "from_std": std_uuid}),
+            schema_type=_UUIDUtilsStruct,
+        )
+        assert uuid_converted.raw_uid == UUIDUtils(uid_hex)
+        assert uuid_converted.from_std == UUIDUtils(uid_hex)
