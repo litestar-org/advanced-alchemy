@@ -34,6 +34,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.sql.compiler import SQLCompiler
 
 UpsertKind = Literal["on_conflict", "merge", "insert_or_update", "fallback"]
+_PG_MERGE_OUTER_ALIAS_RE = re.compile(r"\)\s+(AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s*$", re.IGNORECASE)
 
 __all__ = (
     "MergeStatement",
@@ -247,9 +248,7 @@ def compile_merge_postgresql(element: MergeStatement, compiler: "SQLCompiler", *
         compiled_source = compiler.process(element.source, **kwargs)
         compiled_trim = compiled_source.strip()
         if compiled_trim.startswith("("):
-            has_outer_alias = (
-                re.search(r"\)\s+(AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s*$", compiled_trim, re.IGNORECASE) is not None
-            )
+            has_outer_alias = _PG_MERGE_OUTER_ALIAS_RE.search(compiled_trim) is not None
             source_clause = compiled_trim if has_outer_alias else f"{compiled_trim} AS src"
         else:
             source_clause = f"({compiled_trim}) AS src"

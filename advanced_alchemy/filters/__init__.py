@@ -759,15 +759,14 @@ class SearchFilter(StatementFilter):
         search_clause: list[BinaryExpression[bool]] = []
         escape_char = LIKE_ESCAPE_CHAR if self.escape_wildcards else None
         value = escape_like_value(self.value) if self.escape_wildcards else self.value
+        search_text = f"%{value}%"
         model_name = getattr(model, "__name__", type(model).__name__)
         for field_name in self.normalized_field_names:
             try:
                 field = self._get_instrumented_attr(model, field_name)
-                search_text = f"%{value}%"
                 search_clause.append(self._func(field)(search_text, escape=escape_char))
             except AttributeError:
-                msg = f"Skipping search for field {field_name}.  It is not found in model {model_name}"
-                logger.debug(msg)
+                logger.debug("Skipping search for field %s.  It is not found in model %s", field_name, model_name)
                 continue
         return search_clause
 
