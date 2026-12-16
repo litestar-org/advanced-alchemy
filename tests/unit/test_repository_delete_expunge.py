@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import ForeignKey, String, create_engine, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, backref, mapped_column, relationship
 
 from advanced_alchemy import base
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
@@ -60,7 +61,7 @@ class TestExpungeDeletedObjects:
         # Mock inspect to return deleted state
         mock_state = MagicMock()
         mock_state.deleted = True
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=mock_state)
 
         # Call _expunge - should not raise, should not call session.expunge
         repo._expunge(mock_instance, auto_expunge=True)
@@ -82,7 +83,7 @@ class TestExpungeDeletedObjects:
         mock_state = MagicMock()
         mock_state.deleted = False
         mock_state.detached = False
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=mock_state)
 
         # Call _expunge - should call session.expunge
         repo._expunge(mock_instance, auto_expunge=True)
@@ -101,7 +102,7 @@ class TestExpungeDeletedObjects:
         repo = ExpungeTestModelRepository(session=session, auto_expunge=False)
 
         # Mock inspect (shouldn't be called)
-        mock_inspect = mocker.patch("advanced_alchemy.repository._async.inspect")
+        mock_inspect = mocker.patch("advanced_alchemy.repository._async._get_instance_state")
 
         # Call _expunge with auto_expunge=False
         repo._expunge(mock_instance, auto_expunge=False)
@@ -121,7 +122,7 @@ class TestExpungeDeletedObjects:
         repo = ExpungeTestModelRepository(session=session, auto_expunge=True)
 
         # Mock inspect to return None (edge case)
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=None)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=None)
 
         # Call _expunge - should call session.expunge (no state check passes)
         result = repo._expunge(mock_instance, auto_expunge=True)  # type: ignore[func-returns-value]
@@ -148,7 +149,7 @@ class TestExpungeDeletedObjects:
         mock_state = MagicMock()
         mock_state.deleted = False
         mock_state.detached = True
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=mock_state)
 
         # Call _expunge - should not call session.expunge
         result = repo._expunge(mock_instance, auto_expunge=True)  # type: ignore[func-returns-value]
@@ -170,7 +171,7 @@ class TestExpungeDeletedObjects:
         # Mock inspect to return deleted state
         mock_state = MagicMock()
         mock_state.deleted = True
-        mocker.patch("advanced_alchemy.repository._sync.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._sync._get_instance_state", return_value=mock_state)
 
         # Call _expunge - should not call session.expunge
         repo._expunge(mock_instance, auto_expunge=True)
@@ -192,7 +193,7 @@ class TestExpungeDeletedObjects:
         mock_state = MagicMock()
         mock_state.deleted = False
         mock_state.detached = False
-        mocker.patch("advanced_alchemy.repository._sync.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._sync._get_instance_state", return_value=mock_state)
 
         # Call _expunge
         repo._expunge(mock_instance, auto_expunge=True)
@@ -230,7 +231,7 @@ class TestDeleteMethodsStateChecking:
         # Mock inspect to simulate deleted state after commit
         mock_state = MagicMock()
         mock_state.deleted = True
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=mock_state)
 
         # Mock session.delete and commit
         session.delete = AsyncMock()
@@ -277,7 +278,7 @@ class TestDeleteMethodsStateChecking:
         # Mock inspect to simulate deleted state
         mock_state = MagicMock()
         mock_state.deleted = True
-        mocker.patch("advanced_alchemy.repository._async.inspect", return_value=mock_state)
+        mocker.patch("advanced_alchemy.repository._async._get_instance_state", return_value=mock_state)
 
         # This should NOT raise InvalidRequestError
         result = await repo.delete_many(["id-1", "id-2", "id-3"])
@@ -287,3 +288,74 @@ class TestDeleteMethodsStateChecking:
 
         # Verify session.expunge was NOT called for any instance
         session.expunge.assert_not_called()
+
+
+def test_delete_many_invalidates_mapper_cache_on_late_backref() -> None:
+    """Verify delete_many switches to ORM cascade delete after a late backref is configured."""
+
+    class _LocalBase(DeclarativeBase):
+        pass
+
+    class _Parent(_LocalBase):
+        __tablename__ = "delete_cache_parent"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _ParentRepo(SQLAlchemySyncRepository[_Parent]):
+        model_type = _Parent
+
+    engine = create_engine("sqlite:///:memory:")
+    _LocalBase.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            repo = _ParentRepo(session=session)
+            session.add(_Parent(id=1, name="warm"))
+            session.commit()
+            repo.delete_many([1])
+            session.commit()
+
+        class _Child(_LocalBase):
+            __tablename__ = "delete_cache_child"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            parent_id: Mapped[int] = mapped_column(ForeignKey("delete_cache_parent.id"))
+            parent: Mapped[_Parent] = relationship(backref=backref("children", cascade="all, delete-orphan"))
+
+        _LocalBase.registry.configure()
+        _Child.__table__.create(engine)
+
+        with Session(engine) as session:
+            parent = _Parent(id=2, name="with-child")
+            child = _Child(id=10, parent=parent)
+            session.add_all([parent, child])
+            session.commit()
+
+            repo = _ParentRepo(session=session)
+            repo.delete_many([2])
+            session.commit()
+
+            assert session.scalars(select(_Parent)).all() == []
+            assert session.scalars(select(_Child)).all() == []
+    finally:
+        engine.dispose()
+
+
+def test_repository_init_does_not_configure_mappers() -> None:
+    """Verify repository initialization does not force configure_mappers on forward-ref relationships."""
+
+    class _IsolatedBase(DeclarativeBase):
+        pass
+
+    class _Owner(_IsolatedBase):
+        __tablename__ = "repo_init_unconfigured_owner"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[_UnimportedItem]] = relationship()  # type: ignore[name-defined]  # noqa: F821
+
+    class _OwnerRepo(SQLAlchemySyncRepository[_Owner]):
+        model_type = _Owner
+
+    try:
+        repo = _OwnerRepo(session=MagicMock())
+        assert repo.model_type is _Owner
+        assert _Owner.__mapper__.configured is False
+    finally:
+        _IsolatedBase.registry.dispose()

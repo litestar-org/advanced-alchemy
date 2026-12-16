@@ -3,9 +3,11 @@
 import contextlib
 import datetime as dt
 import re
+import threading
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Optional, Protocol, Union, cast, runtime_checkable
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import Date, MetaData, String
 from sqlalchemy import inspect as sa_inspect
@@ -19,9 +21,12 @@ from sqlalchemy.orm import (
 from sqlalchemy.orm import (
     registry as SQLAlchemyRegistry,  # noqa: N812
 )
+from sqlalchemy.orm.attributes import instance_state
 from sqlalchemy.orm.decl_base import (
     _TableArgsType as TableArgsType,  # pyright: ignore[reportPrivateUsage]
 )
+from sqlalchemy.orm.exc import UnmappedInstanceError
+from sqlalchemy.orm.state import InstanceState
 from sqlalchemy.types import TypeEngine
 from typing_extensions import Self, TypeVar
 
@@ -159,6 +164,38 @@ class ModelProtocol(Protocol):
 
 
 _DEFAULT_EXCLUDED_FIELDS: Final[frozenset[str]] = frozenset({"sa_orm_sentinel", "_sentinel"})
+_MODEL_COLUMN_KEYS_CACHE: "WeakKeyDictionary[Mapper[Any], tuple[tuple[int, int, int], tuple[str, ...]]]" = (
+    WeakKeyDictionary()
+)
+_MODEL_COLUMN_KEYS_LOCK = threading.Lock()
+
+
+def _get_instance_state(instance: Any, *, raiseerr: bool = False) -> "Optional[InstanceState[Any]]":
+    """Return SQLAlchemy's ``InstanceState`` without MRO inspection overhead."""
+    try:
+        state = instance_state(instance)
+    except (AttributeError, UnmappedInstanceError):
+        state = None
+    if isinstance(state, InstanceState):
+        return state
+    return cast("Optional[InstanceState[Any]]", sa_inspect(instance, raiseerr=raiseerr))
+
+
+def _mapper_cache_signature(mapper: Mapper[Any]) -> tuple[int, int, int]:
+    """Return a structural signature capturing columns and properties without configuring mappers."""
+    return (len(mapper.columns), int(mapper.configured), len(mapper._props))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+
+
+def _get_model_column_keys(mapper: Mapper[Any]) -> "tuple[str, ...]":
+    """Return weak-cached non-excluded mapped column keys for ``mapper``."""
+    signature = _mapper_cache_signature(mapper)
+    with _MODEL_COLUMN_KEYS_LOCK:
+        cached = _MODEL_COLUMN_KEYS_CACHE.get(mapper)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        keys = tuple(field for field in mapper.columns.keys() if field not in _DEFAULT_EXCLUDED_FIELDS)  # noqa: SIM118
+        _MODEL_COLUMN_KEYS_CACHE[mapper] = (signature, keys)
+        return keys
 
 
 def model_to_dict(instance: "ModelProtocol", exclude: Optional[set[str]] = None) -> dict[str, Any]:
@@ -180,13 +217,16 @@ def model_to_dict(instance: "ModelProtocol", exclude: Optional[set[str]] = None)
     if to_dict_fn is not None and callable(to_dict_fn):
         return to_dict_fn(exclude=exclude)  # type: ignore[no-any-return]
 
-    ins = sa_inspect(instance)
+    ins = _get_instance_state(instance)
     unloaded = ins.unloaded if ins is not None and hasattr(ins, "unloaded") else ()
-    mapper = class_mapper(type(instance))
+    mapper = ins.mapper if ins is not None else class_mapper(type(instance))
+    keys = _get_model_column_keys(mapper)
+    if not unloaded and not exclude:
+        return {field: getattr(instance, field) for field in keys}
     return {
         field: getattr(instance, field)
-        for field in mapper.columns.keys()  # noqa: SIM118
-        if field not in _DEFAULT_EXCLUDED_FIELDS and field not in unloaded and (not exclude or field not in exclude)
+        for field in keys
+        if field not in unloaded and (not exclude or field not in exclude)
     }
 
 
@@ -209,12 +249,15 @@ class BasicAttributes:
         Returns:
             Dict[str, Any]: A dict representation of the model
         """
-        ins = sa_inspect(self)
+        ins = _get_instance_state(self)
         unloaded = ins.unloaded if ins is not None and hasattr(ins, "unloaded") else ()
+        keys = _get_model_column_keys(self.__mapper__)
+        if not unloaded and not exclude:
+            return {field: getattr(self, field) for field in keys}
         return {
             field: getattr(self, field)
-            for field in self.__mapper__.columns.keys()  # noqa: SIM118
-            if field not in _DEFAULT_EXCLUDED_FIELDS and field not in unloaded and (not exclude or field not in exclude)
+            for field in keys
+            if field not in unloaded and (not exclude or field not in exclude)
         }
 
 
