@@ -1,6 +1,5 @@
 from collections.abc import Iterable, Sequence
 from typing import Any, List, Optional, Union, cast, overload
-from unittest.mock import create_autospec
 
 from sqlalchemy import (
     ColumnElement,
@@ -8,6 +7,7 @@ from sqlalchemy import (
     Select,
     StatementLambdaElement,
     Update,
+    select,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.asyncio.scoping import async_scoped_session
@@ -34,11 +34,13 @@ from advanced_alchemy.repository._util import (
     ModelRepositoryMixin,
     compare_values,
     get_primary_key_info,
+    is_mapped_model_class,
 )
 from advanced_alchemy.repository.memory.base import (
     AnyObject,
     InMemoryFilterEvaluator,
     InMemoryStore,
+    MockDialect,
     SQLAlchemyInMemoryStore,
     SQLAlchemyMultiStore,
 )
@@ -106,7 +108,13 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
             )
             raise ImproperConfigurationError(msg)
         self.session = session
-        self.statement = create_autospec("Select[Tuple[ModelT]]", instance=True)
+        self.statement: Select[Any]
+        if statement is not None:
+            self.statement = cast("Select[Any]", statement)
+        elif is_mapped_model_class(self.model_type):
+            self.statement = select(self.model_type)
+        else:
+            self.statement = select()
         self.auto_expunge = auto_expunge
         self.auto_refresh = auto_refresh
         self.auto_commit = auto_commit
@@ -115,8 +123,7 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
         )
         self.wrap_exceptions = wrap_exceptions
         self.order_by = order_by
-        self._dialect: Dialect = create_autospec(Dialect, instance=True)
-        self._dialect.name = "mock"
+        self._dialect: Dialect = MockDialect()
         self.__filtered_store__: InMemoryStore[ModelT] = self.__database__.store_type()
         self._default_options: Any = []
         self._default_execution_options: Any = {}
@@ -673,7 +680,7 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
         loader_options: Optional[Sequence[ExecutableOption]],
         execution_options: Optional[dict[str, Any]],
     ) -> Union[Update, ReturningUpdate[tuple[ModelT]]]:
-        return self.statement  # type: ignore[no-any-return] # pyright: ignore[reportReturnType]
+        return self.statement  # type: ignore[return-value] # pyright: ignore[reportReturnType]
 
 
 class SQLAlchemyAsyncMockSlugRepository(

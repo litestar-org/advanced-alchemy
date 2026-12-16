@@ -10,6 +10,7 @@ from inspect import isclass, signature
 from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, cast, overload
 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.orm import InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
 from sqlalchemy.orm.exc import UnmappedClassError
@@ -75,6 +76,12 @@ AnyObject = TypeVar("AnyObject", bound="Any")
 
 class _NotSet:
     pass
+
+
+class MockDialect(DefaultDialect):
+    """Lightweight SQLAlchemy dialect used by in-memory mock repositories."""
+
+    name = "mock"
 
 
 class InMemoryStore(Generic[T]):
