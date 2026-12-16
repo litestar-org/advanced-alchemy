@@ -875,7 +875,7 @@ def _read_field_values(item: Any, field_names: "tuple[str, ...]") -> "dict[str, 
         The values keyed by field name.
     """
     source: Any = getattr(item, "_mapping", item)
-    if isinstance(source, Mapping):
+    if type(source) is dict or isinstance(source, Mapping):
         mapping = cast("Mapping[str, Any]", source)
         return {name: mapping[name] for name in field_names if name in mapping}
     values: dict[str, Any] = {}

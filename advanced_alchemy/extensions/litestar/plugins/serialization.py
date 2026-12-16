@@ -6,6 +6,8 @@ from litestar.plugins import InitPluginProtocol, SerializationPlugin
 from litestar.typing import FieldDefinition
 from sqlalchemy.orm import DeclarativeBase
 
+import advanced_alchemy.typing as aa_typing
+from advanced_alchemy._typing import UUIDUtilsStub
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.utils.serialization import DEFAULT_TYPE_ENCODERS
@@ -29,6 +31,16 @@ def _get_aa_type_encoders() -> "dict[type, Callable[[Any], Any]]":
     return encoders
 
 
+def _get_uuid_utils_type() -> "Optional[type[Any]]":
+    """Resolve ``uuid_utils.UUID`` lazily, returning ``None`` when unavailable or stubbed."""
+    if not aa_typing.UUID_UTILS_INSTALLED:
+        return None
+    uuid_cls: Any = aa_typing.UUIDUtils
+    if not isinstance(uuid_cls, type) or uuid_cls is UUIDUtilsStub:
+        return None
+    return uuid_cls
+
+
 def _get_aa_litestar_type_encoders() -> "dict[type, Callable[[Any], Any]]":
     """Return Litestar-only compatibility encoders for database UUID types."""
     encoders: dict[type, Callable[[Any], Any]] = {}
@@ -38,20 +50,16 @@ def _get_aa_litestar_type_encoders() -> "dict[type, Callable[[Any], Any]]":
 
         encoders[pgproto.UUID] = str
 
-    with contextlib.suppress(ImportError):
-        import uuid_utils  # pyright: ignore[reportMissingImports]
-
-        encoders[uuid_utils.UUID] = str  # pyright: ignore[reportUnknownMemberType]
+    uuid_utils_cls = _get_uuid_utils_type()
+    if uuid_utils_cls is not None:
+        encoders[uuid_utils_cls] = str
 
     return encoders
 
 
 def _is_uuid_utils_uuid_type(value: Any) -> bool:
-    with contextlib.suppress(ImportError):
-        import uuid_utils  # pyright: ignore[reportMissingImports]
-
-        return value is uuid_utils.UUID  # pyright: ignore[reportUnknownMemberType]
-    return False
+    uuid_utils_cls = _get_uuid_utils_type()
+    return uuid_utils_cls is not None and value is uuid_utils_cls
 
 
 def _decode_uuid_utils_uuid(target_type: type, value: Any) -> Any:
@@ -65,15 +73,7 @@ def _get_aa_type_decoders() -> "list[tuple[Callable[[Any], bool], Callable[[type
     are merged into ``AppConfig.type_decoders`` with lower precedence than
     user-supplied decoders.
     """
-    decoders: list[tuple[Callable[[Any], bool], Callable[[type, Any], Any]]] = []
-
-    with contextlib.suppress(ImportError):
-        import uuid_utils  # pyright: ignore[reportMissingImports]
-
-        if uuid_utils is not None:
-            decoders.append((_is_uuid_utils_uuid_type, _decode_uuid_utils_uuid))
-
-    return decoders
+    return [(_is_uuid_utils_uuid_type, _decode_uuid_utils_uuid)] if _get_uuid_utils_type() is not None else []
 
 
 def merge_aa_litestar_type_encoders(app_config: "AppConfig", *, include_default_encoders: bool) -> None:

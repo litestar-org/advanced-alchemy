@@ -1539,3 +1539,10 @@ def test_schema_dump_msgspec_struct_preserves_nested_metadata_and_cycles() -> No
     dumped = schema_dump(node)
     assert dumped["value"] == 1
     assert dumped["nxt"] is node
+
+
+def test_decode_complex_type_ignores_unhashable_type_marker() -> None:
+    """Verify decode_complex_type returns dicts unchanged when __type__ is not a string."""
+    payload = {"__type__": ["a"], "value": 1}
+    assert decode_complex_type(payload) == payload
+    assert decode_complex_type({"nested": payload}) == {"nested": payload}
