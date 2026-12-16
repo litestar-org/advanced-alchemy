@@ -1023,9 +1023,9 @@ class _FixtureWriter:
         """Encode one record into UTF-8 bytes without mutating shard counters."""
         if self.file_format == "json":
             prefix = b"[\n" if first_in_shard else b",\n"
-            return prefix + encode_json(record).encode("utf-8")
+            return prefix + encode_json(record, as_bytes=True)
         if self.file_format == "jsonl":
-            return (encode_json(record) + "\n").encode("utf-8")
+            return encode_json(record, as_bytes=True) + b"\n"
         if not self._is_mapping(record):
             msg = f"CSV fixture records must be mappings, got {type(record).__name__}"
             raise TypeError(msg)
