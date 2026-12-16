@@ -1,5 +1,7 @@
 """Unit tests for the encrypted column types and their optional-dependency facade."""
 
+import hashlib
+import hmac
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Union
 
@@ -22,6 +24,7 @@ from advanced_alchemy.types import (
 @pytest.fixture(autouse=True)
 def _clear_encryption_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    monkeypatch.delenv("SECRET_KEY", raising=False)
 
 
 def test_cryptography_installed_flag_is_bool() -> None:
@@ -208,6 +211,7 @@ def test_config_repr_redacts_connection_string_passwords() -> None:
 
 def test_empty_or_missing_env_var_raises_without_random_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "")
+    monkeypatch.setenv("SECRET_KEY", "fallback-must-not-be-used")
     with pytest.raises(ImproperConfigurationError, match=DEFAULT_ENCRYPTION_KEY_ENV):
         EncryptedString().mount_vault()
 
@@ -218,6 +222,31 @@ def test_empty_or_missing_env_var_raises_without_random_fallback(monkeypatch: py
     monkeypatch.setenv("CUSTOM_MISSING_ENC_KEY", "")
     with pytest.raises(ImproperConfigurationError, match="CUSTOM_MISSING_ENC_KEY"):
         EncryptedString(key_env="CUSTOM_MISSING_ENC_KEY").mount_vault()
+
+
+def test_secret_key_env_fallback_and_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialect = sqlite.dialect()
+    monkeypatch.setenv("SECRET_KEY", "app-secret-fallback")
+    enc_fallback = EncryptedString()
+    token = enc_fallback.process_bind_param("payload", dialect)
+    assert token is not None
+    expected_derived = hmac.new(
+        b"app-secret-fallback", b"advanced-alchemy-encrypted-string-enc-v1", hashlib.sha256
+    ).digest()
+    assert EncryptedString(key=expected_derived).process_result_value(token, dialect) == "payload"
+    with pytest.raises(Exception):
+        EncryptedString(key="app-secret-fallback").process_result_value(token, dialect)
+
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "primary-enc-key")
+    enc_primary = EncryptedString()
+    token_primary = enc_primary.process_bind_param("payload-2", dialect)
+    assert token_primary is not None
+    assert EncryptedString(key="primary-enc-key").process_result_value(token_primary, dialect) == "payload-2"
+
+    monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    monkeypatch.setenv("SECRET_KEY", "")
+    with pytest.warns(DeprecationWarning, match="key"):
+        EncryptedString().mount_vault()
 
 
 def test_pgcrypto_resolves_passphrase_per_execution_and_engine() -> None:

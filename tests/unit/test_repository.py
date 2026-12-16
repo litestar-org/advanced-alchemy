@@ -595,6 +595,75 @@ async def test_upsert_many_native_dispatch_paths(
     assert spanner_results == [hydrated_a, hydrated_b]
 
 
+@pytest.mark.parametrize(
+    ("dialect_name", "insert_returning", "match_fields", "method_name"),
+    [
+        ("postgresql", True, ["natural_key"], "scalars"),
+        ("sqlite", False, ["natural_key"], "execute"),
+        ("oracle", False, ["natural_key"], "execute"),
+    ],
+)
+async def test_upsert_many_propagates_execution_options_to_statement(
+    mock_repo: SQLAlchemyAsyncRepository[Any],
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+    dialect_name: str,
+    insert_returning: bool,
+    match_fields: list[str],
+    method_name: str,
+) -> None:
+    monkeypatch.setattr(mock_repo, "model_type", UpsertMatchModel)
+    monkeypatch.setattr(mock_repo, "_pk_attr_names", ("id",))
+    monkeypatch.setattr(mock_repo, "_pk_columns", (UpsertMatchModel.__table__.c.id,))
+    monkeypatch.setattr(mock_repo.session.bind.dialect, "name", dialect_name)
+    monkeypatch.setattr(mock_repo.session.bind.dialect, "insert_returning", insert_returning)
+    monkeypatch.setattr(mock_repo, "_dialect", mock_repo.session.bind.dialect)
+
+    item = UpsertMatchModel(id=uuid4(), natural_key="k-route", tenant_id=1, user_id=2)
+    hydrated = UpsertMatchModel(id=item.id, natural_key="k-route", tenant_id=1, user_id=2)
+    mocker.patch.object(mock_repo, "get_many", return_value=[hydrated])
+    spy = mocker.patch.object(mock_repo.session, method_name, return_value=[hydrated])
+
+    await maybe_async(
+        mock_repo.upsert_many([item], match_fields=match_fields, execution_options={"bind_group": "writer_b"})
+    )
+
+    executed_stmt = spy.call_args.args[0]
+    assert executed_stmt.get_execution_options().get("bind_group") == "writer_b"
+    assert executed_stmt.get_execution_options().get("populate_existing") is True
+
+
+async def test_update_many_defaults_populate_existing_without_mutating_dicts(
+    mock_repo: SQLAlchemyAsyncRepository[Any],
+    monkeypatch: MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    monkeypatch.setattr(mock_repo, "model_type", UUIDModel)
+    monkeypatch.setattr(mock_repo._dialect, "update_executemany_returning", True)
+    monkeypatch.setattr(mock_repo._dialect, "name", "postgresql")
+    mock_repo._default_execution_options = {"timeout": 10}
+    instance = UUIDModel(id=uuid4())
+    scalars_spy = mocker.patch.object(mock_repo.session, "scalars", return_value=[instance])
+
+    await maybe_async(mock_repo.update_many([instance]))
+
+    assert mock_repo._default_execution_options == {"timeout": 10}
+    default_stmt = scalars_spy.call_args.args[0]
+    assert default_stmt.get_execution_options().get("populate_existing") is True
+    assert default_stmt.get_execution_options().get("timeout") == 10
+
+    caller_options: dict[str, Any] = {"trace": "a"}
+    await maybe_async(mock_repo.update_many([instance], execution_options=caller_options))
+    assert caller_options == {"trace": "a"}
+    caller_stmt = scalars_spy.call_args.args[0]
+    assert caller_stmt.get_execution_options().get("populate_existing") is True
+    assert caller_stmt.get_execution_options().get("trace") == "a"
+
+    await maybe_async(mock_repo.update_many([instance], execution_options={"populate_existing": False}))
+    override_stmt = scalars_spy.call_args.args[0]
+    assert override_stmt.get_execution_options().get("populate_existing") is False
+
+
 def test_merge_on_match_fields_is_linear_for_hashable_keys(
     mock_repo: SQLAlchemyAsyncRepository[Any], monkeypatch: MonkeyPatch
 ) -> None:

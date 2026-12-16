@@ -95,7 +95,6 @@ def run_migrations_online() -> None:
             configuration,
             prefix="sqlalchemy.",
             poolclass=pool.NullPool,
-            future=True,
         ),
     )
     if connectable is None:  # pyright: ignore[reportUnnecessaryComparison]
