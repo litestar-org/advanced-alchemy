@@ -189,16 +189,30 @@ class TestOpenFixture:
         result = open_fixture_sync(temp_fixtures_dir, "users_multi")
         assert result == sample_data
 
+    @pytest.mark.parametrize("archive_name", ["users.json.zip", "USERS.json.zip"])
     @pytest.mark.parametrize("root_match", [False, True])
-    def test_zipped_fixture_nested(self, tmp_path: Path, root_match: bool) -> None:
+    def test_zipped_fixture_nested(self, tmp_path: Path, archive_name: str, root_match: bool) -> None:
         """A matching basename beats an unrelated member but not a root match."""
-        with zipfile.ZipFile(tmp_path / "users.json.zip", "w") as archive:
+        with zipfile.ZipFile(tmp_path / archive_name, "w") as archive:
             archive.writestr("export/groups.json", '[{"id": 1}]')
             archive.writestr("export/users.json", '[{"id": 2}]')
             if root_match:
                 archive.writestr("users.json", '[{"id": 3}]')
 
         assert open_fixture_sync(tmp_path, "users") == [{"id": 3 if root_match else 2}]
+
+    @pytest.mark.parametrize("has_match", [True, False])
+    def test_zipped_fixture_ignores_macosx_metadata(self, tmp_path: Path, has_match: bool) -> None:
+        """Skip __MACOSX and AppleDouble entries when selecting a zip fixture member."""
+        with zipfile.ZipFile(tmp_path / "users.json.zip", "w") as archive:
+            archive.writestr("__MACOSX/users.json", '[{"id": 99}]')
+            archive.writestr("nested/__MACOSX/users.json", '[{"id": 98}]')
+            archive.writestr("export/._users.json", '[{"id": 97}]')
+            archive.writestr("export/groups.json", '[{"id": 1}]')
+            if has_match:
+                archive.writestr("export/users.json", '[{"id": 2}]')
+
+        assert open_fixture_sync(tmp_path, "users") == [{"id": 2 if has_match else 1}]
 
     def test_zipped_fixture_no_matching_basename(self, tmp_path: Path) -> None:
         """Fall back to the first JSON member when no basename matches."""

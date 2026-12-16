@@ -47,6 +47,8 @@ _SUFFIX_COMPRESSIONS: "dict[str, FixtureCompression]" = {".gz": "gzip", ".zip": 
 _SHARD_INDEX_WIDTH = 3
 _TEXT_ENCODING = "utf-8-sig"
 _READ_ERRORS = (OSError, zipfile.BadZipFile, gzip.BadGzipFile, EOFError, zlib.error)
+_IGNORED_ZIP_DIRS: "frozenset[str]" = frozenset({"__MACOSX"})
+_IGNORED_ZIP_PREFIXES: "tuple[str, ...]" = ("._",)
 
 
 def open_fixture_sync(fixtures_path: "Union[Path, AsyncPath]", fixture_name: str) -> Any:
@@ -478,7 +480,9 @@ class _FixtureFile:
             str: Selected zip member name.
         """
         suffix = f".{self.file_format}"
-        members = [name for name in archive.namelist() if name.endswith(suffix)]
+        members = [
+            name for name in archive.namelist() if name.endswith(suffix) and not self._is_ignored_zip_member(name)
+        ]
         if not members:
             msg = f"No {self.file_format.upper()} files found in zip archive: {self.path}"
             raise ValueError(msg)
@@ -491,6 +495,20 @@ class _FixtureFile:
                 if member.endswith(f"/{candidate}"):
                     return member
         return members[0]
+
+    @staticmethod
+    def _is_ignored_zip_member(name: str) -> bool:
+        """Return whether a zip member path belongs to ignored archive metadata.
+
+        Args:
+            name: POSIX-style member path from ``ZipFile.namelist()``.
+
+        Returns:
+            bool: ``True`` when any parent directory is in ``_IGNORED_ZIP_DIRS``
+            or the basename starts with a prefix in ``_IGNORED_ZIP_PREFIXES``.
+        """
+        parts = name.split("/")
+        return parts[-1].startswith(_IGNORED_ZIP_PREFIXES) or any(part in _IGNORED_ZIP_DIRS for part in parts[:-1])
 
     def _decode_line(self, line: str, lineno: int) -> Any:
         """Decode one JSONL line and attach file path and line number on failure.
