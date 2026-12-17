@@ -1679,3 +1679,96 @@ def test_to_schema_msgspec_temporal_enum_and_uuid_utils() -> None:
         )
         assert uuid_converted.raw_uid == UUIDUtils(uid_hex)
         assert uuid_converted.from_std == UUIDUtils(uid_hex)
+
+
+class _TDBook(TypedDict):
+    title: str
+
+
+class _TDProfile(TypedDict):
+    bio: str
+
+
+class _TDAuthor(TypedDict):
+    name: str
+    books: list[_TDBook]
+    profile: Optional[_TDProfile]
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_to_schema_nested_typeddict_from_orm_relationships_and_overloads() -> None:
+    """Verify nested TypedDict fields convert from ORM relationships and Optional/Annotated targets work without cast."""
+    import msgspec
+    from sqlalchemy import ForeignKey
+    from sqlalchemy.orm import relationship
+
+    from advanced_alchemy.service._util import ResultConverter
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Profile(_Base):
+        __tablename__ = "td_rel_profile"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        bio: Mapped[str] = mapped_column(String(100))
+
+    class _Author(_Base):
+        __tablename__ = "td_rel_author"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(String(100))
+        profile_id: Mapped[Optional[int]] = mapped_column(ForeignKey("td_rel_profile.id"), nullable=True)
+        profile: Mapped[Optional[_Profile]] = relationship()
+        books: Mapped[list[_Book]] = relationship(back_populates="author")
+
+    class _Book(_Base):
+        __tablename__ = "td_rel_book"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        title: Mapped[str] = mapped_column(String(100))
+        author_id: Mapped[int] = mapped_column(ForeignKey("td_rel_author.id"))
+        author: Mapped[_Author] = relationship(back_populates="books")
+
+    class _SimpleStruct(msgspec.Struct):
+        name: str
+
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool)
+    _Base.metadata.create_all(engine)
+    converter = ResultConverter()
+    try:
+        with Session(engine) as session:
+            author = _Author(
+                name="Ada",
+                profile=_Profile(bio="Mathematician"),
+                books=[_Book(title="Notes"), _Book(title="Engine")],
+            )
+            solo = _Author(name="Grace", profile=None, books=[])
+            session.add_all([author, solo])
+            session.commit()
+            session.refresh(author)
+            session.refresh(solo)
+
+            converted = converter.to_schema(author, schema_type=_TDAuthor)
+            assert converted == {
+                "name": "Ada",
+                "profile": {"bio": "Mathematician"},
+                "books": [{"title": "Notes"}, {"title": "Engine"}],
+            }
+            converted_solo = converter.to_schema(solo, schema_type=_TDAuthor)
+            assert converted_solo == {"name": "Grace", "profile": None, "books": []}
+
+            opt_target: Any = Optional[_SimpleStruct]
+            assert converter.to_schema(None, schema_type=opt_target) is None
+            assert converter.to_schema({"name": "Ada"}, schema_type=Optional[_SimpleStruct]) == _SimpleStruct(
+                name="Ada"
+            )
+            assert converter.to_schema({"name": "Ada"}, schema_type=Annotated[_SimpleStruct, "meta"]) == _SimpleStruct(
+                name="Ada"
+            )
+            page = converter.to_schema(
+                [{"name": "Ada"}, None],
+                total=2,
+                schema_type=Optional[_SimpleStruct],
+            )
+            assert page.items == [_SimpleStruct(name="Ada"), None]
+    finally:
+        _Base.registry.dispose()
+        engine.dispose()
