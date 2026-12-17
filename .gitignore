@@ -191,3 +191,7 @@ GEMINI.md
 tools/scripts/detect_mcp_tools.py
 .geminiignore
 .agents/
+
+# macOS
+.DS_Store
+._*
