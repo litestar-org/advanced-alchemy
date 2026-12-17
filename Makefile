@@ -159,7 +159,7 @@ test-unit:                                         ## Run Docker-free unit tests
 .PHONY: test-fast
 test-fast:                                         ## Run Docker-free fast test suite with embedded PostgreSQL
 	@echo "${INFO} Running Docker-free fast tests... 🧪"
-	@uv run pytest tests --use-embedded-postgres --dist "loadgroup" -m "not ($(FAST_EXCLUDE_MARKERS))" -n 2 --quiet
+	@uv run pytest tests --postgres-backend=embedded --dist "loadgroup" -m "not ($(FAST_EXCLUDE_MARKERS))" -n 2 --quiet
 	@uv run pytest docs/ tests/unit/docs/ tests/unit/test_docs.py --quiet
 	@echo "${OK} Fast tests passed ✨"
 
