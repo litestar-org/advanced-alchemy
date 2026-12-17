@@ -1,8 +1,10 @@
 import copy
+import functools
+import inspect
 import math
 import os
 import sys
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, is_dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
@@ -71,8 +73,41 @@ SessionMakerT = TypeVar("SessionMakerT", bound="Union[sessionmaker[Session], asy
 """
 
 
+if sys.version_info >= (3, 10):
+    _ConfigMeta = type
+else:
+    from abc import ABCMeta
+
+    class _ConfigMeta(ABCMeta):
+        """Keep new options keyword-only in inherited dataclass constructors on Python 3.9."""
+
+        def __setattr__(cls, name: str, value: Any) -> None:
+            if name == "__init__" and callable(value):
+                value = cls._keyword_only_init(value)
+            super().__setattr__(name, value)
+
+        def _keyword_only_init(cls, init: Callable[..., Any]) -> Callable[..., Any]:
+            if not is_dataclass(cls):
+                return init
+            names = {f.name for f in fields(cls) if f.metadata.get("kw_only")}
+            original = inspect.signature(init)
+            params = original.parameters.values()
+            positional = [p for p in params if p.name not in names]
+            keywords = [p.replace(kind=inspect.Parameter.KEYWORD_ONLY) for p in params if p.name in names]
+            if not keywords:
+                return init
+            signature = original.replace(parameters=[*positional, *keywords])
+
+            @functools.wraps(init)
+            def initialize(*args: Any, **kwargs: Any) -> None:
+                init(**signature.bind(*args, **kwargs).arguments)
+
+            setattr(initialize, "__signature__", signature)
+            return initialize
+
+
 @dataclass
-class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT]):
+class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT], metaclass=_ConfigMeta):
     """SQLAlchemy async session config.
 
     Types:
@@ -120,13 +155,16 @@ class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT]):
     :attr:`TwoPhaseTransaction.prepare() <sqlalchemy.engine.TwoPhaseTransaction.prepare>` method on each database`s
     :class:`TwoPhaseTransaction <sqlalchemy.engine.TwoPhaseTransaction>` will be called. This allows each database to
     roll back the entire transaction, before each transaction is committed."""
-    close_resets_only: "Union[bool, EmptyType]" = Empty
-    """When ``True``, :meth:`Session.close() <sqlalchemy.orm.Session.close>` resets session state so the session
-    instance can be reused; when ``False``, closing prevents further transactions on that instance."""
+    if sys.version_info >= (3, 10):
+        close_resets_only: "Union[bool, EmptyType]" = field(default=Empty, kw_only=True)
+        """When ``True``, :meth:`Session.close() <sqlalchemy.orm.Session.close>` resets session state so the session
+        instance can be reused; when ``False``, closing prevents further transactions on that instance."""
+    else:
+        close_resets_only: "Union[bool, EmptyType]" = field(default=Empty, metadata={"kw_only": True})
 
 
 @dataclass(repr=False)
-class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
+class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT], metaclass=_ConfigMeta):
     """Common SQLAlchemy Configuration.
 
     Types:
@@ -218,30 +256,42 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     Takes precedence over :attr:`cache_config`. Useful when sharing a single cache manager across
     multiple configs.
     """
-    pagination_cursor_secret: "Union[str, bytes, None]" = field(default=None, repr=False)
-    """Key that signs cursor pagination tokens issued by Litestar and FastAPI filter dependencies.
+    if sys.version_info >= (3, 10):
+        pagination_cursor_secret: "Union[str, bytes, None]" = field(default=None, repr=False, kw_only=True)
+        """Key that signs cursor pagination tokens issued by Litestar and FastAPI filter dependencies.
 
-    Applies to every filter dependency of the application that sets no secret of its own. When unset, the
-    ``ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET`` and ``SECRET_KEY`` environment variables are used.
-    Configurations of one application must agree on the value. Excluded from ``repr(config)`` so secrets
-    are never written to logs.
+        Applies to every filter dependency of the application that sets no secret of its own. When unset, the
+        ``ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET`` and ``SECRET_KEY`` environment variables are used.
+        Configurations of one application must agree on the value. Excluded from ``repr(config)`` so secrets
+        are never written to logs.
 
-    .. seealso::
-        :doc:`/usage/repositories/cursor_pagination`
-    """
-    pagination_cursor_ttl: "Union[float, timedelta, None]" = None
-    """Lifetime of cursor pagination tokens in seconds or as a ``timedelta``. ``None`` issues tokens that do not expire."""
-    pagination_cursor_encrypted: "Optional[bool]" = None
-    """Encrypt cursor pagination tokens so clients cannot read the key values."""
-    encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(default=None, repr=False)
-    """Optional engine-scoped encryption key for :class:`EncryptedString <advanced_alchemy.types.EncryptedString>`,
-    :class:`EncryptedText <advanced_alchemy.types.EncryptedText>`, and
-    :class:`TOTPSecret <advanced_alchemy.types.TOTPSecret>` columns.
+        .. seealso::
+            :doc:`/usage/repositories/cursor_pagination`
+        """
+        pagination_cursor_ttl: "Union[float, timedelta, None]" = field(default=None, kw_only=True)
+        """Lifetime of cursor pagination tokens in seconds or as a ``timedelta``. ``None`` issues tokens that do not expire."""
+        pagination_cursor_encrypted: "Optional[bool]" = field(default=None, kw_only=True)
+        """Encrypt cursor pagination tokens so clients cannot read the key values."""
+        encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(
+            default=None, repr=False, kw_only=True
+        )
+        """Optional engine-scoped encryption key for :class:`EncryptedString <advanced_alchemy.types.EncryptedString>`,
+        :class:`EncryptedText <advanced_alchemy.types.EncryptedText>`, and
+        :class:`TOTPSecret <advanced_alchemy.types.TOTPSecret>` columns.
 
-    When provided, the key is associated with the SQLAlchemy engine(s) created or managed by this
-    configuration so multiple configurations with different keys do not overwrite one another.
-    Excluded from ``repr(config)`` so secrets are never written to logs.
-    """
+        When provided, the key is associated with the SQLAlchemy engine(s) created or managed by this
+        configuration so multiple configurations with different keys do not overwrite one another.
+        Excluded from ``repr(config)`` so secrets are never written to logs.
+        """
+    else:
+        pagination_cursor_secret: "Union[str, bytes, None]" = field(
+            default=None, repr=False, metadata={"kw_only": True}
+        )
+        pagination_cursor_ttl: "Union[float, timedelta, None]" = field(default=None, metadata={"kw_only": True})
+        pagination_cursor_encrypted: "Optional[bool]" = field(default=None, metadata={"kw_only": True})
+        encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(
+            default=None, repr=False, metadata={"kw_only": True}
+        )
     _SESSION_SCOPE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
     """Internal counter for ensuring unique identification of session scope keys in the class."""
     _ENGINE_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
@@ -607,6 +657,9 @@ class GenericAlembicConfig:
             )
             object.__setattr__(instance, "_explicit_fields", explicit)
         return instance
+
+
+setattr(GenericAlembicConfig.__new__, "__wrapped__", GenericAlembicConfig.__init__)
 
 
 _PYPROJECT_TOOL_SECTIONS: tuple[str, ...] = ("advanced-alchemy", "advanced_alchemy", "alchemy")

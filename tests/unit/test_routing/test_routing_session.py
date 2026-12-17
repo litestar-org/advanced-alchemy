@@ -3,22 +3,45 @@
 Tests the session classes that implement read/write routing via get_bind().
 """
 
-from collections.abc import Iterator
-from unittest.mock import MagicMock
+import sqlite3
+from collections.abc import AsyncIterator, Iterator
+from contextlib import closing
+from inspect import isawaitable
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import Column, Delete, Engine, Insert, Integer, MetaData, String, Table, Update, select, text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import (
+    Column,
+    Delete,
+    Engine,
+    Insert,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Update,
+    create_engine,
+    func,
+    select,
+    text,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.pool import StaticPool
 
 from advanced_alchemy.base import UUIDAuditBase
 from advanced_alchemy.config.routing import RoutingConfig
-from advanced_alchemy.operations import MergeStatement
-from advanced_alchemy.repository import SQLAlchemySyncRepository
-from advanced_alchemy.routing import RoutingSyncSessionMaker
+from advanced_alchemy.exceptions import RepositoryError
+from advanced_alchemy.operations import MergeStatement, UpsertStrategy
+from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
+from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
 from advanced_alchemy.routing.context import (
     force_primary_var,
     reset_routing_context,
     stick_to_primary_var,
+    use_bind_group,
 )
 from advanced_alchemy.routing.selectors import EngineSelector, RoundRobinSelector
 from advanced_alchemy.routing.session import RoutingSyncSession
@@ -572,13 +595,6 @@ def test_get_bind_ignores_truthy_mock_is_dml_attribute(
 
 def test_repository_writes_respect_bind_group() -> None:
     """Repository add, add_many, upsert, update_many, and fallback upsert_many route writes to bind_group."""
-    from unittest.mock import patch
-
-    from sqlalchemy import create_engine, func
-    from sqlalchemy.orm import DeclarativeBase, Session
-    from sqlalchemy.pool import StaticPool
-
-    from advanced_alchemy.operations import UpsertStrategy
 
     class _Base(DeclarativeBase):
         pass
@@ -631,7 +647,7 @@ def test_repository_writes_respect_bind_group() -> None:
             )
 
         with Session(writer_b_engine) as verify_b:
-            rows = dict(verify_b.execute(select(_Item.id, _Item.name)).all())  # type: ignore[arg-type]
+            rows = {item.id: item.name for item in verify_b.scalars(select(_Item)).all()}
         assert rows == {1: "one-updated", 2: "two-updated", 3: "three-updated", 4: "four"}
 
         for empty_engine in (default_engine, read_engine):
@@ -642,3 +658,129 @@ def test_repository_writes_respect_bind_group() -> None:
         _Base.registry.dispose()
         for eng in (default_engine, writer_b_engine, read_engine):
             eng.dispose()
+
+
+class _WriterBase(DeclarativeBase):
+    pass
+
+
+class _WriterItem(_WriterBase):
+    __tablename__ = "writer_item"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+
+
+class _SyncWriter(SQLAlchemySyncRepository[_WriterItem]):
+    model_type = _WriterItem
+
+
+class _AsyncWriter(SQLAlchemyAsyncRepository[_WriterItem]):
+    model_type = _WriterItem
+
+
+async def _resolve(result: Any) -> Any:
+    return await result if isawaitable(result) else result
+
+
+@pytest.fixture(params=[False, True], ids=["sync", "async"])
+async def writer_repo(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[Any]:
+    driver = "sqlite+aiosqlite" if request.param else "sqlite"
+    engines: dict[str, list[Any]] = {
+        group: [f"{driver}:///{tmp_path / group}"] for group in ("default", "writer_b", "read")
+    }
+    config = RoutingConfig(engines=engines)
+    maker = RoutingAsyncSessionMaker(config) if request.param else RoutingSyncSessionMaker(config)
+    session = maker()
+    try:
+        for group in engines:
+            with closing(sqlite3.connect(tmp_path / group)) as db:
+                db.execute("CREATE TABLE writer_item (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        if isinstance(session, AsyncSession):
+            yield _AsyncWriter(session=session)
+        else:
+            yield _SyncWriter(session=session)
+    finally:
+        await _resolve(session.close())
+        await _resolve(maker.close_all())
+
+
+def _writer_rows(tmp_path: Path, group: str) -> list[tuple[int, str]]:
+    with closing(sqlite3.connect(tmp_path / group)) as db:
+        return db.execute("SELECT id, name FROM writer_item ORDER BY id").fetchall()
+
+
+@pytest.mark.parametrize("auto_commit", [False, True])
+@pytest.mark.parametrize("pending", ["new", "dirty", "deleted"])
+@pytest.mark.parametrize("operation", ["add", "add_many", "upsert", "update", "update_many", "upsert_many", "fallback"])
+async def test_writer_switch_preserves_pending_work(
+    writer_repo: Any, tmp_path: Path, auto_commit: bool, pending: str, operation: str
+) -> None:
+    session = writer_repo.session
+    original = _WriterItem(id=1, name="original")
+    session.add(original)
+    if pending != "new":
+        await _resolve(session.flush())
+        if pending == "dirty":
+            original.name = "changed"
+        else:
+            await _resolve(session.delete(original))
+    candidate = _WriterItem(id=2, name="candidate")
+    method = "upsert_many" if operation == "fallback" else operation
+    data = [candidate] if method.endswith("_many") else candidate
+    options = {"no_merge": True} if operation == "fallback" else {}
+    with pytest.raises(RepositoryError, match="writer group"):
+        await _resolve(getattr(writer_repo, method)(data, auto_commit=auto_commit, bind_group="writer_b", **options))
+    assert session.in_transaction()
+    assert list(getattr(session, pending)) == [original]
+    assert candidate not in session
+    await _resolve(session.commit())
+    expected = {"new": [(1, "original")], "dirty": [(1, "changed")], "deleted": []}
+    assert _writer_rows(tmp_path, "default") == expected[pending]
+    assert _writer_rows(tmp_path, "writer_b") == []
+
+
+async def test_direct_add_keeps_ambient_writer(writer_repo: Any, tmp_path: Path) -> None:
+    with use_bind_group("writer_b"):
+        writer_repo.session.add(_WriterItem(id=1, name="first"))
+    with pytest.raises(RepositoryError, match="writer group"):
+        await _resolve(writer_repo.add(_WriterItem(id=2, name="wrong")))
+    await _resolve(writer_repo.add(_WriterItem(id=2, name="second"), bind_group="writer_b", auto_commit=True))
+    assert _writer_rows(tmp_path, "writer_b") == [(1, "first"), (2, "second")]
+    assert _writer_rows(tmp_path, "default") == []
+
+
+@pytest.mark.parametrize("auto_commit", [False, True])
+async def test_pending_changes_stay_on_the_original_writer(writer_repo: Any, tmp_path: Path, auto_commit: bool) -> None:
+    original = await _resolve(
+        writer_repo.add(
+            _WriterItem(id=1, name="original"), bind_group="writer_b", auto_commit=auto_commit, auto_refresh=True
+        )
+    )
+    assert original.name == "original"
+    original.name = "changed"
+    with pytest.raises(RepositoryError, match="writer group"):
+        await _resolve(writer_repo.add(_WriterItem(id=2, name="default")))
+    added = await _resolve(
+        writer_repo.add(_WriterItem(id=2, name="second"), bind_group="writer_b", auto_commit=True, auto_refresh=True)
+    )
+    assert added.name == "second"
+    await _resolve(
+        writer_repo.add_many([_WriterItem(id=3, name="third")], bind_group="writer_b", auto_commit=auto_commit)
+    )
+    updated = await _resolve(
+        writer_repo.upsert(
+            _WriterItem(id=3, name="updated"), bind_group="writer_b", auto_commit=auto_commit, auto_refresh=True
+        )
+    )
+    assert updated.name == "updated"
+    await _resolve(
+        writer_repo.update_many([_WriterItem(id=2, name="updated")], bind_group="writer_b", auto_commit=auto_commit)
+    )
+    await _resolve(
+        writer_repo.upsert_many(
+            [_WriterItem(id=4, name="fourth")], bind_group="writer_b", no_merge=True, auto_commit=auto_commit
+        )
+    )
+    await _resolve(writer_repo.session.commit())
+    assert _writer_rows(tmp_path, "writer_b") == [(1, "changed"), (2, "updated"), (3, "updated"), (4, "fourth")]
+    assert _writer_rows(tmp_path, "default") == _writer_rows(tmp_path, "read") == []

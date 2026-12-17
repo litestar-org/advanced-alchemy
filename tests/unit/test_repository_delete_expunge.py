@@ -6,12 +6,13 @@ with auto_expunge=True and auto_commit=True would fail with InvalidRequestError.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import ForeignKey, String, create_engine, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, backref, mapped_column, relationship
 
 from advanced_alchemy import base
@@ -321,7 +322,7 @@ def test_delete_many_invalidates_mapper_cache_on_late_backref() -> None:
             parent: Mapped[_Parent] = relationship(backref=backref("children", cascade="all, delete-orphan"))
 
         _LocalBase.registry.configure()
-        _Child.__table__.create(engine)
+        _LocalBase.metadata.create_all(engine)
 
         with Session(engine) as session:
             parent = _Parent(id=2, name="with-child")
@@ -359,3 +360,63 @@ def test_repository_init_does_not_configure_mappers() -> None:
         assert _Owner.__mapper__.configured is False
     finally:
         _IsolatedBase.registry.dispose()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("passive", [False, True], ids=["enable-cascade", "disable-passive-deletes"])
+async def test_delete_many_uses_current_relationship_settings(tmp_path: Path, use_async: bool, passive: bool) -> None:
+    """A second bulk delete must honor changes to an existing relationship."""
+
+    class LocalBase(DeclarativeBase):
+        pass
+
+    class Child(LocalBase):
+        __tablename__ = "child"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[int] = mapped_column(ForeignKey("parent.id"))
+
+    class Parent(LocalBase):
+        __tablename__ = "parent"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(
+            cascade="all, delete-orphan" if passive else "save-update, merge", passive_deletes=passive
+        )
+
+    class SyncRepo(SQLAlchemySyncRepository[Parent]):
+        model_type = Parent
+
+    class AsyncRepo(SQLAlchemyAsyncRepository[Parent]):
+        model_type = Parent
+
+    path = tmp_path / "cascade.db"
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        LocalBase.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add_all([Parent(id=1), Parent(id=2, children=[Child(id=10)])])
+            session.commit()
+            SyncRepo(session=session).delete_many([1], auto_commit=True)
+
+        relation = Parent.__mapper__.relationships["children"]
+        if passive:
+            relation.passive_deletes = False
+        else:
+            relation.cascade = "all, delete-orphan"
+
+        if use_async:
+            async_engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+            try:
+                async with AsyncSession(async_engine) as async_session:
+                    await AsyncRepo(session=async_session).delete_many([2], auto_commit=True)
+            finally:
+                await async_engine.dispose()
+        else:
+            with Session(engine) as session:
+                SyncRepo(session=session).delete_many([2], auto_commit=True)
+
+        with Session(engine) as session:
+            assert session.scalars(select(Parent)).all() == []
+            assert session.scalars(select(Child)).all() == []
+    finally:
+        LocalBase.registry.dispose()
+        engine.dispose()

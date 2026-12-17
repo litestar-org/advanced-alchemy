@@ -1,6 +1,7 @@
 """Unit tests for SQLAlchemyAsyncConfig.create_session_maker and __post_init__."""
 
-import dataclasses
+import inspect
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,9 +9,19 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import Session, sessionmaker
 
 from advanced_alchemy.config.asyncio import AsyncSessionConfig, SQLAlchemyAsyncConfig
-from advanced_alchemy.config.common import GenericSQLAlchemyConfig
+from advanced_alchemy.config.common import GenericAlembicConfig, GenericSQLAlchemyConfig
 from advanced_alchemy.config.routing import RoutingConfig
+from advanced_alchemy.config.sync import SQLAlchemySyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.extensions.flask import SQLAlchemyAsyncConfig as FlaskAsyncConfig
+from advanced_alchemy.extensions.flask import SQLAlchemySyncConfig as FlaskSyncConfig
+from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig as LitestarAsyncConfig
+from advanced_alchemy.extensions.litestar import SQLAlchemySyncConfig as LitestarSyncConfig
+from advanced_alchemy.extensions.sanic import SQLAlchemyAsyncConfig as SanicAsyncConfig
+from advanced_alchemy.extensions.sanic import SQLAlchemySyncConfig as SanicSyncConfig
+from advanced_alchemy.extensions.starlette import SQLAlchemyAsyncConfig as StarletteAsyncConfig
+from advanced_alchemy.extensions.starlette import SQLAlchemySyncConfig as StarletteSyncConfig
+from advanced_alchemy.utils.dataclass import Empty
 
 
 def test_create_session_maker_returns_existing() -> None:
@@ -375,31 +386,107 @@ async def test_create_session_maker_wraps_plain_sync_factory_callable() -> None:
         await engine.dispose()
 
 
-def test_async_session_config_close_resets_only_field_order_and_propagation() -> None:
-    """close_resets_only is appended after twophase and propagated into session_config_dict."""
-    field_names = [f.name for f in dataclasses.fields(AsyncSessionConfig)]
-    twophase_idx = field_names.index("twophase")
-    assert field_names[twophase_idx + 1] == "close_resets_only"
-
-    config = SQLAlchemyAsyncConfig(
-        connection_string="sqlite+aiosqlite:///:memory:",
-        session_config=AsyncSessionConfig(close_resets_only=True),
-    )
+def test_async_session_config_preserves_positional_session_class() -> None:
+    args: tuple[Any, ...] = (Empty,) * 10 + (Session,)
+    session_config = AsyncSessionConfig(*args, close_resets_only=True)
+    assert session_config.sync_session_class is Session
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://", session_config=session_config)
     assert config.session_config_dict["close_resets_only"] is True
+    assert inspect.signature(AsyncSessionConfig).parameters["close_resets_only"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "first_extension_field"),
+    [
+        (SQLAlchemyAsyncConfig, None),
+        (SQLAlchemySyncConfig, None),
+        (LitestarAsyncConfig, "before_send_handler"),
+        (LitestarSyncConfig, "before_send_handler"),
+        (FlaskAsyncConfig, "app"),
+        (FlaskSyncConfig, "app"),
+        (SanicAsyncConfig, "_app"),
+        (SanicSyncConfig, "_app"),
+        (StarletteAsyncConfig, "app"),
+        (StarletteSyncConfig, "app"),
+    ],
+)
+def test_config_preserves_positional_arguments(config_cls: type[Any], first_extension_field: "str | None") -> None:
+    params = inspect.signature(config_cls).parameters
+    assert list(params)[15:17] == ["alembic_config", "routing_config"]
+    if first_extension_field:
+        assert list(params)[17] == first_extension_field
+    assert all(
+        params[name].kind is inspect.Parameter.KEYWORD_ONLY
+        for name in (
+            "pagination_cursor_secret",
+            "pagination_cursor_ttl",
+            "pagination_cursor_encrypted",
+            "encryption_key",
+        )
+    )
+    defaults = config_cls(connection_string="sqlite://")
+    routing = RoutingConfig(engines={"default": ["sqlite://"]})
+    args = (
+        defaults.create_engine_callable,
+        defaults.session_config,
+        defaults.session_maker_class,
+        None,
+        defaults.engine_config,
+        None,
+        None,
+        False,
+        None,
+        None,
+        True,
+        True,
+        True,
+        None,
+        None,
+        defaults.alembic_config,
+        routing,
+    )
+    config = config_cls(*args, pagination_cursor_ttl=60, pagination_cursor_encrypted=True)
+    assert config.alembic_config is defaults.alembic_config
+    assert config.routing_config is routing
+    assert config.pagination_cursor_ttl == 60
+    assert config.pagination_cursor_encrypted is True
+
+
+def test_alembic_signature_preserves_explicit_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    params = inspect.signature(GenericAlembicConfig).parameters
+    assert next(iter(params)) == "script_config"
+    assert params["script_location"].default == "migrations"
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_LOCATION", "env_migrations")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_SCRIPT_CONFIG", "env.ini")
+    monkeypatch.setenv("ADVANCED_ALCHEMY_ALEMBIC_VERSION_TABLE_NAME", "env_versions")
+    config = SQLAlchemyAsyncConfig.from_env(
+        connection_string="sqlite+aiosqlite://",
+        alembic_config=GenericAlembicConfig("explicit.ini", script_location="migrations"),
+    )
+    assert config.alembic_config.script_config == "explicit.ini"
+    assert config.alembic_config.script_location == "migrations"
+    assert config.alembic_config.version_table_name == "env_versions"
 
 
 def test_async_config_rejects_sync_session_class_with_routing_config() -> None:
-    """Combining sync_session_class with routing_config raises ImproperConfigurationError."""
+    """Repeated attempts must fail before allocating a routing engine."""
 
     class _CustomSession(Session):
         pass
 
+    engine_factory = MagicMock()
     config = SQLAlchemyAsyncConfig(
+        create_engine_callable=engine_factory,
         routing_config=RoutingConfig(
             default_group="default",
             engines={"default": ["sqlite+aiosqlite:///:memory:"]},
         ),
         session_config=AsyncSessionConfig(sync_session_class=_CustomSession),
     )
+
     with pytest.raises(ImproperConfigurationError, match="sync_session_class"):
-        config._configure_sync_session_class(is_routing_maker=True)
+        config.create_session_maker()
+    with pytest.raises(ImproperConfigurationError, match="sync_session_class"):
+        config.create_session_maker()
+    engine_factory.assert_not_called()
+    assert config.session_maker is None
