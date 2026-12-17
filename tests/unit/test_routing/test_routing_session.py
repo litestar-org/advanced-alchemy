@@ -568,3 +568,77 @@ def test_get_bind_ignores_truthy_mock_is_dml_attribute(
 
     assert engine in mock_replica_engines
     assert stick_to_primary_var.get() is False
+
+
+def test_repository_writes_respect_bind_group() -> None:
+    """Repository add, add_many, upsert, update_many, and fallback upsert_many route writes to bind_group."""
+    from unittest.mock import patch
+
+    from sqlalchemy import create_engine, func
+    from sqlalchemy.orm import DeclarativeBase, Session
+    from sqlalchemy.pool import StaticPool
+
+    from advanced_alchemy.operations import UpsertStrategy
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Item(_Base):
+        __tablename__ = "routing_bind_group_items"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(length=100))
+
+    class _ItemRepo(SQLAlchemySyncRepository[_Item]):
+        model_type = _Item
+
+    default_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    writer_b_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    read_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    for eng in (default_engine, writer_b_engine, read_engine):
+        _Base.metadata.create_all(eng)
+
+    config = RoutingConfig(
+        default_group="default",
+        read_group="read",
+        engines={"default": ["sqlite://"], "writer_b": ["sqlite://"], "read": ["sqlite://"]},
+        reset_stickiness_on_commit=True,
+    )
+    session = RoutingSyncSession(
+        default_engine=default_engine,
+        selectors={
+            "default": RoundRobinSelector([default_engine]),
+            "writer_b": RoundRobinSelector([writer_b_engine]),
+            "read": RoundRobinSelector([read_engine]),
+        },
+        routing_config=config,
+    )
+    try:
+        repo = _ItemRepo(session=session)
+        repo.add(_Item(id=1, name="one"), auto_commit=True, bind_group="writer_b")
+        repo.add_many([_Item(id=2, name="two"), _Item(id=3, name="three")], auto_commit=True, bind_group="writer_b")
+        repo.upsert(_Item(id=1, name="one-updated"), match_fields=["id"], auto_commit=True, bind_group="writer_b")
+        with patch.object(repo._dialect, "update_executemany_returning", False):
+            repo.update_many([_Item(id=2, name="two-updated")], auto_commit=True, bind_group="writer_b")
+        fallback_strategy = UpsertStrategy(
+            kind="fallback", dialect_name="sqlite", conflict_columns=("id",), supports_returning=False
+        )
+        with patch("advanced_alchemy.repository._sync.resolve_upsert_strategy", return_value=fallback_strategy):
+            repo.upsert_many(
+                [_Item(id=3, name="three-updated"), _Item(id=4, name="four")],
+                match_fields=["id"],
+                auto_commit=True,
+                bind_group="writer_b",
+            )
+
+        with Session(writer_b_engine) as verify_b:
+            rows = dict(verify_b.execute(select(_Item.id, _Item.name)).all())  # type: ignore[arg-type]
+        assert rows == {1: "one-updated", 2: "two-updated", 3: "three-updated", 4: "four"}
+
+        for empty_engine in (default_engine, read_engine):
+            with Session(empty_engine) as verify_empty:
+                assert verify_empty.scalar(select(func.count()).select_from(_Item)) == 0
+    finally:
+        session.close()
+        _Base.registry.dispose()
+        for eng in (default_engine, writer_b_engine, read_engine):
+            eng.dispose()
