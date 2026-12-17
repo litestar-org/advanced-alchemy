@@ -4928,6 +4928,32 @@ async def offset_async_repo() -> AsyncIterator[_AsyncOffsetItemRepository]:
     await engine.dispose()
 
 
+@pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
+def test_sync_query_repository_count_ignores_pagination(
+    offset_sync_repo: _SyncOffsetItemRepository, limit: int, offset: int, expected_ids: list[int]
+) -> None:
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id <= 3).order_by(_OffsetItem.id).limit(limit).offset(offset)
+
+    assert repo.count(statement) == 3
+    items, total = repo.get_many_and_count(statement, count_with_window_function=False)
+    assert [item.id for item in items] == expected_ids
+    assert total == 3
+
+
+@pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
+async def test_async_query_repository_count_ignores_pagination(
+    offset_async_repo: _AsyncOffsetItemRepository, limit: int, offset: int, expected_ids: list[int]
+) -> None:
+    repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id <= 3).order_by(_OffsetItem.id).limit(limit).offset(offset)
+
+    assert await repo.count(statement) == 3
+    items, total = await repo.get_many_and_count(statement, count_with_window_function=False)
+    assert [item.id for item in items] == expected_ids
+    assert total == 3
+
+
 async def test_async_offset_past_the_last_row_keeps_the_total(offset_async_repo: _AsyncOffsetItemRepository) -> None:
     items, total = await offset_async_repo.get_many_and_count(LimitOffsetFilter(limit=2, offset=50))
 
