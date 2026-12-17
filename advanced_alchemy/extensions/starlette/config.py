@@ -173,7 +173,7 @@ def serializer(value: Any) -> str:
     Returns:
         str: JSON string representation of the value.
     """
-    if type(value) is dict or isinstance(value, list):
+    if type(value) is dict or type(value) is list:
         return encode_json(value)
     return encode_json(schema_dump(value))
 

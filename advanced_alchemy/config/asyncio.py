@@ -157,6 +157,7 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
         from advanced_alchemy.routing import RoutingAsyncSessionMaker
 
         if self.routing_config is not None:
+            sync_target = self._configure_sync_session_class(is_routing_maker=True)
             routing_maker = RoutingAsyncSessionMaker(
                 routing_config=self.routing_config,
                 engine_config=self.engine_config_dict,
@@ -167,24 +168,14 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
                 for group_engines in routing_maker.engines.values():
                     for eng in group_engines:
                         self._register_engine_encryption_key(eng)
+            routing_maker.configure(sync_session_class=sync_target)
             self.session_maker = routing_maker
         else:
-            self.session_maker = cast("Callable[[], AsyncSession]", super().create_session_maker())  # type: ignore[redundant-cast]
-
-        if isinstance(self.session_maker, (async_sessionmaker, RoutingAsyncSessionMaker)):
-            is_routing_maker = isinstance(
-                self.session_maker,  # pyright: ignore[reportUnknownMemberType]
-                RoutingAsyncSessionMaker,
-            )
-            sync_target = self._configure_sync_session_class(is_routing_maker=is_routing_maker)
-            if isinstance(self.session_maker, RoutingAsyncSessionMaker):  # pyright: ignore[reportUnknownMemberType]
-                self.session_maker.configure(sync_session_class=sync_target)
-            else:
-                session_maker = cast(
-                    "async_sessionmaker[AsyncSession]",
-                    self.session_maker,  # pyright: ignore[reportUnknownMemberType]
-                )
-                session_maker.configure(sync_session_class=sync_target)
+            maker = super().create_session_maker()
+            if isinstance(maker, async_sessionmaker):
+                sync_target = self._configure_sync_session_class(is_routing_maker=False)
+                cast("async_sessionmaker[AsyncSession]", maker).configure(sync_session_class=sync_target)
+            self.session_maker = maker
 
         if self.session_maker is None:  # pyright: ignore
             msg = "Session maker was not initialized."  # type: ignore[unreachable]

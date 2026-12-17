@@ -76,11 +76,13 @@ from advanced_alchemy.repository._util import (
     has_cursor_filter,
     has_offset_filter,
     pk_values_present,
+    record_routing_instance_group,
     snapshot_and_detach_relationships,
+    validate_routing_writer_group,
     was_attribute_set,
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType, T
-from advanced_alchemy.routing.context import use_bind_group
+from advanced_alchemy.routing.context import bind_group_var, use_bind_group
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
 from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.serialization import schema_dump
@@ -689,6 +691,24 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         resolved = self._resolve_bind_group(bind_group)
         return use_bind_group(resolved) if resolved else contextlib.nullcontext()
 
+    def _validate_routing_bind_group(self, bind_group: Optional[str] = None) -> Optional[str]:
+        """Validate that switching to ``bind_group`` will not flush unrelated pending session work."""
+        return validate_routing_writer_group(self.session, self._resolve_bind_group(bind_group))
+
+    def _record_read_routing_bind_group(
+        self,
+        instances: Iterable[Any],
+        *,
+        bind_group: Optional[str] = None,
+        auto_expunge: Optional[bool] = None,
+    ) -> None:
+        expunge = self.auto_expunge if auto_expunge is None else auto_expunge
+        if expunge:
+            return
+        effective_bind_group = self._resolve_bind_group(bind_group) or bind_group_var.get()
+        if effective_bind_group:
+            record_routing_instance_group(self.session, instances, effective_bind_group)
+
     def _queue_cache_invalidation(self, entity_id: Any, bind_group: Optional[str] = None) -> None:
         """Queue a cache invalidation for an entity.
 
@@ -816,10 +836,12 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             default_messages=self.error_messages,
         )
         with self._wrap_exceptions(error_messages=error_messages):
-            with self._bind_group_context(bind_group):
+            effective_bind_group = self._validate_routing_bind_group(bind_group)
+            with self._bind_group_context(effective_bind_group):
                 instance = await self._attach_to_session(data)
+                record_routing_instance_group(self.session, (instance,), effective_bind_group)
                 await self._flush_or_commit(auto_commit=auto_commit)
-            with self._bind_group_context(bind_group):
+            with self._bind_group_context(effective_bind_group):
                 await self._refresh(instance, auto_refresh=auto_refresh)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
@@ -850,8 +872,10 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             self.session.add_all(data)
+            record_routing_instance_group(self.session, data, effective_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
             self._expunge_many(data, auto_expunge=auto_expunge)
             return data
@@ -898,7 +922,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             >>> deleted = await user_role_repo.delete((user_id, role_id))
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             instance = await self.get(
                 item_id,
@@ -908,6 +933,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 uniquify=uniquify,
                 bind_group=bind_group,
             )
+            record_routing_instance_group(self.session, (instance,), effective_bind_group)
             await self.session.delete(instance)
             self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             await self._flush_or_commit(auto_commit=auto_commit)
@@ -976,7 +1002,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             ... )
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             resolved_bind_group = self._resolve_bind_group(bind_group)
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options, requires_unique = self._get_loader_options(load, uniquify)
@@ -991,6 +1018,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     execution_options=execution_options,
                     uniquify=uniquify,
                 )
+                record_routing_instance_group(self.session, instances, effective_bind_group)
                 for instance in instances:
                     await self.session.delete(instance)
             elif id_attribute is None and self.has_composite_pk:
@@ -1169,7 +1197,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             The deleted instances.
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             resolved_bind_group = self._resolve_bind_group(bind_group)
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options, _requires_unique = self._get_loader_options(load, uniquify)
@@ -1188,6 +1217,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                         **kwargs,
                     ),
                 )
+                record_routing_instance_group(self.session, instances, effective_bind_group)
                 for instance in instances:
                     await self.session.delete(instance)
             else:
@@ -1443,6 +1473,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 )
             ).scalar_one_or_none()
             instance = self.check_not_found(instance)
+            self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -1531,6 +1562,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
             instances = list(result.scalars())
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge_many(instances, auto_expunge=auto_expunge)
             return cast("List[ModelT]", instances)
 
@@ -1901,6 +1933,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 )
             ).scalar_one_or_none()
             instance = self.check_not_found(instance)
+            self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -1957,6 +1990,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 ).scalar_one_or_none(),
             )
             if instance:
+                self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
                 self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -2006,7 +2040,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             When using match_fields and actual model values differ from ``kwargs``, the
             model value will be updated.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if match_fields := self._get_match_fields(match_fields=match_fields):
                 match_filter = {
                     field_name: kwargs.get(field_name)
@@ -2040,16 +2075,18 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                         setattr(existing, field_name, new_field_value)
                 existing = await self._attach_to_session(existing, strategy="merge")
+                record_routing_instance_group(self.session, (existing,), effective_bind_group)
                 self._queue_cache_invalidation(
                     self.get_primary_key_value(existing), self._resolve_bind_group(bind_group)
                 )
                 await self._flush_or_commit(auto_commit=auto_commit)
-                await self._refresh(
-                    existing,
-                    attribute_names=attribute_names,
-                    with_for_update=with_for_update,
-                    auto_refresh=auto_refresh,
-                )
+                with self._bind_group_context(effective_bind_group):
+                    await self._refresh(
+                        existing,
+                        attribute_names=attribute_names,
+                        with_for_update=with_for_update,
+                        auto_refresh=auto_refresh,
+                    )
                 self._expunge(existing, auto_expunge=auto_expunge)
             return existing, False
 
@@ -2096,7 +2133,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             When using match_fields and actual model values differ from ``kwargs``, the
             model value will be updated.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if match_fields := self._get_match_fields(match_fields=match_fields):
                 match_filter = {
                     field_name: kwargs.get(field_name)
@@ -2120,14 +2158,16 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     updated = True
                     setattr(existing, field_name, new_field_value)
             existing = await self._attach_to_session(existing, strategy="merge")
+            record_routing_instance_group(self.session, (existing,), effective_bind_group)
             self._queue_cache_invalidation(self.get_primary_key_value(existing), self._resolve_bind_group(bind_group))
             await self._flush_or_commit(auto_commit=auto_commit)
-            await self._refresh(
-                existing,
-                attribute_names=attribute_names,
-                with_for_update=with_for_update,
-                auto_refresh=auto_refresh,
-            )
+            with self._bind_group_context(effective_bind_group):
+                await self._refresh(
+                    existing,
+                    attribute_names=attribute_names,
+                    with_for_update=with_for_update,
+                    auto_refresh=auto_refresh,
+                )
             self._expunge(existing, auto_expunge=auto_expunge)
             return existing, updated
 
@@ -2218,7 +2258,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         Returns:
             The updated instance.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if id_attribute is None and self.has_composite_pk:
                 item_id = self.get_primary_key_value(data)
                 lookup_attr_names: set[str] = set(self._pk_attr_names)
@@ -2266,15 +2307,17 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     )
 
             instance = await self._attach_to_session(existing_instance, strategy="merge")
+            record_routing_instance_group(self.session, (instance,), effective_bind_group)
 
             self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             await self._flush_or_commit(auto_commit=auto_commit)
-            await self._refresh(
-                instance,
-                attribute_names=attribute_names,
-                with_for_update=with_for_update,
-                auto_refresh=auto_refresh,
-            )
+            with self._bind_group_context(effective_bind_group):
+                await self._refresh(
+                    instance,
+                    attribute_names=attribute_names,
+                    with_for_update=with_for_update,
+                    auto_refresh=auto_refresh,
+                )
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -2393,7 +2436,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             if supports_updated_at and (update_payload.get("updated_at") is None):
                 update_payload["updated_at"] = dt.datetime.now(dt.timezone.utc)
             data_to_update.append(update_payload)
-        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             resolved_bind_group = self._resolve_bind_group(bind_group)
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options = self._get_loader_options(load, uniquify)[0]
@@ -2415,6 +2459,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                         execution_options=execution_options,
                     ),
                 )
+                record_routing_instance_group(self.session, instances, effective_bind_group)
                 for instance in instances:
                     self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
                 await self._flush_or_commit(auto_commit=auto_commit)
@@ -2430,29 +2475,31 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                     self._queue_cache_invalidation(item[self.id_attribute], resolved_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
 
-            if self.has_composite_pk:
-                pk_filters: List[ColumnElement[bool]] = []
-                for item in data_to_update:
-                    pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
-                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]))
-                updated_instances = await self.get_many(
-                    or_(*pk_filters),
-                    load=loader_options,
-                    execution_options=execution_options,
-                    uniquify=uniquify,
-                    use_cache=False,
-                    bind_group=bind_group,
-                )
-            else:
-                updated_ids: List[Any] = [item[self.id_attribute] for item in data_to_update]
-                updated_instances = await self.get_many(
-                    getattr(self.model_type, self.id_attribute).in_(updated_ids),
-                    load=loader_options,
-                    execution_options=execution_options,
-                    uniquify=uniquify,
-                    use_cache=False,
-                    bind_group=bind_group,
-                )
+            with self._bind_group_context(effective_bind_group):
+                if self.has_composite_pk:
+                    pk_filters: List[ColumnElement[bool]] = []
+                    for item in data_to_update:
+                        pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
+                        pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]))
+                    updated_instances = await self.get_many(
+                        or_(*pk_filters),
+                        load=loader_options,
+                        execution_options=execution_options,
+                        uniquify=uniquify,
+                        use_cache=False,
+                        bind_group=effective_bind_group,
+                    )
+                else:
+                    updated_ids: List[Any] = [item[self.id_attribute] for item in data_to_update]
+                    updated_instances = await self.get_many(
+                        getattr(self.model_type, self.id_attribute).in_(updated_ids),
+                        load=loader_options,
+                        execution_options=execution_options,
+                        uniquify=uniquify,
+                        use_cache=False,
+                        bind_group=effective_bind_group,
+                    )
+            record_routing_instance_group(self.session, updated_instances, effective_bind_group)
             self._expunge_many(updated_instances, auto_expunge=auto_expunge)
             return updated_instances
 
@@ -2725,6 +2772,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 return [], count
             count = int(rows[0][1])
             instances = [row[0] for row in rows]
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances, count
 
@@ -2795,6 +2843,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
             instances = list(result.scalars())
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge_many(instances, auto_expunge=auto_expunge)
             return cast("List[ModelT]", instances), count
 
@@ -2855,6 +2904,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         Returns:
             The updated or created instance.
         """
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
         if match_fields := self._get_match_fields(match_fields=match_fields):
             match_filter = {
                 field_name: getattr(data, field_name, None)
@@ -2868,31 +2918,33 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         else:
             exclude_cols = set(self._pk_attr_names) if self.has_composite_pk else {self.id_attribute}
             match_filter = model_to_dict(data, exclude=exclude_cols)
-        existing = await self.get_one_or_none(
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            bind_group=bind_group,
-            **match_filter,
-        )
-        if not existing:
-            return await self.add(
-                data,
-                auto_commit=auto_commit,
-                auto_expunge=auto_expunge,
-                auto_refresh=auto_refresh,
+        with self._bind_group_context(effective_bind_group):
+            existing = await self.get_one_or_none(
+                load=load,
+                execution_options=execution_options,
+                uniquify=uniquify,
                 bind_group=bind_group,
+                **match_filter,
             )
-        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
+            if not existing:
+                return await self.add(
+                    data,
+                    auto_commit=auto_commit,
+                    auto_expunge=auto_expunge,
+                    auto_refresh=auto_refresh,
+                    bind_group=bind_group,
+                )
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             exclude_cols = set(self._pk_attr_names) if self.has_composite_pk else {self.id_attribute}
             for field_name, new_field_value in model_to_dict(data, exclude=exclude_cols).items():
                 field = getattr(existing, field_name, MISSING)
                 if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                     setattr(existing, field_name, new_field_value)
             instance = await self._attach_to_session(existing, strategy="merge")
+            record_routing_instance_group(self.session, (instance,), effective_bind_group)
             self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             await self._flush_or_commit(auto_commit=auto_commit)
-            with self._bind_group_context(bind_group):
+            with self._bind_group_context(effective_bind_group):
                 await self._refresh(
                     instance,
                     attribute_names=attribute_names,
@@ -2963,6 +3015,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         """
         if not data:
             return []
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
@@ -2995,7 +3048,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 bind_group=bind_group,
             )
 
-        with self._wrap_exceptions(error_messages=error_messages):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             update_columns = self._resolve_upsert_update_columns(data, strategy)
             input_rows: Optional[List[dict[str, Any]]] = None
             if update_columns is not None:
@@ -3030,13 +3083,14 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 load=load,
                 execution_options=execution_options,
                 uniquify=uniquify,
-                bind_group=bind_group,
+                bind_group=effective_bind_group,
                 chunk_size=chunk_size,
             )
             for datum, instance in zip(data, instances):
                 if datum is not instance:
                     for pk_attr in self._pk_attr_names:
                         setattr(datum, pk_attr, getattr(instance, pk_attr))
+            record_routing_instance_group(self.session, instances, effective_bind_group)
             for instance in instances:
                 self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
@@ -3063,7 +3117,8 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
         match_rows = [{field_name: getattr(datum, field_name) for field_name in match_fields} for datum in data]
         queryable_rows = [row for row in match_rows if all(value is not None for value in row.values())]
 
-        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             existing_objs = (
                 await self.get_many(
                     self._build_upsert_match_filter(queryable_rows, match_fields),
@@ -3076,6 +3131,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                 if queryable_rows
                 else []
             )
+            record_routing_instance_group(self.session, existing_objs, effective_bind_group)
             existing_ids = self._get_object_ids(existing_objs=existing_objs)
             hashable_existing_ids: set[PrimaryKeyType] = set()
             unhashable_existing_ids: List[PrimaryKeyType] = []
@@ -3116,6 +3172,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
                         bind_group=bind_group,
                     ),
                 )
+            record_routing_instance_group(self.session, instances, effective_bind_group)
             await self._flush_or_commit(auto_commit=auto_commit)
             self._expunge_many(instances, auto_expunge=auto_expunge)
         return instances

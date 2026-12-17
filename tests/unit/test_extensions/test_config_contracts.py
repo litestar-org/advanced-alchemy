@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -81,6 +82,27 @@ def test_framework_json_serializers_still_dump_custom_objects(serializer_fn: Any
             self.name = "alpha"
 
     assert decode_json(serializer_fn(_Item())) == {"name": "alpha"}
+
+
+@pytest.mark.parametrize(
+    "serializer_fn",
+    [
+        pytest.param(flask_serializer, id="flask"),
+        pytest.param(sanic_serializer, id="sanic"),
+        pytest.param(starlette_serializer, id="starlette"),
+    ],
+)
+def test_framework_json_serializers_dump_dataclass_list_subclass_as_object(serializer_fn: Any) -> None:
+    """Verify framework JSON serializers delegate dataclass list subclasses through schema_dump."""
+
+    @dataclass
+    class _DataclassList(list[int]):
+        total: int = 42
+
+    payload = _DataclassList()
+    payload.append(1)
+
+    assert decode_json(serializer_fn(payload)) == {"total": 42}
 
 
 @pytest.mark.parametrize(

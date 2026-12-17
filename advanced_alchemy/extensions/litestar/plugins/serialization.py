@@ -1,5 +1,6 @@
 import contextlib
 import threading
+from types import MemberDescriptorType
 from typing import TYPE_CHECKING, Any, Optional
 
 from litestar.plugins import InitPluginProtocol, SerializationPlugin
@@ -102,23 +103,24 @@ class SQLAlchemySerializationPlugin(SerializationPlugin, InitPluginProtocol, _sl
         self._type_dto_map: dict[type[DeclarativeBase], type[SQLAlchemyDTO[Any]]] = {}
         self._type_dto_lock = threading.Lock()
 
-    def __getstate__(self) -> tuple[Any, dict[str, Any]]:
+    def __getstate__(self) -> "tuple[Optional[dict[str, Any]], dict[str, Any]]":
         """Serialize plugin state without its synchronization lock."""
         slot_state = {
-            slot: getattr(self, slot)
-            for slot in _slots_base.SlotsBase.__slots__
-            if slot != "_type_dto_lock" and hasattr(self, slot)
+            name: getattr(self, name)
+            for base in type(self).__mro__
+            for name, descriptor in vars(base).items()
+            if isinstance(descriptor, MemberDescriptorType) and name != "_type_dto_lock" and hasattr(self, name)
         }
-        return (getattr(self, "__dict__", None), slot_state)
+        return getattr(self, "__dict__", None), slot_state
 
-    def __setstate__(self, state: tuple[Any, dict[str, Any]]) -> None:
+    def __setstate__(self, state: "tuple[Optional[dict[str, Any]], dict[str, Any]]") -> None:
         """Restore plugin state and create a fresh synchronization lock."""
         dict_state, slot_state = state
         if dict_state is not None:
             for key, value in dict_state.items():
                 setattr(self, key, value)
-        for slot, value in slot_state.items():
-            setattr(self, slot, value)
+        for name, value in slot_state.items():
+            setattr(self, name, value)
         self._type_dto_lock = threading.Lock()
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":

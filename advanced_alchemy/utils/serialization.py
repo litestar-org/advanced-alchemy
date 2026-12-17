@@ -115,6 +115,10 @@ if TYPE_CHECKING:
     from advanced_alchemy.typing import cattrs_structure as structure
     from advanced_alchemy.typing import cattrs_unstructure as unstructure
 
+    _StructType: TypeAlias = Struct
+else:
+    _StructType = "aa_typing.Struct"
+
 __all__ = (
     "ATTRS_INSTALLED",
     "CATTRS_INSTALLED",
@@ -361,7 +365,7 @@ def is_sqlmodel_table_model(v: Any) -> bool:
     return isinstance(v, base_model_cls) and hasattr(type(v), "__mapper__")
 
 
-def is_msgspec_struct(v: Any) -> "TypeGuard[Struct]":
+def is_msgspec_struct(v: Any) -> "TypeGuard[_StructType]":
     """Check if a value is a msgspec struct."""
     return MSGSPEC_INSTALLED and sys.modules.get("msgspec") is not None and isinstance(v, aa_typing.Struct)
 
@@ -444,12 +448,12 @@ def is_pydantic_model_without_field(v: Any, field_name: str) -> TypeGuard[BaseMo
     return is_pydantic_model(v) and not hasattr(v, field_name)
 
 
-def is_msgspec_struct_with_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
+def is_msgspec_struct_with_field(v: Any, field_name: str) -> "TypeGuard[_StructType]":
     """Check if a msgspec struct has a specific field."""
     return is_msgspec_struct(v) and hasattr(v, field_name)
 
 
-def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
+def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[_StructType]":
     """Check if a msgspec struct does not have a specific field."""
     return is_msgspec_struct(v) and not hasattr(v, field_name)
 
@@ -699,7 +703,7 @@ def schema_dump(  # noqa: PLR0911
         return schema_data
     if is_dto_data(data):
         return cast("dict[str, Any]", data.as_builtins())
-    if has_dict_attribute(data):
+    if not isinstance(data, list) and has_dict_attribute(data):
         return data.__dict__
     return cast("ModelT", data)
 
@@ -1401,7 +1405,7 @@ class StandardLibSerializer(BaseJSONSerializer):
 
 
 _SERIALIZER_CACHE_MAX_SIZE: Final[int] = 256
-_serializer_cache: "OrderedDict[frozenset[tuple[type, Callable[[Any], Any]]], JSONSerializer]" = OrderedDict()
+_serializer_cache: "OrderedDict[frozenset[tuple[type, int]], JSONSerializer]" = OrderedDict()
 _default_serializer: "Optional[JSONSerializer]" = None
 
 
@@ -1476,7 +1480,9 @@ def get_serializer(type_encoders: "Optional[TypeEncodersMap]" = None) -> "JSONSe
             return _default_serializer
 
     try:
-        cache_key = frozenset(type_encoders.items())
+        for encoder in type_encoders.values():
+            hash(encoder)
+        cache_key = frozenset((k, id(v)) for k, v in type_encoders.items())
     except TypeError:
         return _create_serializer(type_encoders)
 
