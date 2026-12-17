@@ -32,7 +32,7 @@ pytestmark = [
 @pytest.fixture(
     params=[
         pytest.param("oracle18c_url", id="oracle18c", marks=pytest.mark.xdist_group("oracle18")),
-        pytest.param("oracle23ai_url", id="oracle26ai", marks=pytest.mark.xdist_group("oracle23")),
+        pytest.param("oracle26ai_url", id="oracle26ai", marks=pytest.mark.xdist_group("oracle26")),
     ]
 )
 def oracle_json_url(request: pytest.FixtureRequest) -> str:
