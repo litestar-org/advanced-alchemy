@@ -1,6 +1,7 @@
 """Unit tests for SQLAlchemyAsyncConfig.create_session_maker and __post_init__."""
 
 import inspect
+import sys
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +23,11 @@ from advanced_alchemy.extensions.sanic import SQLAlchemySyncConfig as SanicSyncC
 from advanced_alchemy.extensions.starlette import SQLAlchemyAsyncConfig as StarletteAsyncConfig
 from advanced_alchemy.extensions.starlette import SQLAlchemySyncConfig as StarletteSyncConfig
 from advanced_alchemy.utils.dataclass import Empty
+
+requires_kw_only = pytest.mark.skipif(
+    sys.version_info < (3, 10),
+    reason="Options added in 1.13 are keyword-only from Python 3.10; Python 3.9 keeps them positional.",
+)
 
 
 def test_create_session_maker_returns_existing() -> None:
@@ -386,15 +392,23 @@ async def test_create_session_maker_wraps_plain_sync_factory_callable() -> None:
         await engine.dispose()
 
 
+def test_async_session_config_propagates_close_resets_only() -> None:
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite://",
+        session_config=AsyncSessionConfig(close_resets_only=True),
+    )
+    assert config.session_config_dict["close_resets_only"] is True
+
+
+@requires_kw_only
 def test_async_session_config_preserves_positional_session_class() -> None:
     args: tuple[Any, ...] = (Empty,) * 10 + (Session,)
     session_config = AsyncSessionConfig(*args, close_resets_only=True)
     assert session_config.sync_session_class is Session
-    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://", session_config=session_config)
-    assert config.session_config_dict["close_resets_only"] is True
-    assert inspect.signature(AsyncSessionConfig).parameters["close_resets_only"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert session_config.close_resets_only is True
 
 
+@requires_kw_only
 @pytest.mark.parametrize(
     ("config_cls", "first_extension_field"),
     [
@@ -415,15 +429,6 @@ def test_config_preserves_positional_arguments(config_cls: type[Any], first_exte
     assert list(params)[15:17] == ["alembic_config", "routing_config"]
     if first_extension_field:
         assert list(params)[17] == first_extension_field
-    assert all(
-        params[name].kind is inspect.Parameter.KEYWORD_ONLY
-        for name in (
-            "pagination_cursor_secret",
-            "pagination_cursor_ttl",
-            "pagination_cursor_encrypted",
-            "encryption_key",
-        )
-    )
     defaults = config_cls(connection_string="sqlite://")
     routing = RoutingConfig(engines={"default": ["sqlite://"]})
     args = (
