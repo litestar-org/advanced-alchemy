@@ -28,6 +28,12 @@
           ``AsyncSessionConfig``. The routing session maker supplies its own class.
           Flush pending changes in their original group before switching writers,
           or use separate sessions for each group.
+        - On Python 3.10 and later, ``close_resets_only``, ``pagination_cursor_secret``,
+          ``pagination_cursor_ttl``, ``pagination_cursor_encrypted``, and ``encryption_key``
+          are keyword-only, so existing positional configuration calls keep working.
+          Python 3.9 has no keyword-only dataclass fields. There, pass
+          ``sync_session_class``, ``alembic_config``, ``routing_config``, and framework
+          options by keyword.
         - On CockroachDB, use ``OnConflictUpsert.create_upsert()`` or
           ``create_upsert_many()`` for ``ON CONFLICT``. The ``MERGE`` builders
           now raise ``NotImplementedError`` for this dialect.

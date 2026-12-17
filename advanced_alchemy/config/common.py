@@ -1,10 +1,8 @@
 import copy
-import functools
-import inspect
 import math
 import os
 import sys
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
@@ -73,41 +71,8 @@ SessionMakerT = TypeVar("SessionMakerT", bound="Union[sessionmaker[Session], asy
 """
 
 
-if sys.version_info >= (3, 10):
-    _ConfigMeta = type
-else:
-    from abc import ABCMeta
-
-    class _ConfigMeta(ABCMeta):
-        """Keep new options keyword-only in inherited dataclass constructors on Python 3.9."""
-
-        def __setattr__(cls, name: str, value: Any) -> None:
-            if name == "__init__" and callable(value):
-                value = cls._keyword_only_init(value)
-            super().__setattr__(name, value)
-
-        def _keyword_only_init(cls, init: Callable[..., Any]) -> Callable[..., Any]:
-            if not is_dataclass(cls):
-                return init
-            names = {f.name for f in fields(cls) if f.metadata.get("kw_only")}
-            original = inspect.signature(init)
-            params = original.parameters.values()
-            positional = [p for p in params if p.name not in names]
-            keywords = [p.replace(kind=inspect.Parameter.KEYWORD_ONLY) for p in params if p.name in names]
-            if not keywords:
-                return init
-            signature = original.replace(parameters=[*positional, *keywords])
-
-            @functools.wraps(init)
-            def initialize(*args: Any, **kwargs: Any) -> None:
-                init(**signature.bind(*args, **kwargs).arguments)
-
-            setattr(initialize, "__signature__", signature)
-            return initialize
-
-
 @dataclass
-class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT], metaclass=_ConfigMeta):
+class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT]):
     """SQLAlchemy async session config.
 
     Types:
@@ -160,11 +125,11 @@ class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT], metaclass=_C
         """When ``True``, :meth:`Session.close() <sqlalchemy.orm.Session.close>` resets session state so the session
         instance can be reused; when ``False``, closing prevents further transactions on that instance."""
     else:
-        close_resets_only: "Union[bool, EmptyType]" = field(default=Empty, metadata={"kw_only": True})
+        close_resets_only: "Union[bool, EmptyType]" = Empty
 
 
 @dataclass(repr=False)
-class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT], metaclass=_ConfigMeta):
+class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
     """Common SQLAlchemy Configuration.
 
     Types:
@@ -284,14 +249,10 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT], metacla
         Excluded from ``repr(config)`` so secrets are never written to logs.
         """
     else:
-        pagination_cursor_secret: "Union[str, bytes, None]" = field(
-            default=None, repr=False, metadata={"kw_only": True}
-        )
-        pagination_cursor_ttl: "Union[float, timedelta, None]" = field(default=None, metadata={"kw_only": True})
-        pagination_cursor_encrypted: "Optional[bool]" = field(default=None, metadata={"kw_only": True})
-        encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(
-            default=None, repr=False, metadata={"kw_only": True}
-        )
+        pagination_cursor_secret: "Union[str, bytes, None]" = field(default=None, repr=False)
+        pagination_cursor_ttl: "Union[float, timedelta, None]" = None
+        pagination_cursor_encrypted: "Optional[bool]" = None
+        encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(default=None, repr=False)
     _SESSION_SCOPE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
     """Internal counter for ensuring unique identification of session scope keys in the class."""
     _ENGINE_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
