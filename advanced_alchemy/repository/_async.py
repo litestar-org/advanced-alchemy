@@ -3738,9 +3738,7 @@ class SQLAlchemyAsyncQueryRepository:
             dialect_name=self._dialect.name,
             wrap_exceptions=self.wrap_exceptions,
         ):
-            statement = statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True).order_by(
-                None,
-            )
+            statement = self._get_count_stmt(statement)
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
             execution_options = {"bind_group": bind_group} if bind_group else None
             results = await self.execute(statement, execution_options=execution_options)
@@ -3833,7 +3831,12 @@ class SQLAlchemyAsyncQueryRepository:
 
     @staticmethod
     def _get_count_stmt(statement: Select[Any]) -> Select[Any]:
-        return statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True).order_by(None)  # pyright: ignore[reportUnknownVariable]
+        return (
+            statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True)
+            .limit(None)
+            .offset(None)
+            .order_by(None)
+        )
 
     async def _get_many_and_count_basic(
         self,
