@@ -17,7 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from advanced_alchemy.operations import OnConflictUpsert
-from tests.integration.helpers import async_clean_tables, clean_tables, get_worker_id
+from tests.integration.helpers import (
+    ASYNC_ENGINE_PARAMS,
+    SYNC_ENGINE_PARAMS,
+    async_clean_tables,
+    clean_tables,
+    get_worker_id,
+)
 
 if TYPE_CHECKING:
     from pytest import FixtureRequest
@@ -345,84 +351,7 @@ def updated_values() -> dict[str, Any]:
     }
 
 
-@pytest.fixture(
-    params=[
-        # Sync engines
-        pytest.param(
-            "sqlite_engine",
-            marks=[pytest.mark.sqlite, pytest.mark.integration, pytest.mark.xdist_group("sqlite")],
-        ),
-        pytest.param(
-            "duckdb_engine",
-            marks=[pytest.mark.duckdb, pytest.mark.integration, pytest.mark.xdist_group("duckdb")],
-        ),
-        pytest.param(
-            "psycopg_engine",
-            marks=[pytest.mark.psycopg_sync, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
-        ),
-        pytest.param(
-            "mssql_engine",
-            marks=[pytest.mark.mssql_sync, pytest.mark.integration, pytest.mark.xdist_group("mssql")],
-        ),
-        pytest.param(
-            "oracle18c_engine",
-            marks=[pytest.mark.oracledb_sync, pytest.mark.integration, pytest.mark.xdist_group("oracle18")],
-        ),
-        pytest.param(
-            "oracle23ai_engine",
-            marks=[pytest.mark.oracledb_sync, pytest.mark.integration, pytest.mark.xdist_group("oracle23")],
-        ),
-        pytest.param(
-            "cockroachdb_engine",
-            marks=[pytest.mark.cockroachdb_sync, pytest.mark.integration, pytest.mark.xdist_group("cockroachdb")],
-        ),
-        pytest.param(
-            "spanner_engine",
-            marks=[pytest.mark.spanner, pytest.mark.integration, pytest.mark.xdist_group("spanner")],
-        ),
-        pytest.param(
-            "mock_sync_engine",
-            marks=[pytest.mark.mock_sync, pytest.mark.integration, pytest.mark.xdist_group("mock")],
-        ),
-        # Async engines
-        pytest.param(
-            "aiosqlite_engine",
-            marks=[pytest.mark.aiosqlite, pytest.mark.integration, pytest.mark.xdist_group("sqlite")],
-        ),
-        pytest.param(
-            "asyncmy_engine",
-            marks=[pytest.mark.asyncmy, pytest.mark.integration, pytest.mark.xdist_group("mysql")],
-        ),
-        pytest.param(
-            "asyncpg_engine",
-            marks=[pytest.mark.asyncpg, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
-        ),
-        pytest.param(
-            "psycopg_async_engine",
-            marks=[pytest.mark.psycopg_async, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
-        ),
-        pytest.param(
-            "cockroachdb_async_engine",
-            marks=[pytest.mark.cockroachdb_async, pytest.mark.integration, pytest.mark.xdist_group("cockroachdb")],
-        ),
-        pytest.param(
-            "mssql_async_engine",
-            marks=[pytest.mark.mssql_async, pytest.mark.integration, pytest.mark.xdist_group("mssql")],
-        ),
-        pytest.param(
-            "oracle18c_async_engine",
-            marks=[pytest.mark.oracledb_async, pytest.mark.integration, pytest.mark.xdist_group("oracle18")],
-        ),
-        pytest.param(
-            "oracle23ai_async_engine",
-            marks=[pytest.mark.oracledb_async, pytest.mark.integration, pytest.mark.xdist_group("oracle23")],
-        ),
-        pytest.param(
-            "mock_async_engine",
-            marks=[pytest.mark.mock_async, pytest.mark.integration, pytest.mark.xdist_group("mock")],
-        ),
-    ]
-)
+@pytest.fixture(params=[*SYNC_ENGINE_PARAMS, *ASYNC_ENGINE_PARAMS])
 def any_engine(request: FixtureRequest) -> Engine | AsyncEngine:
     """Return any available engine for testing.
 

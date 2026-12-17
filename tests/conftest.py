@@ -23,7 +23,6 @@ from advanced_alchemy.routing import reset_routing_context
 from advanced_alchemy.types import set_default_encryption_key
 from advanced_alchemy.types.file_object.registry import DEFAULT_BACKEND, storages
 
-os.environ.setdefault("SPANNER_DISABLE_BUILTIN_METRICS", "true")
 os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 
@@ -47,33 +46,10 @@ def reset_global_alchemy_state() -> Generator[None, None, None]:
     _reset_global_state()
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register custom command-line options for the test suite."""
-    parser.addoption(
-        "--use-embedded-postgres",
-        action="store_true",
-        default=False,
-        help="Run PostgreSQL integration tests against embedded PostgreSQL instead of Docker.",
-    )
-
-
 @pytest.fixture(autouse=True, scope="session")
 def configure_logging() -> None:
     """Configure logging levels to suppress verbose database output."""
     logging.getLogger().setLevel(logging.WARNING)
-
-    spanner_loggers = (
-        "projects.emulator-test-project.instances.emulator-test-instance.databases.emulator-test-database",
-        "google.cloud.spanner_v1.session",
-        "google.cloud.spanner_v1",
-        "google.cloud.spanner",
-        "google.cloud.spanner_dbapi",
-        "google.cloud.spanner_dbapi.connection",
-        "google.cloud.spanner_dbapi.cursor",
-        "database_sessions_manager",
-    )
-    for logger_name in spanner_loggers:
-        logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
 @pytest.fixture(scope="session")
