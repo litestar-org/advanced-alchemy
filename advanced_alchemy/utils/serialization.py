@@ -61,7 +61,7 @@ from typing import (
 )
 from uuid import UUID
 
-from sqlalchemy import RowMapping
+from sqlalchemy import Row, RowMapping
 from typing_extensions import TypeAlias, TypeGuard
 
 import advanced_alchemy.typing as aa_typing
@@ -84,8 +84,6 @@ from advanced_alchemy.utils.dataclass import is_dataclass_instance
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from sqlalchemy.engine.row import Row
 
     from advanced_alchemy.filters import StatementFilter
     from advanced_alchemy.repository.typing import ModelT
@@ -696,7 +694,9 @@ def schema_dump(  # noqa: PLR0911
     if is_dict(data):
         return data
     if is_row_mapping(data):
-        return dict(data)
+        return {k if type(k) is str else str(k): v for k, v in data.items()}
+    if isinstance(data, Row):
+        return {k if type(k) is str else str(k): v for k, v in data._mapping.items()}  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
     if is_sqlmodel_table_model(data):
         return cast("ModelT", data)
     if (schema_data := _dump_schema_model(data, dump_config)) is not None:

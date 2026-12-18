@@ -14,9 +14,8 @@
           preserve microseconds or ``DateTimeUTC(fsp=0)`` to keep whole-second
           precision and silence the warning (``fsp=6`` becomes the default in 2.0).
         - :attr:`~advanced_alchemy.extensions.litestar.store.StoreModelMixin.expires_at`
-          is now nullable so non-expiring entries store ``NULL`` instead of
-          ``datetime.max``; alter existing ``NOT NULL`` columns before storing
-          entries without an expiration.
+          is now nullable so non-expiring entries store ``NULL``; alter existing
+          ``NOT NULL`` columns before storing entries without an expiration.
         - On Oracle, ``GUID(binary=False)`` now uses ``CHAR(32)`` instead of
           ``RAW(16)``. Use ``GUID(binary=True)`` to keep existing binary columns.
           To switch to text, migrate the stored values and referencing keys together.
@@ -84,10 +83,10 @@
         on returning ``update_many`` calls and propagates execution options across
         all ``_execute_upsert_chunk`` branches. Adds ``_static_cache_key``
         properties on ``PasswordHash`` and ``OneTimeCode`` covering built-in
-        ``pwdlib`` hashers, bound ``__slots__`` on custom backends, and
-        ``cache_ok = True`` subclass attributes (returning ``NO_CACHE`` for custom
-        ``pwdlib`` hashers), and removes deprecated ``future=True`` from Alembic
-        ``env.py`` templates.
+        hashers, stateless custom backends, and ``cache_ok = True`` subclass
+        attributes (returning ``NO_CACHE`` for custom ``pwdlib`` hashers and
+        stateful custom backends), and removes deprecated ``future=True`` from
+        Alembic ``env.py`` templates.
 
     .. change:: add SECRET_KEY fallback, session config options, and mssql-python extra
         :type: feature
@@ -237,9 +236,9 @@
         IPython install discoverability in ``alchemy shell``.
         Upgrade note: :attr:`~advanced_alchemy.extensions.litestar.store.StoreModelMixin.expires_at`
         is now ``Optional[datetime.datetime]`` (``nullable=True``) so entries without an
-        expiration store ``NULL`` instead of ``datetime.max``; existing tables with
-        ``NOT NULL`` ``expires_at`` columns should be altered to allow ``NULL`` before
-        storing non-expiring entries.
+        expiration store ``NULL``; existing tables with ``NOT NULL`` ``expires_at``
+        columns should be altered to allow ``NULL`` before storing non-expiring
+        entries.
 
     .. change:: propagate autocommit failures in Starlette and Litestar and unify extension helpers
         :type: bugfix

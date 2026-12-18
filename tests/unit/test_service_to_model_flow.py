@@ -20,15 +20,17 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
-from sqlalchemy import String, create_engine, select
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, select
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, Session, mapped_column
 from sqlalchemy.pool import StaticPool
 from typing_extensions import TypedDict
 
+import advanced_alchemy.service._util as service_util
 from advanced_alchemy.base import UUIDAuditBase
-from advanced_alchemy.exceptions import AdvancedAlchemyError, IntegrityError
+from advanced_alchemy.exceptions import AdvancedAlchemyError, ImproperConfigurationError, IntegrityError
+from advanced_alchemy.filters import CursorFilter
 from advanced_alchemy.repository import (
     SQLAlchemyAsyncRepository,
     SQLAlchemyAsyncRepositoryProtocol,
@@ -48,6 +50,7 @@ from advanced_alchemy.repository.memory import (
 )
 from advanced_alchemy.repository.typing import PrimaryKeyType
 from advanced_alchemy.service import (
+    OffsetPagination,
     ResultConverter,
     SchemaDumpConfig,
     SQLAlchemyAsyncRepositoryReadService,
@@ -1679,6 +1682,152 @@ def test_to_schema_msgspec_temporal_enum_and_uuid_utils() -> None:
         )
         assert uuid_converted.raw_uid == UUIDUtils(uid_hex)
         assert uuid_converted.from_std == UUIDUtils(uid_hex)
+
+
+class _TDRowItem(TypedDict):
+    id: int
+    title: str
+
+
+@dataclass
+class _DCRowItem:
+    id: int
+    title: str
+
+
+def _make_sample_rows() -> tuple[Any, list[Any]]:
+    """Create a real SQLAlchemy single ``Row`` and multi-row ``Sequence[Row]``."""
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool)
+    metadata = MetaData()
+    table = Table(
+        "row_schema_items",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("title", String(100), nullable=False),
+    )
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(table.insert(), [{"id": 1, "title": "first"}, {"id": 2, "title": "second"}])
+            single_row = conn.execute(select(table.c.id, table.c.title).where(table.c.id == 1)).one()
+            all_rows = list(conn.execute(select(table.c.id, table.c.title).order_by(table.c.id)).all())
+        return single_row, all_rows
+    finally:
+        engine.dispose()
+
+
+def test_to_schema_single_row_without_schema_type_and_cursor_guard() -> None:
+    """Verify a single SQLAlchemy ``Row`` is not paginated as a sequence of column values."""
+    single_row, all_rows = _make_sample_rows()
+    converter = ResultConverter()
+
+    assert converter.to_schema(single_row) is single_row
+
+    page = converter.to_schema(all_rows, total=2)
+    assert isinstance(page, OffsetPagination)
+    assert list(page.items) == all_rows
+    assert page.total == 2
+
+    cursor_filter = CursorFilter(keys=[("id", "asc")], limit=1)
+    assert converter.to_schema(single_row, filters=[cursor_filter]) is single_row
+    with pytest.raises(ImproperConfigurationError, match="requires a sequence of rows"):
+        converter.to_schema(single_row, filters=[cursor_filter], pagination_type="cursor")
+
+
+@pytest.mark.parametrize(
+    "backend_kind",
+    [
+        "dataclass_with_msgspec",
+        "dataclass_without_msgspec",
+        pytest.param("typeddict", marks=pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")),
+        pytest.param("msgspec", marks=pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")),
+        pytest.param("pydantic", marks=pytest.mark.skipif(not PYDANTIC_INSTALLED, reason="pydantic not installed")),
+        pytest.param(
+            "pydantic_dataclass",
+            marks=pytest.mark.skipif(not PYDANTIC_INSTALLED, reason="pydantic not installed"),
+        ),
+        pytest.param("attrs_cattrs", marks=pytest.mark.skipif(not ATTRS_INSTALLED, reason="attrs not installed")),
+        pytest.param("attrs_plain", marks=pytest.mark.skipif(not ATTRS_INSTALLED, reason="attrs not installed")),
+    ],
+)
+def test_to_schema_converts_single_row_and_row_sequence(
+    backend_kind: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify single ``Row`` and ``Sequence[Row]`` convert across every supported schema backend."""
+    single_row, all_rows = _make_sample_rows()
+    converter = ResultConverter()
+
+    schema_type: Any
+    expected_one: Any
+    expected_two: Any
+
+    if backend_kind == "dataclass_with_msgspec":
+        schema_type = _DCRowItem
+        expected_one = _DCRowItem(id=1, title="first")
+        expected_two = _DCRowItem(id=2, title="second")
+    elif backend_kind == "dataclass_without_msgspec":
+        monkeypatch.setattr(service_util, "MSGSPEC_INSTALLED", False)
+        schema_type = _DCRowItem
+        expected_one = _DCRowItem(id=1, title="first")
+        expected_two = _DCRowItem(id=2, title="second")
+    elif backend_kind == "typeddict":
+        schema_type = _TDRowItem
+        expected_one = {"id": 1, "title": "first"}
+        expected_two = {"id": 2, "title": "second"}
+    elif backend_kind == "msgspec":
+        import msgspec
+
+        class _StructRowItem(msgspec.Struct):
+            id: int
+            title: str
+
+        schema_type = _StructRowItem
+        expected_one = _StructRowItem(id=1, title="first")
+        expected_two = _StructRowItem(id=2, title="second")
+    elif backend_kind == "pydantic":
+        from pydantic import BaseModel
+
+        class _PydanticRowItem(BaseModel):
+            id: int
+            title: str
+
+        schema_type = _PydanticRowItem
+        expected_one = _PydanticRowItem(id=1, title="first")
+        expected_two = _PydanticRowItem(id=2, title="second")
+    elif backend_kind == "pydantic_dataclass":
+        from pydantic.dataclasses import dataclass as pydantic_dataclass
+
+        @pydantic_dataclass
+        class _PydanticDCRowItem:
+            id: int
+            title: str
+
+        schema_type = _PydanticDCRowItem
+        expected_one = _PydanticDCRowItem(id=1, title="first")
+        expected_two = _PydanticDCRowItem(id=2, title="second")
+    else:
+        import attrs
+
+        if backend_kind == "attrs_plain":
+            monkeypatch.setattr(service_util, "CATTRS_INSTALLED", False)
+
+        @attrs.define
+        class _AttrsRowItem:
+            id: int
+            title: str
+
+        schema_type = _AttrsRowItem
+        expected_one = _AttrsRowItem(id=1, title="first")
+        expected_two = _AttrsRowItem(id=2, title="second")
+
+    assert converter.to_schema(single_row, schema_type=schema_type) == expected_one
+    assert converter.to_schema(single_row._mapping, schema_type=schema_type) == expected_one
+
+    page = converter.to_schema(all_rows, total=2, schema_type=schema_type)
+    assert isinstance(page, OffsetPagination)
+    assert list(page.items) == [expected_one, expected_two]
+    assert page.total == 2
 
 
 class _TDBook(TypedDict):

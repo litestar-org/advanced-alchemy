@@ -1,7 +1,12 @@
 """Unit tests for the OneTimeCode column type and its lifecycle."""
 
-import pytest
+from typing import Any
 
+import pytest
+from sqlalchemy.sql.cache_key import NO_CACHE
+
+from advanced_alchemy.types import OneTimeCode
+from advanced_alchemy.types.password_hash.base import HashingBackend
 from advanced_alchemy.typing import ARGON2_INSTALLED
 
 
@@ -114,3 +119,57 @@ def test_one_time_code_static_cache_key() -> None:
     assert base._static_cache_key != diff_backend._static_cache_key
     assert NoCacheOneTimeCode(backend=Argon2Hasher(time_cost=1))._static_cache_key is NO_CACHE
     assert "_static_cache_key" not in base.__dict__
+
+
+class _StatelessOTPBackend(HashingBackend):
+    def hash(self, value: Any) -> str:
+        return str(value)
+
+    def verify(self, plain: Any, hashed: str) -> bool:
+        return str(plain) == hashed
+
+    def needs_rehash(self, hashed: str) -> bool:
+        return False
+
+    def compare_expression(self, column: Any, plain: Any) -> Any:
+        raise NotImplementedError
+
+
+class _PepperedOTPDictBackend(_StatelessOTPBackend):
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
+
+
+class _PepperedOTPSlottedBackend(_StatelessOTPBackend):
+    __slots__ = ("pepper",)
+
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
+
+
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        lambda: _PepperedOTPDictBackend("otp-secret-pepper"),
+        lambda: _PepperedOTPSlottedBackend("otp-secret-pepper"),
+    ],
+)
+def test_one_time_code_static_cache_key_stateful_custom_backend_returns_no_cache(
+    backend_factory: Any,
+) -> None:
+    """Verify ``OneTimeCode`` returns ``NO_CACHE`` for stateful custom backends so secrets never leak."""
+    key = OneTimeCode(backend=backend_factory())._static_cache_key
+    assert key is NO_CACHE
+    assert "otp-secret-pepper" not in repr(key)
+
+
+def test_one_time_code_static_cache_key_stateless_custom_backend_caches() -> None:
+    """Verify ``OneTimeCode`` caches stateless custom backends distinctly."""
+    first = OneTimeCode(backend=_StatelessOTPBackend(), ttl_seconds=600)._static_cache_key
+    second = OneTimeCode(backend=_StatelessOTPBackend(), ttl_seconds=600)._static_cache_key
+    other = OneTimeCode(backend=_StatelessOTPBackend(), ttl_seconds=300)._static_cache_key
+
+    assert first is not NO_CACHE
+    assert first == second
+    assert hash(first) == hash(second)
+    assert first != other

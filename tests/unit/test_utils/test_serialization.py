@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, select
 
 import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.typing import (
@@ -1736,3 +1737,25 @@ assert typing.get_args(hints["return"]) == (aa_typing.Struct,)
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_schema_dump_sqlalchemy_row_returns_mapping_dict() -> None:
+    """Verify ``schema_dump`` converts a SQLAlchemy ``Row`` into a plain dictionary."""
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    table = Table(
+        "dump_row_items",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("title", String(100), nullable=False),
+    )
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(table.insert(), [{"id": 1, "title": "first"}])
+            row = conn.execute(select(table.c.id, table.c.title)).one()
+            dumped = schema_dump(row)
+        assert type(dumped) is dict
+        assert dumped == {"id": 1, "title": "first"}
+    finally:
+        engine.dispose()

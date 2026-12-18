@@ -1,7 +1,11 @@
 """Unit tests for the password-hash backends: facade flags, guards, and rehash-on-verify."""
 
-import pytest
+from typing import Any
 
+import pytest
+from sqlalchemy.sql.cache_key import NO_CACHE
+
+from advanced_alchemy.types.password_hash.base import HashingBackend, PasswordHash
 from advanced_alchemy.typing import ARGON2_INSTALLED, BCRYPT_INSTALLED, PASSLIB_INSTALLED, PWDLIB_INSTALLED
 
 
@@ -356,78 +360,71 @@ def test_password_hash_static_cache_key_pwdlib() -> None:
     assert PasswordHash(backend=PwdlibHasher(_PepperedHasher("p1")))._static_cache_key is NO_CACHE
 
 
-def test_password_hash_static_cache_key_custom_mutable_backend_returns_no_cache() -> None:
-    from typing import Any
+class _StatelessCustomBackend(HashingBackend):
+    def hash(self, value: Any) -> str:
+        return str(value)
 
-    from sqlalchemy.sql.cache_key import NO_CACHE
+    def verify(self, plain: Any, hashed: str) -> bool:
+        return str(plain) == hashed
 
-    from advanced_alchemy.types.password_hash.base import HashingBackend, PasswordHash
+    def needs_rehash(self, hashed: str) -> bool:
+        return False
 
-    class MutableBackend(HashingBackend):
-        def __init__(self) -> None:
-            self.state: dict[str, Any] = {"dynamic": 1}
-
-        def hash(self, value: Any) -> str:
-            return str(value)
-
-        def verify(self, plain: Any, hashed: str) -> bool:
-            return str(plain) == hashed
-
-        def needs_rehash(self, hashed: str) -> bool:
-            return False
-
-        def compare_expression(self, column: Any, plain: Any) -> Any:
-            raise NotImplementedError
-
-    class StatelessBackend(HashingBackend):
-        def hash(self, value: Any) -> str:
-            return str(value)
-
-        def verify(self, plain: Any, hashed: str) -> bool:
-            return str(plain) == hashed
-
-        def needs_rehash(self, hashed: str) -> bool:
-            return False
-
-        def compare_expression(self, column: Any, plain: Any) -> Any:
-            raise NotImplementedError
-
-    assert PasswordHash(backend=MutableBackend())._static_cache_key is NO_CACHE
-    assert hash(PasswordHash(backend=StatelessBackend())._static_cache_key) == hash(
-        PasswordHash(backend=StatelessBackend())._static_cache_key
-    )
+    def compare_expression(self, column: Any, plain: Any) -> Any:
+        raise NotImplementedError
 
 
-def test_password_hash_static_cache_key_slotted_backend_and_subclass_attrs() -> None:
-    from typing import Any
+class _PepperedDictBackend(_StatelessCustomBackend):
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
 
-    from sqlalchemy.sql.cache_key import NO_CACHE
 
-    from advanced_alchemy.types.password_hash.base import HashingBackend, PasswordHash
+class _MutableStateBackend(_StatelessCustomBackend):
+    def __init__(self) -> None:
+        self.state: dict[str, Any] = {"dynamic": 1}
 
-    class SlottedBackend(HashingBackend):
-        __slots__ = ("rounds",)
 
-        def __init__(self, rounds: int) -> None:
-            self.rounds = rounds
+class _SlottedPepperedBackend(_StatelessCustomBackend):
+    __slots__ = ("pepper",)
 
-        def hash(self, value: Any) -> str:
-            return str(value)
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
 
-        def verify(self, plain: Any, hashed: str) -> bool:
-            return str(plain) == hashed
 
-        def needs_rehash(self, hashed: str) -> bool:
-            return False
+class _MangledSlottedPepperedBackend(_StatelessCustomBackend):
+    __slots__ = ("__pepper",)
 
-        def compare_expression(self, column: Any, plain: Any) -> Any:
-            raise NotImplementedError
+    def __init__(self, pepper: str) -> None:
+        self.__pepper = pepper
 
-    class MutableSlottedBackend:
-        __slots__ = ("state",)
 
-        def __init__(self) -> None:
-            self.state: dict[str, int] = {"a": 1}
+class _UnboundSlottedBackend(_StatelessCustomBackend):
+    __slots__ = ("optional_slot",)
+
+
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        lambda: _PepperedDictBackend("top-secret-pepper"),
+        _MutableStateBackend,
+        lambda: _SlottedPepperedBackend("top-secret-pepper"),
+        lambda: _MangledSlottedPepperedBackend("top-secret-pepper"),
+    ],
+)
+def test_password_hash_static_cache_key_stateful_custom_backend_returns_no_cache(
+    backend_factory: Any,
+) -> None:
+    """Verify stateful custom backends return ``NO_CACHE`` so backend secrets never enter cache keys."""
+    key = PasswordHash(backend=backend_factory())._static_cache_key
+    assert key is NO_CACHE
+    assert "top-secret-pepper" not in repr(key)
+
+
+@pytest.mark.parametrize("backend_cls", [_StatelessCustomBackend, _UnboundSlottedBackend])
+def test_password_hash_static_cache_key_stateless_custom_backend_and_subclass_attrs(
+    backend_cls: type[HashingBackend],
+) -> None:
+    """Verify stateless custom backends and ``cache_ok = True`` subclasses produce distinct cacheable keys."""
 
     class CustomPasswordHash(PasswordHash):
         cache_ok = True
@@ -436,13 +433,14 @@ def test_password_hash_static_cache_key_slotted_backend_and_subclass_attrs() -> 
             self.tag = tag
             super().__init__(backend=backend)
 
-    a = PasswordHash(backend=SlottedBackend(4))
-    b = PasswordHash(backend=SlottedBackend(8))
-    assert a._static_cache_key is not NO_CACHE
-    assert a._static_cache_key != b._static_cache_key
-    assert PasswordHash(backend=MutableSlottedBackend())._static_cache_key is NO_CACHE  # type: ignore[arg-type]
+    first = PasswordHash(backend=backend_cls())._static_cache_key
+    second = PasswordHash(backend=backend_cls())._static_cache_key
+    assert first is not NO_CACHE
+    assert first == second
+    assert hash(first) == hash(second)
 
-    sub_a = CustomPasswordHash(SlottedBackend(4), tag="a")
-    sub_b = CustomPasswordHash(SlottedBackend(4), tag="b")
-    assert sub_a._static_cache_key is not NO_CACHE
-    assert sub_a._static_cache_key != sub_b._static_cache_key
+    sub_a = CustomPasswordHash(backend_cls(), tag="a")._static_cache_key
+    sub_b = CustomPasswordHash(backend_cls(), tag="b")._static_cache_key
+    assert sub_a is not NO_CACHE
+    assert sub_b is not NO_CACHE
+    assert sub_a != sub_b
