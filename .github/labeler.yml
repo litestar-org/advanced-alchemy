@@ -34,31 +34,25 @@ labels:
     sync: true
     matcher:
       files:
-        any: ['test/unit/*', 'test/unit/**/*', 'tests/*.py', 'tests/fixtures/**/*']
+        any: ['tests/unit/**/*', 'tests/conftest.py', 'tests/helpers.py', 'tests/fixtures/**/*']
 
   - label: 'area/integration-tests'
     sync: true
     matcher:
       files:
-        any: ['test/integration/*', 'test/integration/**/*']
+        any: ['tests/integration/**/*']
 
   - label: 'area/example-apps'
     sync: true
     matcher:
       files:
-        any: ['examples/**/*', 'examples/**/*']
-
-  - label: 'area/docs'
-    sync: true
-    matcher:
-      files:
-        any: ['docs/*', 'docs/**/*', '**/*.rst', '**/*.md']
+        any: ['examples/**/*']
 
   - label: 'area/ci'
     sync: true
     matcher:
       files:
-        any: ['.github/**/*', 'codecov.yml', 'pre-commit-config.yaml', 'sonar-project.properties', '*.yaml', '*.yml']
+        any: ['.github/**/*', 'codecov.yml', '.pre-commit-config.yaml', 'sonar-project.properties', '*.yaml', '*.yml']
 
   - label: 'area/dependencies'
     sync: true
@@ -89,7 +83,7 @@ labels:
   - label: 'area/filters'
     sync: true
     matcher:
-      files: ['advanced_alchemy/filters/**']
+      files: ['advanced_alchemy/filters/**/*']
 
   - label: 'area/operations'
     sync: true
@@ -114,17 +108,17 @@ labels:
   - label: 'area/flask'
     sync: true
     matcher:
-      files: ['advanced_alchemy/extensions/flask/**/*','advanced_alchemy/extensions/flask.py']
+      files: ['advanced_alchemy/extensions/flask/**/*']
 
   - label: 'area/sanic'
     sync: true
     matcher:
-      files: ['advanced_alchemy/extensions/sanic/**/*','advanced_alchemy/extensions/sanic.py']
+      files: ['advanced_alchemy/extensions/sanic/**/*']
 
   - label: 'area/fastapi'
     sync: true
     matcher:
-      files: ['advanced_alchemy/extensions/starlette/**/*','advanced_alchemy/extensions/starlette.py']
+      files: ['advanced_alchemy/extensions/fastapi/**/*', 'advanced_alchemy/extensions/starlette/**/*']
 
   - label: 'area/litestar'
     sync: true
@@ -156,7 +150,7 @@ labels:
     matcher:
       files:
         count:
-          gte: 10
+          gte: 11
           lte: 25
 
   - label: 'size: large'
@@ -169,6 +163,6 @@ labels:
 # -- Merge Checks --------------------------------------------------------------
 checks:
   - context: 'No Merge check'
-    description: "Disable merging when 'do not merge' label is set"
+    description: "Disable merging when 'don't merge' label is set"
     labels:
-      none: ['do not merge']
+      none: ["don't merge"]
