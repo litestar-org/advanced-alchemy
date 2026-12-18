@@ -357,32 +357,23 @@ def _extract_attr_key(obj: Any, attr_names: tuple[str, ...]) -> Any:
 
 
 def _custom_backend_cache_key(backend: object, backend_cls: type[object]) -> Any:
-    attrs: dict[str, object] = {}
+    """Return a cache key only for stateless custom backends so instance secrets never enter cache keys."""
     with contextlib.suppress(TypeError):
-        attrs.update(vars(backend))
+        if vars(backend):
+            return NO_CACHE
     for cls in backend_cls.__mro__:
         raw_slots = cls.__dict__.get("__slots__")
         if raw_slots is None:
             continue
         slot_names: tuple[str, ...] = (raw_slots,) if isinstance(raw_slots, str) else tuple(raw_slots)
         for slot_name in slot_names:
-            if slot_name in ("__dict__", "__weakref__") or slot_name in attrs:
+            if slot_name in ("__dict__", "__weakref__"):
                 continue
             attr_name = (
                 f"_{cls.__name__.lstrip('_')}{slot_name}"
                 if slot_name.startswith("__") and not slot_name.endswith("__")
                 else slot_name
             )
-            try:
-                attrs[attr_name] = getattr(backend, attr_name)
-            except AttributeError:
-                continue
-    if not attrs:
-        return (backend_cls,)
-    frozen_pairs: list[tuple[str, Any]] = []
-    for name, value in sorted(attrs.items()):
-        frozen = _freeze_cache_value(value, allow_containers=False)
-        if frozen is _UNHASHABLE:
-            return NO_CACHE
-        frozen_pairs.append((name, frozen))
-    return (backend_cls, *frozen_pairs)
+            if hasattr(backend, attr_name):
+                return NO_CACHE
+    return (backend_cls,)
