@@ -1,48 +1,203 @@
+# Labels pull requests and updates the "No Merge check" commit status.
+# Runs via workflow_run after "Lint PR Title" finishes (instead of pull_request_target)
+# so it keeps write permissions on fork PRs without enabling pull_request_target or
+# checking out untrusted pull request code.
 name: "Pull Request Labeler"
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows:
+      - "Lint PR Title"
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to label"
+        required: true
+        type: string
+
+concurrency:
+  group: pr-labeler-${{ github.event.workflow_run.head_sha || github.event.inputs.pr_number || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
 
 jobs:
-  apply-labels:
-    permissions:
-      contents: read
-      pull-requests: write
-      checks: write
-      statuses: write
+  label:
+    name: Apply PR labels
     runs-on: ubuntu-latest
     steps:
-    - uses: fuxingloh/multi-labeler@v5
-      with:
-        github-token: "${{ secrets.GITHUB_TOKEN }}"
-
-  distinguish-pr-origin:
-    needs: apply-labels
-    if: ${{ always() }}
-    permissions:
-      pull-requests: write
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/github-script@v9
+      - name: Check out labeler config and helper from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          github-token: ${{secrets.GITHUB_TOKEN}}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/labeler.yml
+            .github/workflows/labeler
+          sparse-checkout-cone-mode: false
+
+      - name: Convert labeler config to JSON
+        run: yq -o=json '.' .github/labeler.yml > "$RUNNER_TEMP/labeler.json"
+
+      - name: Apply labels and update merge status
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const maintainers = [
-              'JacobCoffee', 'provinzkraut', 'cofin','Alc-Alc',
-              'dependabot[bot]', 'all-contributors[bot]'
-            ]
-            if (maintainers.includes(context.payload.sender.login)) {
-              github.rest.issues.addLabels({
-                issue_number: context.issue.number,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                labels: ['pr/internal']
-              })
-            } else {
-              github.rest.issues.addLabels({
-                issue_number: context.issue.number,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                labels: ['pr/external', 'Triage Required :hospital:']
-              })
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const labeler = require("./.github/workflows/labeler/labeler.js");
+
+            const configPath = path.join(process.env.RUNNER_TEMP, "labeler.json");
+            const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+            const { owner, repo } = context.repo;
+
+            async function resolvePrNumbers() {
+              if (context.eventName === "workflow_dispatch") {
+                const raw = String(context.payload.inputs?.pr_number || "").trim();
+                const num = Number(raw);
+                if (!Number.isInteger(num) || num <= 0) {
+                  throw new Error(`Invalid pr_number input: ${JSON.stringify(raw)}`);
+                }
+                return [num];
+              }
+
+              const run = context.payload.workflow_run;
+              if (!run || run.event !== "pull_request") {
+                return [];
+              }
+
+              const matched = new Set(
+                (run.pull_requests || [])
+                  .filter((pr) => pr && typeof pr.number === "number")
+                  .map((pr) => pr.number),
+              );
+
+              if (matched.size === 0 && run.head_sha) {
+                const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner,
+                  repo,
+                  commit_sha: run.head_sha,
+                  per_page: 20,
+                });
+                for (const pr of data || []) {
+                  if (pr.state === "open" && pr.head && pr.head.sha === run.head_sha) {
+                    matched.add(pr.number);
+                  }
+                }
+              }
+
+              const headOwner = run.head_repository?.owner?.login;
+              if (matched.size === 0 && headOwner && run.head_branch) {
+                const { data } = await github.rest.pulls.list({
+                  owner,
+                  repo,
+                  state: "open",
+                  head: `${headOwner}:${run.head_branch}`,
+                  per_page: 5,
+                });
+                for (const pr of data || []) {
+                  matched.add(pr.number);
+                }
+              }
+
+              return Array.from(matched);
+            }
+
+            const prNumbers = await resolvePrNumbers();
+            if (prNumbers.length === 0) {
+              core.info("No matching open pull requests found; skipping.");
+              return;
+            }
+
+            for (const pullNumber of prNumbers) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pullNumber,
+              });
+              if (pr.state !== "open") {
+                core.info(`PR #${pullNumber} is ${pr.state}; skipping.`);
+                continue;
+              }
+
+              const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              });
+              const filePaths = changedFiles.map((file) => file.filename);
+              const currentLabels = (pr.labels || []).map((label) => label.name);
+              const authorLogin = pr.user?.login || "";
+
+              let permissionData = null;
+              if (authorLogin && !labeler.isKnownInternalBot(authorLogin)) {
+                try {
+                  const res = await github.rest.repos.getCollaboratorPermissionLevel({
+                    owner,
+                    repo,
+                    username: authorLogin,
+                  });
+                  permissionData = res.data;
+                } catch (err) {
+                  if (err.status !== 404) {
+                    throw err;
+                  }
+                }
+              }
+
+              const isInternal = labeler.isInternalAuthor(authorLogin, permissionData);
+              const plan = labeler.computeLabelPlan(
+                config,
+                {
+                  title: pr.title || "",
+                  files: filePaths,
+                  fileCount: pr.changed_files ?? filePaths.length,
+                  currentLabels,
+                },
+                { isInternal },
+              );
+
+              if (plan.toAdd.length > 0) {
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                  labels: plan.toAdd,
+                });
+                core.info(`PR #${pullNumber}: added ${plan.toAdd.join(", ")}`);
+              }
+
+              for (const name of plan.toRemove) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: pullNumber,
+                    name,
+                  });
+                  core.info(`PR #${pullNumber}: removed ${name}`);
+                } catch (err) {
+                  if (err.status !== 404) {
+                    throw err;
+                  }
+                }
+              }
+
+              for (const status of plan.statuses) {
+                await github.rest.repos.createCommitStatus({
+                  owner,
+                  repo,
+                  sha: pr.head.sha,
+                  context: status.context,
+                  description: status.description,
+                  state: status.state,
+                });
+              }
             }
