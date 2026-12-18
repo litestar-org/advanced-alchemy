@@ -341,6 +341,23 @@ def test_serialization_plugin_create_dto_is_thread_safe(monkeypatch: pytest.Monk
     assert all(dto_cls is results[0] for dto_cls in results)
 
 
+class _SlottedSubPlugin(SQLAlchemySerializationPlugin):
+    __slots__ = ("__policy", "items", "unset")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items = [1, 2]
+        self.__policy = "custom"
+
+    @property
+    def policy(self) -> str:
+        return self.__policy
+
+
+class _CustomPluginWithDict(_SlottedSubPlugin):
+    label: str
+
+
 def test_serialization_plugin_supports_deepcopy_pickle_and_uninitialized_subclass() -> None:
     """Verify SQLAlchemySerializationPlugin can be copied, pickled, and subclassed without super().__init__."""
     plugin = SQLAlchemySerializationPlugin()
@@ -356,6 +373,20 @@ def test_serialization_plugin_supports_deepcopy_pickle_and_uninitialized_subclas
             self._type_dto_map = {}
 
     assert _CustomPlugin().create_dto_for_type(field_def) is not None
+
+
+@pytest.mark.parametrize("clone", [copy.deepcopy, pytest.param(lambda p: pickle.loads(pickle.dumps(p)), id="pickle")])
+def test_serialization_plugin_preserves_subclass_state(clone: Callable[[Any], Any]) -> None:
+    plugin = _CustomPluginWithDict()
+    plugin.label = "primary"
+    restored = clone(plugin)
+    assert restored.label == "primary"
+    assert restored.policy == "custom"
+    assert restored.items == [1, 2]
+    assert restored.items is not plugin.items
+    assert not hasattr(restored, "unset")
+    assert restored._type_dto_lock is not plugin._type_dto_lock
+    assert restored.create_dto_for_type(FieldDefinition.from_annotation(User)) is not None
 
 
 @pytest.mark.parametrize(

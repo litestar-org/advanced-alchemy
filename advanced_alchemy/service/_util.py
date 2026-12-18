@@ -28,6 +28,7 @@ from typing import (
 )
 from uuid import UUID
 
+from sqlalchemy.engine.row import Row
 from typing_extensions import is_typeddict
 
 import advanced_alchemy.typing as aa_typing
@@ -58,7 +59,6 @@ from advanced_alchemy.utils.serialization import (
 
 if TYPE_CHECKING:
     from sqlalchemy import ColumnElement, RowMapping
-    from sqlalchemy.engine.row import Row
 
     from advanced_alchemy.base import ModelProtocol
     from advanced_alchemy.repository.typing import ModelOrRowMappingT
@@ -424,8 +424,8 @@ class ResultConverter:
             if cursor_page is not None:
                 return cursor_page
         if schema_type is None:
-            if not isinstance(data, Sequence):
-                return cast("ModelOrRowMappingT", data)  # type: ignore[unreachable,unused-ignore]
+            if not _is_sequence_data(data):
+                return cast("ModelOrRowMappingT", data)
             return cast(
                 "OffsetPagination[ModelOrRowMappingT]",
                 _create_pagination(cast("Sequence[ModelOrRowMappingT]", data), filters, total),
@@ -435,7 +435,7 @@ class ResultConverter:
             return _convert_with_msgspec(data, schema_type, filters, total)
 
         if PYDANTIC_INSTALLED and target_kind == "pydantic":
-            if not isinstance(data, Sequence):
+            if not _is_sequence_data(data):
                 return get_type_adapter(schema_type).validate_python(data, from_attributes=True)
             validated_items = get_type_adapter(_get_list_schema_type(schema_type)).validate_python(
                 data, from_attributes=True
@@ -461,15 +461,15 @@ class ResultConverter:
             if cursor_filter is None:
                 msg = 'pagination_type="cursor" requires a CursorFilter in filters'
                 raise ImproperConfigurationError(msg)
-            if not isinstance(data, Sequence):
+            if not _is_sequence_data(data):
                 msg = 'pagination_type="cursor" requires a sequence of rows'
                 raise ImproperConfigurationError(msg)
-        elif cursor_filter is None or not isinstance(data, Sequence):
+        elif cursor_filter is None or not _is_sequence_data(data):
             return None
         elif pagination_type == "limit_offset":
             msg = 'filters contain a CursorFilter; pagination_type="limit_offset" cannot page its rows'
             raise ImproperConfigurationError(msg)
-        rows = cast("Sequence[Any]", data)  # type: ignore[redundant-cast]
+        rows = cast("Sequence[Any]", data)
         page = cursor_filter.build_page(rows, model=getattr(self, "model_type", None))
         items: Sequence[Any] = (
             page.items if schema_type is None else self.to_schema(list(page.items), schema_type=schema_type).items
@@ -484,6 +484,11 @@ class ResultConverter:
         )
 
 
+def _is_sequence_data(data: Any) -> bool:
+    """Return whether ``data`` is a sequence of items rather than a single SQLAlchemy ``Row``."""
+    return isinstance(data, Sequence) and not isinstance(data, Row)
+
+
 def _convert_to_attrs(
     data: Any,
     schema_type: Any,
@@ -492,7 +497,7 @@ def _convert_to_attrs(
     total: "Optional[int]",
 ) -> Any:
     """Convert single items or sequences into an ``attrs`` schema target."""
-    is_sequence = isinstance(data, Sequence)
+    is_sequence = _is_sequence_data(data)
     allows_none = _allows_none(schema_type)
     if not is_sequence and data is None and allows_none:
         return None
@@ -522,7 +527,7 @@ def _convert_with_msgspec(
     total: "Optional[int]",
 ) -> Any:
     """Convert single items or sequences into a ``msgspec``-supported schema target."""
-    is_sequence = isinstance(data, Sequence)
+    is_sequence = _is_sequence_data(data)
     convert_target = _get_list_schema_type(schema_type) if is_sequence else schema_type
     try:
         converted = aa_typing.convert(
@@ -930,11 +935,19 @@ def _typeddict_item_to_dict(
     if preserve_types and isinstance(item, preserve_types):
         return item
     if isinstance(item, dict):
-        result: dict[object, Any] = cast("dict[object, object]", item)
+        raw_dict = cast("dict[object, Any]", item)
+        result: dict[object, Any] = (
+            {k if type(k) is str else str(k) if isinstance(k, str) else k: v for k, v in raw_dict.items()}
+            if any(type(k) is not str and isinstance(k, str) for k in raw_dict)
+            else raw_dict
+        )
     else:
         source: Any = getattr(item, "_mapping", item)
         if isinstance(source, Mapping):
-            result = dict(cast("Mapping[object, object]", source))
+            result = {
+                k if type(k) is str else str(k) if isinstance(k, str) else k: v
+                for k, v in cast("Mapping[object, Any]", source).items()
+            }
         elif field_names:
             result = cast("dict[object, Any]", _read_field_values(item, field_names))
         else:
@@ -1021,7 +1034,7 @@ def _convert_to_dataclass(
     field_names = _get_dataclass_init_field_names(dataclass_type)
     validated = _is_pydantic_dataclass(dataclass_type)
     allows_none = _allows_none(schema_type)
-    if not isinstance(data, Sequence):
+    if not _is_sequence_data(data):
         if data is None and allows_none:
             return None
         values = _read_field_values(data, field_names)
@@ -1030,7 +1043,7 @@ def _convert_to_dataclass(
             if validated
             else dataclass_type(**values)
         )
-    rows = cast("Sequence[Any]", data)  # type: ignore[redundant-cast]
+    rows = cast("Sequence[Any]", data)
     items: Any
     if validated:
         items = get_type_adapter(_get_list_schema_type(schema_type)).validate_python(
