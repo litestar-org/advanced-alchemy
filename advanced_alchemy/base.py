@@ -182,13 +182,16 @@ def _get_instance_state(instance: Any, *, raiseerr: bool = False) -> "Optional[I
 
 
 def _mapper_cache_signature(mapper: Mapper[Any]) -> tuple[int, int, int]:
-    """Return a structural signature capturing columns and properties without configuring mappers."""
-    return (len(mapper.columns), int(mapper.configured), len(mapper._props))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    """Return a structural signature capturing columns, tables, and configuration state."""
+    return (len(mapper.columns), len(mapper.tables), int(mapper.configured))
 
 
 def _get_model_column_keys(mapper: Mapper[Any]) -> "tuple[str, ...]":
     """Return weak-cached non-excluded mapped column keys for ``mapper``."""
     signature = _mapper_cache_signature(mapper)
+    cached = _MODEL_COLUMN_KEYS_CACHE.get(mapper)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
     with _MODEL_COLUMN_KEYS_LOCK:
         cached = _MODEL_COLUMN_KEYS_CACHE.get(mapper)
         if cached is not None and cached[0] == signature:
@@ -473,22 +476,13 @@ class _LazyTypeAnnotationRegistry(SQLAlchemyRegistry):
             except ImportError:
                 return
             missing = {key: value for key, value in pydantic_map.items() if key not in self._type_annotation_map}
+            self._pydantic_types_loaded = True
             if missing:
-                self._pydantic_types_loaded = True
-                self.update_type_annotation_map(missing)
-            else:
-                self._pydantic_types_loaded = True
-
-    def _resolve_type(
-        self,
-        python_type: Any,
-        *args: Any,
-        **kwargs: Any,
-    ) -> "Optional[TypeEngine[Any]]":
-        if not self._pydantic_types_loaded and sys.modules.get("pydantic") is not None:
-            self._load_pydantic_type_annotations()
-        resolved: Any = super()._resolve_type(python_type, *args, **kwargs)  # pyright: ignore[reportPrivateUsage]
-        return cast("Optional[TypeEngine[Any]]", resolved)
+                try:
+                    self.update_type_annotation_map(missing)
+                except Exception:
+                    self._pydantic_types_loaded = False
+                    raise
 
 
 def create_registry(

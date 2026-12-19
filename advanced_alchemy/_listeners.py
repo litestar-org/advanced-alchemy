@@ -4,11 +4,14 @@
 import asyncio
 import datetime as dt
 import logging
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
+import threading
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 from weakref import WeakKeyDictionary
 
 from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.util.concurrency import await_only, in_greenlet
 
@@ -35,6 +38,8 @@ if TYPE_CHECKING:
 _active_file_operations: set[asyncio.Task[Any]] = set()
 """Stores active file operations to prevent them from being garbage collected."""
 _MAPPER_STORED_OBJECT_ATTRS_CACHE: "WeakKeyDictionary[Any, tuple[tuple[str, bool], ...]]" = WeakKeyDictionary()
+_MAPPER_COLUMN_METADATA_CACHE: "WeakKeyDictionary[Any, tuple[frozenset[str], bool]]" = WeakKeyDictionary()
+_MAPPER_CACHE_LOCK = threading.Lock()
 _active_cache_operations: set[asyncio.Task[Any]] = set()
 """Stores active cache invalidation operations to prevent them from being garbage collected."""
 
@@ -156,17 +161,7 @@ class FileObjectInspector:
         stored_attrs = _mapper_stored_object_attrs(mapper)
         if not stored_attrs:
             return
-
-        for attr_name, is_multiple in stored_attrs:
-            try:
-                attr_state = state.attrs[attr_name]
-            except KeyError:
-                continue
-
-            if not is_multiple:
-                FileObjectInspector.handle_single_attribute(attr_state, tracker)
-            else:
-                FileObjectInspector.handle_multiple_attribute(instance, attr_name, attr_state, tracker)
+        _inspect_stored_object_attrs(instance, state, stored_attrs, tracker)
 
     @staticmethod
     def handle_single_attribute(attr_state: Any, tracker: FileObjectSessionTracker) -> None:
@@ -296,33 +291,58 @@ class FileObjectInspector:
                     tracker.add_pending_delete(cast("FileObject", item))
 
 
+_DEFAULT_INSPECT_INSTANCE = FileObjectInspector.inspect_instance
+
+
 class BaseFileObjectListener:
     """Base class for FileObject event listeners."""
 
     @classmethod
     def before_flush(cls, session: Session, flush_context: "UOWTransaction", instances: Optional[object]) -> None:
         """Track FileObject changes before a flush."""
+        new = session.new
+        dirty = session.dirty
+        deleted = session.deleted
+        if not (new or dirty or deleted):
+            return
         if not cls._is_listener_enabled(session):
             return
 
-        tracker = get_file_tracker(session, create=True)
-        if not tracker:
-            return
+        tracker: Optional[FileObjectSessionTracker] = None
+        use_fast_inspect = FileObjectInspector.inspect_instance is _DEFAULT_INSPECT_INSTANCE
 
-        for instance in session.new:
-            FileObjectInspector.inspect_instance(instance, tracker)
+        for collection in (new, dirty):
+            for instance in collection:
+                if use_fast_inspect:
+                    state = _get_instance_state(instance)
+                    if not state or not state.mapper:
+                        continue
+                    stored_attrs = _mapper_stored_object_attrs(state.mapper)
+                    if not stored_attrs:
+                        continue
+                    if tracker is None:
+                        tracker = get_file_tracker(session, create=True)
+                        if not tracker:
+                            return
+                    _inspect_stored_object_attrs(instance, state, stored_attrs, tracker)
+                else:
+                    if tracker is None:
+                        tracker = get_file_tracker(session, create=True)
+                        if not tracker:
+                            return
+                    FileObjectInspector.inspect_instance(instance, tracker)
 
-        for instance in session.dirty:
-            FileObjectInspector.inspect_instance(instance, tracker)
-
-        for instance in session.deleted:
+        for instance in deleted:
             state = _get_instance_state(instance)
             if not state:
                 continue
             mapper = state.mapper
             if not mapper or not _mapper_stored_object_attrs(mapper):
                 continue
-
+            if tracker is None:
+                tracker = get_file_tracker(session, create=True)
+                if not tracker:
+                    return
             FileObjectInspector.process_deleted_instance(instance, mapper, tracker)
 
     @classmethod
@@ -359,14 +379,15 @@ class AsyncFileObjectListener(BaseFileObjectListener):
         tracker = get_file_tracker(session, create=False)
         if not tracker:
             return
+        session.info.pop(_FILE_TRACKER_KEY, None)
+        if not (getattr(tracker, "pending_saves", True) or getattr(tracker, "pending_deletes", True)):
+            return
 
         async def _do_async_commit() -> None:
             try:
                 await tracker.commit_async()
             except Exception as e:
-                logger.debug("An error occurred while committing a file object: %s", e.__cause__)
-            finally:
-                session.info.pop(_FILE_TRACKER_KEY, None)
+                logger.debug("An error occurred while committing a file object: %s", e)
 
         t = asyncio.create_task(_do_async_commit())
         _active_file_operations.add(t)
@@ -381,14 +402,19 @@ class AsyncFileObjectListener(BaseFileObjectListener):
         tracker = get_file_tracker(session, create=False)
         if not tracker:
             return
+        session.info.pop(_FILE_TRACKER_KEY, None)
+        if not (
+            getattr(tracker, "pending_saves", True)
+            or getattr(tracker, "pending_deletes", True)
+            or getattr(tracker, "_saved_in_transaction", True)
+        ):
+            return
 
         async def _do_async_rollback() -> None:
             try:
                 await tracker.rollback_async()
             except Exception as e:
-                logger.debug("An error occurred during async FileObject rollback: %s", e.__cause__)
-            finally:
-                session.info.pop(_FILE_TRACKER_KEY, None)
+                logger.debug("An error occurred during async FileObject rollback: %s", e)
 
         t = asyncio.create_task(_do_async_rollback())
         _active_file_operations.add(t)
@@ -551,13 +577,14 @@ class SyncCacheListener(BaseCacheListener):
     @classmethod
     def after_commit(cls, session: Session) -> None:
         """Process cache invalidations after a successful commit."""
+        tracker = get_cache_tracker(session, create=False)
+        if not tracker:
+            return
         if not cls._is_listener_enabled(session):
             return
 
-        tracker = get_cache_tracker(session, create=False)
-        if tracker:
-            tracker.commit()
-            session.info.pop(_CACHE_TRACKER_KEY, None)
+        tracker.commit()
+        session.info.pop(_CACHE_TRACKER_KEY, None)
 
     @classmethod
     def after_rollback(cls, session: Session) -> None:
@@ -574,16 +601,17 @@ class AsyncCacheListener(BaseCacheListener):
     @classmethod
     def after_commit(cls, session: Session) -> None:
         """Process cache invalidations after a successful commit."""
+        tracker = get_cache_tracker(session, create=False)
+        if not tracker:
+            return
         if not cls._is_listener_enabled(session):
             return
 
-        tracker = get_cache_tracker(session, create=False)
-        if tracker:
-            task = asyncio.create_task(tracker.commit_async())
-            _active_cache_operations.add(task)
-            task.add_done_callback(_active_cache_operations.discard)
-            _register_session_async_task(session, task)
-            session.info.pop(_CACHE_TRACKER_KEY, None)
+        task = asyncio.create_task(tracker.commit_async())
+        _active_cache_operations.add(task)
+        task.add_done_callback(_active_cache_operations.discard)
+        _register_session_async_task(session, task)
+        session.info.pop(_CACHE_TRACKER_KEY, None)
 
     @classmethod
     def after_rollback(cls, session: Session) -> None:
@@ -604,21 +632,22 @@ class CacheInvalidationListener(BaseCacheListener):
     @classmethod
     def after_commit(cls, session: Session) -> None:
         """Process cache invalidations after a successful commit."""
+        tracker = get_cache_tracker(session, create=False)
+        if not tracker:
+            return
         if not cls._is_listener_enabled(session):
             return
 
-        tracker = get_cache_tracker(session, create=False)
-        if tracker:
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                tracker.commit()
-            else:
-                task = asyncio.create_task(tracker.commit_async())
-                _active_cache_operations.add(task)
-                task.add_done_callback(_active_cache_operations.discard)
-                _register_session_async_task(session, task)
-            session.info.pop(_CACHE_TRACKER_KEY, None)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            tracker.commit()
+        else:
+            task = asyncio.create_task(tracker.commit_async())
+            _active_cache_operations.add(task)
+            task.add_done_callback(_active_cache_operations.discard)
+            _register_session_async_task(session, task)
+        session.info.pop(_CACHE_TRACKER_KEY, None)
 
     @classmethod
     def after_rollback(cls, session: Session) -> None:
@@ -661,11 +690,26 @@ def touch_updated_timestamp(session: Session, *_: Any) -> None:
     now: Optional[dt.datetime] = None
     for instance in session.dirty:
         state = _get_instance_state(instance)
-        if not state or not hasattr(state.mapper.class_, "updated_at") or state.deleted or instance in session.new:
+        if not state or state.deleted:
             continue
-        updated_at_attr = state.attrs.get("updated_at")
-        if not updated_at_attr or updated_at_attr.history.added:
-            continue
+        mapper = state.mapper
+        committed = getattr(state, "committed_state", None)
+        if isinstance(committed, dict):
+            if not committed:
+                continue
+            _column_keys, has_updated_at = _mapper_column_metadata(mapper)
+            if not has_updated_at:
+                continue
+            if "updated_at" in committed:
+                updated_at_attr = state.attrs.get("updated_at")
+                if not updated_at_attr or updated_at_attr.history.added:
+                    continue
+        else:
+            if not hasattr(mapper.class_, "updated_at"):
+                continue
+            updated_at_attr = state.attrs.get("updated_at")
+            if not updated_at_attr or updated_at_attr.history.added:
+                continue
 
         if _has_persistent_column_changes(state, skip_keys=_TOUCH_SKIP_KEYS):
             if now is None:
@@ -689,6 +733,38 @@ def _register_session_async_task(session: Any, task: "asyncio.Task[Any]") -> Non
     task.add_done_callback(pending.discard)
 
 
+def _extract_execution_options(target: Any) -> "Optional[Mapping[str, Any]]":
+    """Read execution options from a SQLAlchemy engine, connection, or session without cloning engines."""
+    get_options = getattr(target, "get_execution_options", None)
+    if callable(get_options):
+        try:
+            options = get_options()
+        except Exception as e:
+            logger.debug("Error calling get_execution_options on %r: %s", target, e)
+        else:
+            if isinstance(options, Mapping):
+                return cast("Mapping[str, Any]", options)
+
+    raw_options = getattr(target, "execution_options", None)
+    if isinstance(raw_options, Mapping):
+        return cast("Mapping[str, Any]", raw_options)
+
+    private_options = getattr(target, "_execution_options", None)
+    if isinstance(private_options, Mapping):
+        return cast("Mapping[str, Any]", private_options)
+
+    if callable(raw_options) and not isinstance(target, (Engine, Connection, AsyncEngine, AsyncConnection)):
+        try:
+            result = raw_options()
+        except Exception as e:
+            logger.debug("Error calling execution_options source: %s", e)
+        else:
+            if isinstance(result, Mapping):
+                return cast("Mapping[str, Any]", result)
+
+    return None
+
+
 def _is_listener_enabled(session: Session, key: str) -> bool:
     """Check if a listener is enabled for this session.
 
@@ -702,40 +778,47 @@ def _is_listener_enabled(session: Session, key: str) -> bool:
     Returns:
         Whether the listener is enabled.
     """
-    enable_listener = True
-
     session_info = getattr(session, "info", {})
     if key in session_info:
         return bool(session_info[key])
 
-    options_sources: list[Optional[Union[Callable[[], dict[str, Any]], dict[str, Any]]]] = []
-    if session.bind:
-        options_sources.append(getattr(session.bind, "execution_options", None))
-        sync_engine = getattr(session.bind, "sync_engine", None)
-        if sync_engine:
-            options_sources.append(getattr(sync_engine, "execution_options", None))
-    options_sources.append(getattr(session, "execution_options", None))
+    targets: list[Any] = []
+    bind: Any = session.bind
+    if bind is None:
+        default_engine = getattr(session, "_default_engine", None)
+        if isinstance(default_engine, (Engine, Connection, AsyncEngine, AsyncConnection)):
+            bind = default_engine
+    if bind is not None:
+        targets.append(bind)
+        sync_engine = getattr(bind, "sync_engine", None)
+        if sync_engine is not None:
+            targets.append(sync_engine)
+    targets.append(session)
 
-    for options_source in options_sources:
-        if options_source is None:
+    for target in targets:
+        options = _extract_execution_options(target)
+        if options is not None and key in options:
+            return bool(options[key])
+
+    return True
+
+
+def _inspect_stored_object_attrs(
+    instance: Any,
+    state: "InstanceState[Any]",
+    stored_attrs: "tuple[tuple[str, bool], ...]",
+    tracker: FileObjectSessionTracker,
+) -> None:
+    for attr_name, is_multiple in stored_attrs:
+        try:
+            attr_state = state.attrs[attr_name]
+        except KeyError:
             continue
 
-        options: Optional[dict[str, Any]] = None
-        if callable(options_source):
-            try:
-                result = options_source()
-                if isinstance(result, dict):  # pyright: ignore
-                    options = result
-            except Exception as e:
-                logger.debug("Error calling execution_options source: %s", e)
+        if not is_multiple:
+            FileObjectInspector.handle_single_attribute(attr_state, tracker)
         else:
-            options = options_source
-
-        if options is not None and key in options:
-            enable_listener = bool(options[key])
-            break
-
-    return enable_listener
+            FileObjectInspector.handle_multiple_attribute(instance, attr_name, attr_state, tracker)
 
 
 def _mapper_stored_object_attrs(mapper: Any) -> "tuple[tuple[str, bool], ...]":
@@ -743,13 +826,33 @@ def _mapper_stored_object_attrs(mapper: Any) -> "tuple[tuple[str, bool], ...]":
     cached = _MAPPER_STORED_OBJECT_ATTRS_CACHE.get(mapper)
     if cached is not None:
         return cached
-    attrs = tuple(
-        (attr_name, bool(getattr(attr.expression.type, "multiple", False)))
-        for attr_name, attr in mapper.column_attrs.items()
-        if isinstance(attr.expression.type, StoredObject)
-    )
-    _MAPPER_STORED_OBJECT_ATTRS_CACHE[mapper] = attrs
-    return attrs
+    with _MAPPER_CACHE_LOCK:
+        cached = _MAPPER_STORED_OBJECT_ATTRS_CACHE.get(mapper)
+        if cached is not None:
+            return cached
+        attrs = tuple(
+            (attr_name, bool(getattr(attr.expression.type, "multiple", False)))
+            for attr_name, attr in mapper.column_attrs.items()
+            if isinstance(attr.expression.type, StoredObject)
+        )
+        _MAPPER_STORED_OBJECT_ATTRS_CACHE[mapper] = attrs
+        return attrs
+
+
+def _mapper_column_metadata(mapper: Any) -> "tuple[frozenset[str], bool]":
+    """Return cached ``(column_attr_keys, has_updated_at)`` metadata for ``mapper``."""
+    cached = _MAPPER_COLUMN_METADATA_CACHE.get(mapper)
+    if cached is not None:
+        return cached
+    with _MAPPER_CACHE_LOCK:
+        cached = _MAPPER_COLUMN_METADATA_CACHE.get(mapper)
+        if cached is not None:
+            return cached
+        column_keys = frozenset(attr.key for attr in mapper.column_attrs)
+        has_updated_at = "updated_at" in mapper.attrs
+        metadata = (column_keys, has_updated_at)
+        _MAPPER_COLUMN_METADATA_CACHE[mapper] = metadata
+        return metadata
 
 
 def _has_persistent_column_changes(
@@ -762,6 +865,20 @@ def _has_persistent_column_changes(
         skip_keys = ()
 
     mapper = state.mapper
+    committed = getattr(state, "committed_state", None)
+    if isinstance(committed, dict):
+        if not committed:
+            return False
+        committed_dict = cast("dict[str, Any]", committed)
+        column_keys, _ = _mapper_column_metadata(mapper)
+        for key in committed_dict:
+            if key in skip_keys or key not in column_keys:
+                continue
+            attr_state = state.attrs.get(key)
+            if attr_state is not None and attr_state.history.has_changes():
+                return True
+        return False
+
     for attr in mapper.column_attrs:
         if attr.key in skip_keys:
             continue

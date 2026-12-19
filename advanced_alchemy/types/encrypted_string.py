@@ -13,6 +13,7 @@ from sqlalchemy import func as sql_func
 from sqlalchemy.sql.cache_key import NO_CACHE
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, IntegrityError, MissingDependencyError
+from advanced_alchemy.types._cache_key import _static_type_cache_key  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.typing import CRYPTOGRAPHY_INSTALLED
 from advanced_alchemy.utils.deprecation import warn_deprecation
 
@@ -603,12 +604,14 @@ class EncryptedString(TypeDecorator[str]):
             return NO_CACHE
         base_key = self._base_cache_key
         if base_key is None:
-            raw_key: Any = super()._static_cache_key
-            self.__dict__.pop("_static_cache_key", None)
+            raw_key: Any = _static_type_cache_key(
+                self,
+                exclude=("key",),
+                extra=(("explicit_key_env", self._explicit_key_env),),
+            )
             if raw_key is NO_CACHE:
                 return NO_CACHE
-            filtered = tuple(item for item in raw_key[1:] if item[0] != "key")
-            base_key = (raw_key[0], *filtered, ("explicit_key_env", self._explicit_key_env))
+            base_key = raw_key
             self._base_cache_key = base_key
         return base_key
 

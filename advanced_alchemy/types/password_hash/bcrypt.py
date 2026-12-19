@@ -1,9 +1,14 @@
 """Bcrypt Hashing Backend."""
 
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
+
+from sqlalchemy.sql.cache_key import NO_CACHE
 
 from advanced_alchemy.exceptions import MissingDependencyError
-from advanced_alchemy.types.password_hash.base import HashingBackend
+from advanced_alchemy.types.password_hash.base import (
+    HashingBackend,
+    _has_extra_instance_state,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.typing import BCRYPT_INSTALLED
 
 if TYPE_CHECKING:
@@ -13,10 +18,22 @@ __all__ = ("BcryptHasher",)
 
 _VALID_BCRYPT_PREFIXES = frozenset({"2", "2a", "2b", "2x", "2y"})
 _BCRYPT_HASH_PARTS = 4
+_BCRYPT_OWN_ATTRS = frozenset(
+    {
+        "_BcryptHasher__gensalt",
+        "_BcryptHasher__hashpw",
+        "_BcryptHasher__checkpw",
+        "_rounds",
+        "_prefix",
+        "_cached_cache_key",
+    }
+)
 
 
 class BcryptHasher(HashingBackend):
     """Hashing backend using bcrypt via the python bcrypt library."""
+
+    _cached_cache_key: Optional[tuple[Any, ...]] = None
 
     def __init__(self, rounds: int = 12, prefix: bytes = b"2b") -> None:
         """Initialize BcryptHasher.
@@ -38,6 +55,16 @@ class BcryptHasher(HashingBackend):
 
         self._rounds = rounds
         self._prefix = prefix
+        self._cached_cache_key: Optional[tuple[Any, ...]] = None
+
+    def _cache_key(self) -> Any:
+        if type(self) is not BcryptHasher and _has_extra_instance_state(self, BcryptHasher, _BCRYPT_OWN_ATTRS):
+            return NO_CACHE
+        cached = self._cached_cache_key
+        if cached is None:
+            cached = (type(self), ("rounds", self._rounds), ("prefix", self._prefix))
+            self._cached_cache_key = cached
+        return cached
 
     @property
     def rounds(self) -> int:

@@ -33,6 +33,8 @@ from sqlalchemy import (
     BinaryExpression,
     ColumnElement,
     Date,
+    DateTime,
+    FromClause,
     Select,
     all_,
     and_,
@@ -46,8 +48,10 @@ from sqlalchemy import (
     text,
     true,
 )
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import InstrumentedAttribute, aliased
 from sqlalchemy.sql import operators as op
+from sqlalchemy.sql.visitors import InternalTraversal
 from typing_extensions import TypeAlias, TypedDict, TypeVar
 
 from advanced_alchemy.filters._base import (
@@ -70,6 +74,7 @@ from advanced_alchemy.filters._pagination import (
     normalize_cursor_keys,
 )
 from advanced_alchemy.operations import validate_identifier
+from advanced_alchemy.types.datetime import DateTimeUTC
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import RelationshipProperty
@@ -790,6 +795,95 @@ class SearchFilter(StatementFilter):
         return cast("StatementTypeT", statement.where(where_clause))
 
 
+class _DateCast(ColumnElement[dt.date]):
+    """Cross-dialect SQL expression casting a temporal expression to a calendar date."""
+
+    type: Any = Date()
+    _traverse_internals = [("element", InternalTraversal.dp_clauseelement)]
+
+    def __init__(self, element: Any) -> None:
+        self.element = element
+
+
+@compiles(_DateCast)
+def _compile_date_cast_default(element: _DateCast, compiler: Any, **kw: Any) -> str:  # pyright: ignore[reportUnusedFunction]
+    return f"CAST({compiler.process(element.element, **kw)} AS DATE)"
+
+
+@compiles(_DateCast, "sqlite")
+def _compile_date_cast_sqlite(element: _DateCast, compiler: Any, **kw: Any) -> str:  # pyright: ignore[reportUnusedFunction]
+    return f"DATE({compiler.process(element.element, **kw)})"
+
+
+@compiles(_DateCast, "oracle")
+def _compile_date_cast_oracle(element: _DateCast, compiler: Any, **kw: Any) -> str:  # pyright: ignore[reportUnusedFunction]
+    return f"TRUNC({compiler.process(element.element, **kw)})"
+
+
+def _datetime_to_date(value: dt.datetime, *, to_utc: bool) -> dt.date:
+    if to_utc and value.tzinfo is not None:
+        try:
+            return value.astimezone(dt.timezone.utc).date()
+        except OverflowError:
+            return value.date()
+    return value.date()
+
+
+def _normalize_date_target(value: Any, *, to_utc: bool = False) -> Any:
+    if isinstance(value, dt.datetime):
+        return _datetime_to_date(value, to_utc=to_utc)
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return dt.date.fromisoformat(value)
+        except ValueError:
+            try:
+                iso_str = f"{value[:-1]}+00:00" if value.endswith(("Z", "z")) else value
+                parsed = dt.datetime.fromisoformat(iso_str)
+            except ValueError:
+                return value
+            return _datetime_to_date(parsed, to_utc=to_utc)
+    return value
+
+
+def _dateeq_op(column: Any, value: Any) -> ColumnElement[bool]:
+    col_type = getattr(column, "type", None)
+    impl_type = getattr(col_type, "impl_instance", col_type)
+    is_datetime_col = isinstance(col_type, (DateTime, DateTimeUTC)) or isinstance(impl_type, DateTime)
+    is_tz = is_datetime_col and (
+        bool(getattr(col_type, "timezone", False) or getattr(impl_type, "timezone", False))
+        or isinstance(col_type, DateTimeUTC)
+    )
+    target_date = _normalize_date_target(value, to_utc=is_tz)
+    if isinstance(target_date, dt.date):
+        if isinstance(col_type, Date) or (isinstance(impl_type, Date) and not isinstance(impl_type, DateTime)):
+            return cast("ColumnElement[bool]", column == target_date)
+        if is_datetime_col:
+            tz = dt.timezone.utc if is_tz else None
+            day_start = dt.datetime(target_date.year, target_date.month, target_date.day, tzinfo=tz)
+            if target_date == dt.date.max:
+                return cast("ColumnElement[bool]", column >= day_start)
+            day_end = day_start + dt.timedelta(days=1)
+            return and_(column >= day_start, column < day_end)
+    if isinstance(value, ColumnElement):
+        return _DateCast(column) == _DateCast(value)
+    return cast("ColumnElement[bool]", _DateCast(column) == target_date)
+
+
+def _correlate_subquery(subquery: Select[Any], model: Any) -> Select[Any]:
+    """Correlate ``subquery`` against plain models, aliased models, Core tables, and joined-table inheritance."""
+    insp = inspect(model, raiseerr=False)
+    if insp is not None:
+        if getattr(insp, "is_aliased_class", False):
+            return subquery.correlate(insp.selectable)
+        if getattr(insp, "is_mapper", False):
+            return subquery.correlate(*insp.tables)
+        if isinstance(insp, FromClause):
+            return subquery.correlate(cast("Any", insp))
+    return subquery.correlate(model.__table__)
+
+
 operators_map: dict[str, Callable[[Any, Any], ColumnElement[bool]]] = {
     "eq": op.eq,
     "ne": op.ne,
@@ -806,7 +900,7 @@ operators_map: dict[str, Callable[[Any, Any], ColumnElement[bool]]] = {
     "istartswith": lambda c, v: c.ilike(v + "%"),
     "endswith": op.endswith_op,
     "iendswith": lambda c, v: c.ilike("%" + v),
-    "dateeq": lambda c, v: cast("Date", c) == v,
+    "dateeq": _dateeq_op,
 }
 
 VALID_OPERATORS = set(operators_map.keys())
@@ -1014,7 +1108,7 @@ class ExistsFilter(StatementFilter):
 
         combined_conditions = self._get_combined_conditions()
         subquery = select(1).where(combined_conditions)
-        correlated_subquery = subquery.correlate(model.__table__)
+        correlated_subquery = _correlate_subquery(subquery, model)
         return exists(correlated_subquery)
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
@@ -1124,7 +1218,7 @@ class NotExistsFilter(StatementFilter):
 
         combined_conditions = self._get_combined_conditions()
         subquery = select(1).where(combined_conditions)
-        correlated_subquery = subquery.correlate(model.__table__)
+        correlated_subquery = _correlate_subquery(subquery, model)
         return not_(exists(correlated_subquery))
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:

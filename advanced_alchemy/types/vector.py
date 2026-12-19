@@ -20,13 +20,14 @@ never requires ``pgvector`` or ``oracledb`` to be installed.
 from typing import TYPE_CHECKING, Any, Optional
 from typing import cast as type_cast
 
-from sqlalchemy import Float, cast, literal
+from sqlalchemy import Float, cast, literal, util
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 from sqlalchemy.sql.visitors import InternalTraversal
 from sqlalchemy.types import JSON, TypeDecorator, TypeEngine, UserDefinedType
 
+from advanced_alchemy.types._cache_key import _static_type_cache_key  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.utils.serialization import decode_json
 
 if TYPE_CHECKING:
@@ -66,6 +67,10 @@ class Vector(TypeDecorator[list[float]]):
         super().__init__()
         self.dim = dim
         self.storage_format = storage_format
+
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        return _static_type_cache_key(self)
 
     @property
     def python_type(self) -> type[list[float]]:

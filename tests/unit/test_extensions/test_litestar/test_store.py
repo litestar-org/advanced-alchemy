@@ -584,3 +584,45 @@ async def test_store_get_empty_bytes_sync(
     mock_sync_session.execute.return_value.scalar_one_or_none.return_value = b""
 
     assert await sync_store_with_mock_async.get("empty_key") == b""
+
+
+@pytest.mark.asyncio()
+async def test_sqlalchemy_store_sync_works_with_routing_session(tmp_path: Any) -> None:
+    """SQLAlchemyStore sync methods must resolve dialect via session.get_bind() on RoutingSyncSession."""
+    from sqlalchemy.orm import DeclarativeBase
+
+    from advanced_alchemy.config import RoutingConfig
+    from advanced_alchemy.routing.context import reset_routing_context
+
+    reset_routing_context()
+
+    class _StoreBase(DeclarativeBase):
+        pass
+
+    class _StoreModel(_StoreBase, StoreModelMixin):
+        __tablename__ = "routing_kv_store"
+
+    db_path = tmp_path / "store.db"
+    routing_cfg = RoutingConfig(
+        default_group="default",
+        engines={
+            "default": [f"sqlite:///{db_path}"],
+            "read": [f"sqlite:///{db_path}"],
+        },
+    )
+    sync_cfg = SQLAlchemySyncConfig(routing_config=routing_cfg)
+    engine = sync_cfg.get_engine()
+    _StoreBase.metadata.create_all(engine)
+    store = SQLAlchemyStore(config=sync_cfg, model=_StoreModel)
+    try:
+        await store.set("k1", b"hello", expires_in=60)
+        assert await store.get("k1") == b"hello"
+        assert await store.get("k1", renew_for=120) == b"hello"
+        await store.delete("k1")
+        assert await store.get("k1") is None
+    finally:
+        close_all = getattr(sync_cfg.session_maker, "close_all", None)
+        if callable(close_all):
+            close_all()
+        engine.dispose()
+        reset_routing_context()

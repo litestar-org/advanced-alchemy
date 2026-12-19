@@ -36,13 +36,20 @@ _SERIALIZABLE_COLUMN_KEYS_LOCK = threading.Lock()
 
 
 def _get_serializable_column_keys(mapper: Mapper[Any]) -> "tuple[str, ...]":
-    """Return weak-cached non-sentinel column keys for ``mapper``."""
+    """Return weak-cached non-sentinel ORM attribute keys for ``mapper``."""
     signature = _mapper_cache_signature(mapper)
+    cached = _SERIALIZABLE_COLUMN_KEYS_CACHE.get(mapper)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
     with _SERIALIZABLE_COLUMN_KEYS_LOCK:
         cached = _SERIALIZABLE_COLUMN_KEYS_CACHE.get(mapper)
         if cached is not None and cached[0] == signature:
             return cached[1]
-        keys = tuple(column.key for column in mapper.columns if not getattr(column, "_insert_sentinel", False))
+        keys = tuple(
+            prop.key
+            for prop in mapper.column_attrs
+            if not any(getattr(col, "_insert_sentinel", False) for col in prop.columns)
+        )
         _SERIALIZABLE_COLUMN_KEYS_CACHE[mapper] = (signature, keys)
         return keys
 

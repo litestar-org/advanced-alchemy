@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import enum
 from typing import Any, Literal, Optional, Union
 
@@ -888,3 +889,220 @@ def test_exists_filter_empty_values_returns_constant_boolean() -> None:
 
     assert isinstance(exists_clause, False_)
     assert isinstance(not_exists_clause, True_)
+
+
+def test_comparison_filter_dateeq_live_sqlite_and_dialect_casts() -> None:
+    """ComparisonFilter(operator='dateeq') works on Date, DateTime, DateTimeUTC, and compiles _DateCast."""
+    from sqlalchemy import Date, DateTime
+    from sqlalchemy.dialects import oracle, postgresql
+
+    from advanced_alchemy.filters import _DateCast
+    from advanced_alchemy.repository import SQLAlchemySyncRepository
+    from advanced_alchemy.types import DateTimeUTC
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Event(_Base):
+        __tablename__ = "dateeq_events"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        day: Mapped[dt.date] = mapped_column(Date)
+        naive_ts: Mapped[dt.datetime] = mapped_column(DateTime)
+        utc_ts: Mapped[dt.datetime] = mapped_column(DateTimeUTC(timezone=True))
+
+    class _EventRepo(SQLAlchemySyncRepository[_Event]):
+        model_type = _Event
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            repo = _EventRepo(session=session)
+            repo.add_many(
+                [
+                    _Event(
+                        id=1,
+                        day=dt.date(2026, 1, 12),
+                        naive_ts=dt.datetime(2026, 1, 12, 0, 0, 0),
+                        utc_ts=dt.datetime(2026, 1, 12, 0, 0, 0, tzinfo=dt.timezone.utc),
+                    ),
+                    _Event(
+                        id=2,
+                        day=dt.date(2026, 1, 12),
+                        naive_ts=dt.datetime(2026, 1, 12, 23, 59, 59),
+                        utc_ts=dt.datetime(2026, 1, 12, 23, 59, 59, tzinfo=dt.timezone.utc),
+                    ),
+                    _Event(
+                        id=3,
+                        day=dt.date(2026, 1, 13),
+                        naive_ts=dt.datetime(2026, 1, 13, 0, 0, 0),
+                        utc_ts=dt.datetime(2026, 1, 13, 0, 0, 0, tzinfo=dt.timezone.utc),
+                    ),
+                ],
+                auto_commit=True,
+            )
+
+            for field in ("day", "naive_ts", "utc_ts"):
+                for target in (
+                    dt.date(2026, 1, 12),
+                    dt.datetime(2026, 1, 12, 15, 30, tzinfo=dt.timezone.utc),
+                    "2026-01-12",
+                ):
+                    got = repo.get_many(ComparisonFilter(field, "dateeq", target))
+                    assert sorted(e.id for e in got) == [1, 2], (field, target)
+
+            # dt.date.max boundary must not raise OverflowError
+            assert repo.get_many(ComparisonFilter("utc_ts", "dateeq", dt.date.max)) == []
+
+            # _DateCast compiles across dialects and generates a cache key
+            cast_expr = _DateCast(_Event.naive_ts)
+            stmt = select(_Event.id).where(cast_expr == dt.date(2026, 1, 12))
+            assert stmt._generate_cache_key() is not None  # pyright: ignore[reportPrivateUsage]
+            assert "DATE(" in str(cast_expr.compile(dialect=sqlite.dialect()))
+            assert "TRUNC(" in str(cast_expr.compile(dialect=oracle.dialect()))  # type: ignore[no-untyped-call]
+            assert "CAST(" in str(cast_expr.compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    finally:
+        engine.dispose()
+
+
+def test_dateeq_normalizes_non_utc_aware_datetimes_and_core_table_correlation() -> None:
+    """dateeq normalizes non-UTC aware datetimes for DateTimeUTC and _correlate_subquery handles Core Table."""
+    from advanced_alchemy.filters import _correlate_subquery  # pyright: ignore[reportPrivateUsage]
+    from advanced_alchemy.types import DateTimeUTC
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _UtcEvent(_Base):
+        __tablename__ = "utc_dateeq_events"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        ts: Mapped[dt.datetime] = mapped_column(DateTimeUTC(timezone=True))
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            # 2026-01-12T20:00:00Z == 2026-01-13T01:00:00+05:00
+            session.add(_UtcEvent(id=1, ts=dt.datetime(2026, 1, 12, 20, 0, tzinfo=dt.timezone.utc)))
+            session.add(_UtcEvent(id=2, ts=dt.datetime(2026, 1, 13, 2, 0, tzinfo=dt.timezone.utc)))
+            session.commit()
+
+            aware_plus_5 = dt.datetime(2026, 1, 13, 1, 0, tzinfo=dt.timezone(dt.timedelta(hours=5)))
+            f_dt = ComparisonFilter(field_name="ts", operator="dateeq", value=aware_plus_5)
+            f_iso = ComparisonFilter(field_name="ts", operator="dateeq", value="2026-01-13T01:00:00+05:00")
+            assert [r.id for r in session.scalars(f_dt.append_to_statement(select(_UtcEvent), _UtcEvent))] == [1]
+            assert [r.id for r in session.scalars(f_iso.append_to_statement(select(_UtcEvent), _UtcEvent))] == [1]
+
+        # Core Table correlation should not crash with AttributeError
+        core_table = _UtcEvent.__table__
+        correlated = _correlate_subquery(select(1).where(core_table.c["id"] == 1), core_table)
+        assert core_table in correlated._correlate  # pyright: ignore[reportPrivateUsage]
+    finally:
+        engine.dispose()
+
+
+def test_exists_and_not_exists_filter_aliased_and_jti_correlation() -> None:
+    """ExistsFilter and NotExistsFilter correlate aliased models, JTI subclasses, and aliased JTI subclasses."""
+    from sqlalchemy.orm import aliased
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Employee(_Base):
+        __tablename__ = "corr_emp"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        kind: Mapped[str] = mapped_column(String(20))
+        name: Mapped[str] = mapped_column(String(50))
+        __mapper_args__ = {"polymorphic_on": "kind", "polymorphic_identity": "emp"}
+
+    class _Engineer(_Employee):
+        __tablename__ = "corr_eng"
+        id: Mapped[int] = mapped_column(ForeignKey("corr_emp.id"), primary_key=True)
+        lang: Mapped[str] = mapped_column(String(20))
+        __mapper_args__ = {"polymorphic_identity": "eng"}
+
+    class _Task(_Base):
+        __tablename__ = "corr_task"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        owner_id: Mapped[int] = mapped_column(Integer)
+        owner_name: Mapped[str] = mapped_column(String(50))
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add_all(
+                [
+                    _Engineer(id=1, name="Ada", lang="py"),
+                    _Engineer(id=2, name="Bob", lang="rs"),
+                    _Task(id=10, owner_id=1, owner_name="Ada"),
+                ]
+            )
+            session.commit()
+
+            # 1. JTI subclass correlating on both child PK and parent column
+            stmt_jti = ExistsFilter(
+                values=[_Task.owner_id == _Engineer.id, _Task.owner_name == _Engineer.name]
+            ).append_to_statement(select(_Engineer), _Engineer)
+            assert [e.id for e in session.scalars(stmt_jti)] == [1]
+
+            stmt_jti_not = NotExistsFilter(
+                values=[_Task.owner_id == _Engineer.id, _Task.owner_name == _Engineer.name]
+            ).append_to_statement(select(_Engineer), _Engineer)
+            assert [e.id for e in session.scalars(stmt_jti_not)] == [2]
+
+            # 2. Aliased model
+            emp_alias = aliased(_Employee)
+            stmt_alias = ExistsFilter(values=[_Task.owner_id == emp_alias.id]).append_to_statement(
+                select(emp_alias),
+                emp_alias,  # type: ignore[arg-type]
+            )
+            assert [e.id for e in session.scalars(stmt_alias)] == [1]
+
+            # 3. Aliased JTI subclass
+            eng_alias = aliased(_Engineer)
+            stmt_jti_alias = ExistsFilter(
+                values=[_Task.owner_id == eng_alias.id, _Task.owner_name == eng_alias.name]
+            ).append_to_statement(select(eng_alias), eng_alias)  # type: ignore[arg-type]
+            assert [e.id for e in session.scalars(stmt_jti_alias)] == [1]
+    finally:
+        engine.dispose()
+
+
+def test_can_bind_as_array_type_decorator_and_none_safety() -> None:
+    """can_bind_as_array rejects TypeDecorators (except GUID) and all-None/empty inputs."""
+    import uuid
+
+    from advanced_alchemy.filters._base import can_bind_as_array
+    from advanced_alchemy.types import GUID, DateTimeUTC, EncryptedString
+
+    sample_uuid = uuid.uuid4()
+    assert can_bind_as_array([sample_uuid], GUID()) is True
+    assert can_bind_as_array(["secret"], EncryptedString(key="k")) is False
+    assert can_bind_as_array([dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)], DateTimeUTC()) is False
+    assert can_bind_as_array([None], Integer()) is False
+    assert can_bind_as_array([None, None], String()) is False
+    assert can_bind_as_array([], Integer()) is False
+    assert can_bind_as_array([1, None, 2], Integer()) is True
+
+
+def test_can_bind_as_array_rejects_custom_guid_process_bind_param() -> None:
+    """can_bind_as_array() rejects GUID subclasses that override process_bind_param."""
+    import uuid
+
+    from advanced_alchemy.filters._base import can_bind_as_array
+    from advanced_alchemy.types import GUID
+
+    class _PlainGUIDSub(GUID):
+        cache_ok = True
+
+    class _CustomBindGUID(GUID):
+        cache_ok = True
+
+        def process_bind_param(self, value: Any, dialect: Any) -> Any:
+            return super().process_bind_param(value, dialect)
+
+    sample = [uuid.uuid4()]
+    assert can_bind_as_array(sample, GUID()) is True
+    assert can_bind_as_array(sample, _PlainGUIDSub()) is True
+    assert can_bind_as_array(sample, _CustomBindGUID()) is False

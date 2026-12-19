@@ -1111,3 +1111,28 @@ def test_group_passes_session_positionally_before_variadic_options(managed: bool
             group = Group(session, auto_commit=False)
             assert group.positional.session is group.factory.session is group.keyword.session is session
             assert group.positional.options == group.factory.options == group.keyword.options == {"auto_commit": False}
+
+
+def test_service_group_metadata_cache_multithreaded_contention() -> None:
+    """Locked _GROUP_METADATA weak cache stays consistent under concurrent subclass creation."""
+    import concurrent.futures
+    from typing import cast
+
+    class SimpleService:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+    def _worker(idx: int) -> bool:
+        group_cls = type(
+            f"ConcurrentGroup_{idx}",
+            (ServiceGroup,),
+            {"__annotations__": {"svc": SimpleService}},
+        )
+        with Session() as session:
+            group = group_cls(session)
+            return cast("SimpleService", group.svc).session is session  # type: ignore[attr-defined]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_worker, range(32)))
+
+    assert all(results)

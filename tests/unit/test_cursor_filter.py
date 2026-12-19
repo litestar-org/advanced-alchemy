@@ -664,3 +664,51 @@ def test_cursor_filter_encrypted_requires_cryptography(monkeypatch: pytest.Monke
 
     with pytest.raises(MissingDependencyError, match="cryptography"):
         CursorFilter("score", 5, secret="k", encrypted=True)
+
+
+def test_cursor_filter_non_stdlib_uuid_and_weak_cache() -> None:
+    """Cursor encoding handles non-stdlib UUID objects and _resolve_cursor_keys does not pin dynamic models."""
+    import gc
+    import uuid
+    import weakref
+    from typing import Any
+
+    from sqlalchemy import Integer
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    from advanced_alchemy.filters._cursor import decode_cursor, encode_cursor
+    from advanced_alchemy.filters._pagination import (  # pyright: ignore[reportPrivateUsage]
+        _CURSOR_KEYS_CACHE,
+        _resolve_cursor_keys,
+    )
+
+    class UUID:
+        def __init__(self, raw: uuid.UUID) -> None:
+            self._raw = raw
+            self.hex = raw.hex
+
+        def __str__(self) -> str:
+            return str(self._raw)
+
+    raw = uuid.uuid4()
+    token = encode_cursor((UUID(raw),), fingerprint="fp1", backward=False)
+    decoded = decode_cursor(token, fingerprint="fp1")
+    assert decoded.values == (raw,)
+
+    def _make_ephemeral_model() -> weakref.ref[type[Any]]:
+        class _DynBase(DeclarativeBase):
+            pass
+
+        class _DynModel(_DynBase):
+            __tablename__ = "dyn_cursor_model"
+            id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+        _resolve_cursor_keys(_DynModel, (("id", "asc", None),))
+        assert _DynModel in _CURSOR_KEYS_CACHE
+        ref = weakref.ref(_DynModel)
+        _DynBase.registry.dispose()
+        return ref
+
+    model_ref = _make_ephemeral_model()
+    gc.collect()
+    assert model_ref() is None

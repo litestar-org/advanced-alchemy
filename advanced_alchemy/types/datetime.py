@@ -1,15 +1,24 @@
 import datetime as dt
 from typing import Any, Optional
 
-from sqlalchemy import DateTime
+from sqlalchemy import DateTime, util
 from sqlalchemy.dialects.mysql import DATETIME as MYSQL_DATETIME
 from sqlalchemy.dialects.oracle import TIMESTAMP as ORA_TIMESTAMP
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
+from advanced_alchemy.types._cache_key import _static_type_cache_key  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.utils.deprecation import warn_deprecation
 
 __all__ = ("DateTimeUTC",)
+
+_MAX_FSP = 6
+
+
+def _validate_fsp_value(param_name: str, value: Any) -> None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_FSP):
+        msg = f"'{param_name}' must be an integer between 0 and {_MAX_FSP}, got {value!r}"
+        raise ValueError(msg)
 
 
 class DateTimeUTC(TypeDecorator[dt.datetime]):
@@ -47,12 +56,24 @@ class DateTimeUTC(TypeDecorator[dt.datetime]):
             timezone: Whether the underlying column type is timezone-aware.
             **kwargs: Keyword arguments forwarded to :class:`sqlalchemy.types.TypeDecorator`.
         """
+        _validate_fsp_value("fsp", fsp)
+        _validate_fsp_value("precision", precision)
         if fsp is not None and precision is not None and fsp != precision:
             msg = "Cannot specify both 'fsp' and 'precision' with different values"
             raise ValueError(msg)
         self.fsp = fsp if fsp is not None else precision
         self.timezone = timezone
         super().__init__(*args, **kwargs)
+
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        return _static_type_cache_key(self)
+
+    def __repr__(self) -> str:
+        parts = [f"timezone={self.timezone!r}"]
+        if self.fsp is not None:
+            parts.insert(0, f"fsp={self.fsp!r}")
+        return f"{type(self).__name__}({', '.join(parts)})"
 
     @property
     def python_type(self) -> type[dt.datetime]:

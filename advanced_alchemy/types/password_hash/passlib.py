@@ -2,8 +2,15 @@
 
 from typing import TYPE_CHECKING, Any, Union
 
+from sqlalchemy.sql.cache_key import NO_CACHE
+
 from advanced_alchemy.exceptions import MissingDependencyError
-from advanced_alchemy.types.password_hash.base import HashingBackend
+from advanced_alchemy.types.password_hash.base import (
+    _UNHASHABLE,  # pyright: ignore[reportPrivateUsage]
+    HashingBackend,
+    _freeze_cache_value,  # pyright: ignore[reportPrivateUsage]
+    _has_extra_instance_state,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.typing import PASSLIB_INSTALLED
 
 if TYPE_CHECKING:
@@ -11,6 +18,8 @@ if TYPE_CHECKING:
     from sqlalchemy import BinaryExpression, ColumnElement
 
 __all__ = ("PasslibHasher",)
+
+_PASSLIB_OWN_ATTRS = frozenset({"context"})
 
 
 class PasslibHasher(HashingBackend):
@@ -32,6 +41,17 @@ class PasslibHasher(HashingBackend):
         if not PASSLIB_INSTALLED:
             raise MissingDependencyError(package="passlib")
         self.context = context
+
+    def _cache_key(self) -> Any:
+        if type(self) is not PasslibHasher and _has_extra_instance_state(self, PasslibHasher, _PASSLIB_OWN_ATTRS):
+            return NO_CACHE
+        to_dict = getattr(self.context, "to_dict", None)
+        if not callable(to_dict):
+            return NO_CACHE
+        frozen = _freeze_cache_value(to_dict(), allow_containers=True)
+        if frozen is _UNHASHABLE:
+            return NO_CACHE
+        return (type(self), frozen)
 
     def hash(self, value: "Union[str, bytes]") -> str:
         """Hash the given value using the Passlib context.

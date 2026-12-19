@@ -1,7 +1,12 @@
 from typing import Any, Optional, Union, cast
 
 from sqlalchemy import TypeDecorator, util
+from sqlalchemy.sql.cache_key import NO_CACHE
 
+from advanced_alchemy.types._cache_key import (  # pyright: ignore[reportPrivateUsage]
+    _check_type_cache_ok,
+    _static_type_cache_key,
+)
 from advanced_alchemy.types.file_object.base import StorageBackend
 from advanced_alchemy.types.file_object.file import FileObject
 from advanced_alchemy.types.file_object.registry import storages
@@ -140,9 +145,16 @@ class StoredObject(TypeDecorator[OptionalFileObjectOrList]):
         return FileObject(**value)
 
     @util.non_memoized_property
-    def _static_cache_key(self) -> "tuple[Any, ...]":
+    def _static_cache_key(self) -> Any:
         """Return a SQLAlchemy statement cache key without resolving the storage backend."""
-        return (type(self), ("storage_key", self.storage_key), ("multiple", self.multiple))
+        if not _check_type_cache_ok(self):
+            return NO_CACHE
+        return _static_type_cache_key(
+            self,
+            exclude=("backend", "multiple"),
+            extra=(("storage_key", self.storage_key), ("multiple", self.multiple)),
+            check_cache_ok=False,
+        )
 
     def __repr__(self) -> str:
         """Return a string representation of the StoredObject."""

@@ -2,8 +2,15 @@
 
 from typing import TYPE_CHECKING, Any, Union
 
+from sqlalchemy.sql.cache_key import NO_CACHE
+
 from advanced_alchemy.exceptions import MissingDependencyError
-from advanced_alchemy.types.password_hash.base import HashingBackend
+from advanced_alchemy.types.password_hash.base import (
+    _UNHASHABLE,  # pyright: ignore[reportPrivateUsage]
+    HashingBackend,
+    _extract_attr_key,  # pyright: ignore[reportPrivateUsage]
+    _has_extra_instance_state,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.typing import PWDLIB_INSTALLED
 
 if TYPE_CHECKING:
@@ -11,6 +18,19 @@ if TYPE_CHECKING:
     from sqlalchemy import BinaryExpression, ColumnElement
 
 __all__ = ("PwdlibHasher",)
+
+_PWDLIB_CACHE_ATTRS = (
+    "rounds",
+    "prefix",
+    "time_cost",
+    "memory_cost",
+    "parallelism",
+    "hash_len",
+    "salt_len",
+    "encoding",
+    "type",
+)
+_PWDLIB_OWN_ATTRS = frozenset({"hasher"})
 
 
 class PwdlibHasher(HashingBackend):
@@ -28,6 +48,17 @@ class PwdlibHasher(HashingBackend):
         if not PWDLIB_INSTALLED:
             raise MissingDependencyError(package="pwdlib")
         self.hasher = hasher
+
+    def _cache_key(self) -> Any:
+        if type(self) is not PwdlibHasher and _has_extra_instance_state(self, PwdlibHasher, _PWDLIB_OWN_ATTRS):
+            return NO_CACHE
+        if not type(self.hasher).__module__.startswith("pwdlib.hashers."):
+            return NO_CACHE
+        inner: Any = getattr(self.hasher, "_hasher", self.hasher)
+        items = _extract_attr_key(inner, _PWDLIB_CACHE_ATTRS)
+        if items is _UNHASHABLE or not items:
+            return NO_CACHE
+        return (type(self), type(self.hasher), *items)
 
     def hash(self, value: "Union[str, bytes]") -> str:
         """Hash the given value using the Pwdlib context.

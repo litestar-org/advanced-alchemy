@@ -3,6 +3,7 @@
 import importlib
 import inspect
 import sys
+import threading
 from contextlib import AsyncExitStack, ExitStack
 from types import MappingProxyType
 from typing import (
@@ -238,9 +239,10 @@ class ServiceGroup:
             msg = f"ServiceGroup {cls.__name__} cannot mix async and sync service classes."
             raise ImproperConfigurationError(msg)
 
-        _GROUP_METADATA[cls] = _GroupMetadata(
-            MappingProxyType(merged_fields), MappingProxyType(merged_plans), next(iter(modes), None)
-        )
+        with _GROUP_METADATA_LOCK:
+            _GROUP_METADATA[cls] = _GroupMetadata(
+                MappingProxyType(merged_fields), MappingProxyType(merged_plans), next(iter(modes), None)
+            )
 
         for attr_name in new_fields:
             setattr(cls, attr_name, _ServiceFieldDescriptor(attr_name))
@@ -259,6 +261,7 @@ class _GroupMetadata(NamedTuple):
 
 
 _GROUP_METADATA: "WeakKeyDictionary[type[ServiceGroup], _GroupMetadata]" = WeakKeyDictionary()
+_GROUP_METADATA_LOCK = threading.Lock()
 
 
 def _collect_group_kwargs(

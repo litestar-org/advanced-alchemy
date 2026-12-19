@@ -7,6 +7,7 @@ Full integration tests are in test_routing_maker.py.
 """
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -134,3 +135,134 @@ async def test_async_repository_constructs_with_routing_session(async_routing_se
     assert repo.session is async_routing_session
     assert repo._dialect.name == "sqlite"
     assert repo._dialect is async_routing_session.get_bind().dialect
+
+
+async def test_query_repository_bind_group_async(tmp_path: Path) -> None:
+    """Async QueryRepository routes all methods via bind_group."""
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import Integer, select
+    from sqlalchemy.orm import DeclarativeBase
+
+    from advanced_alchemy.repository import SQLAlchemyAsyncQueryRepository
+    from advanced_alchemy.routing.context import reset_routing_context
+
+    pytest.importorskip("aiosqlite")
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _RouteItem(_Base):
+        __tablename__ = "async_route_items"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(100))
+
+    reset_routing_context()
+    paths = {group: tmp_path / f"{group}.db" for group in ("default", "writer_b", "read")}
+    for path in paths.values():
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE async_route_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+    with closing(sqlite3.connect(paths["writer_b"])) as db:
+        db.execute("INSERT INTO async_route_items (id, name) VALUES (1, 'async-b'), (2, 'async-b2')")
+        db.commit()
+
+    config = RoutingConfig(engines={group: [f"sqlite+aiosqlite:///{path}"] for group, path in paths.items()})
+    maker = RoutingAsyncSessionMaker(config)
+    session = maker()
+    try:
+        qrepo = SQLAlchemyAsyncQueryRepository(session=session)
+        assert await qrepo.count(select(_RouteItem), bind_group="writer_b") == 2
+        assert (
+            await qrepo.get_one(select(_RouteItem).where(_RouteItem.id == 1), bind_group="writer_b")
+        ).name == "async-b"
+        items, total = await qrepo.get_many_and_count(
+            select(_RouteItem).limit(1).offset(10), count_with_window_function=True, bind_group="writer_b"
+        )
+        assert items == []
+        assert total == 2
+    finally:
+        await session.close()
+        await maker.close_all()
+        reset_routing_context()
+
+
+async def test_routing_async_populate_existing_and_refresh_writer_isolation(tmp_path: Path) -> None:
+    """RoutingAsyncSession updates writer tracking on populate_existing/full refresh and preserves it on partial refresh."""
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import Integer, select
+    from sqlalchemy.orm import DeclarativeBase, deferred
+
+    from advanced_alchemy.exceptions import RepositoryError
+    from advanced_alchemy.routing.context import reset_routing_context, use_bind_group
+
+    pytest.importorskip("aiosqlite")
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _AsyncRow(_Base):
+        __tablename__ = "async_refresh_rows"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        name: Mapped[str] = mapped_column(String(100))
+        bio: Mapped[str] = deferred(mapped_column(String(100)))
+
+    reset_routing_context()
+    paths = {group: tmp_path / f"{group}_refresh.db" for group in ("default", "writer_b", "read")}
+    for group, path in paths.items():
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                "CREATE TABLE async_refresh_rows (id INTEGER PRIMARY KEY, name TEXT NOT NULL, bio TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO async_refresh_rows (id, name, bio) VALUES (1, ?, ?)", (f"from_{group}", f"bio_{group}")
+            )
+            db.commit()
+
+    config = RoutingConfig(
+        sticky_after_write=False,
+        engines={group: [f"sqlite+aiosqlite:///{path}"] for group, path in paths.items()},
+    )
+    maker = RoutingAsyncSessionMaker(config, session_config={"autoflush": False})
+    session = maker()
+    try:
+        # 1. Load from default, then refresh via populate_existing=True from writer_b
+        row = (await session.execute(select(_AsyncRow), execution_options={"bind_group": "default"})).scalar_one()
+        assert row.name == "from_default"
+
+        refreshed = (
+            await session.execute(
+                select(_AsyncRow).execution_options(populate_existing=True),
+                execution_options={"bind_group": "writer_b"},
+            )
+        ).scalar_one()
+        assert refreshed is row
+        assert refreshed.name == "from_writer_b"
+
+        # 2. Partial async refresh outside use_bind_group("writer_b") preserves writer_b tracking
+        refreshed.name = "updated_async_writer_b"
+        await session.refresh(refreshed, ["bio"])
+        with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+            await session.flush()
+        with use_bind_group("writer_b"):
+            await session.commit()
+
+        # 3. Full async refresh from default clears stale writer_b tracking
+        with use_bind_group("default"):
+            await session.refresh(row)
+        assert row.name == "from_default"
+        row.name = "updated_async_default"
+        with pytest.raises(RepositoryError, match="Cannot switch writer group"), use_bind_group("writer_b"):
+            await session.flush()
+        await session.commit()
+    finally:
+        await session.close()
+        await maker.close_all()
+        reset_routing_context()
+
+    with closing(sqlite3.connect(paths["default"])) as db:
+        assert db.execute("SELECT name FROM async_refresh_rows WHERE id = 1").fetchone() == ("updated_async_default",)
+    with closing(sqlite3.connect(paths["writer_b"])) as db:
+        assert db.execute("SELECT name FROM async_refresh_rows WHERE id = 1").fetchone() == ("updated_async_writer_b",)
