@@ -15,6 +15,8 @@ from litestar.typing import FieldDefinition
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
+import advanced_alchemy.typing as aa_typing
+from advanced_alchemy._typing import UUIDUtilsStub
 from advanced_alchemy.base import UUIDAuditBase
 from advanced_alchemy.extensions.litestar import (
     SQLAlchemyAsyncConfig,
@@ -352,3 +354,43 @@ def test_serialization_plugin_supports_deepcopy_pickle_and_uninitialized_subclas
             self._type_dto_map = {}
 
     assert _CustomPlugin().create_dto_for_type(field_def) is not None
+
+
+@pytest.mark.parametrize(
+    ("uuid_installed", "use_stub", "expect_active"),
+    [
+        (True, False, True),
+        (False, False, False),
+        (True, True, False),
+    ],
+)
+def test_serialization_plugin_uuid_utils_states(
+    monkeypatch: pytest.MonkeyPatch,
+    uuid_installed: bool,
+    use_stub: bool,
+    expect_active: bool,
+) -> None:
+    """Verify uuid_utils encoder/decoder registration handles installed, uninstalled, and stubbed states."""
+
+    class _FakeUUIDUtils:
+        pass
+
+    monkeypatch.setattr(aa_typing, "UUID_UTILS_INSTALLED", uuid_installed)
+    if use_stub:
+        monkeypatch.setattr(aa_typing, "UUIDUtils", UUIDUtilsStub)
+    elif uuid_installed:
+        monkeypatch.setattr(aa_typing, "UUIDUtils", _FakeUUIDUtils)
+
+    app_config = SQLAlchemySerializationPlugin().on_app_init(AppConfig())
+    encoders = app_config.type_encoders or {}
+    decoders = list(app_config.type_decoders or ())
+
+    if expect_active:
+        assert _FakeUUIDUtils in encoders
+        matching = [predicate for predicate, _ in decoders if predicate(_FakeUUIDUtils)]
+        assert len(matching) == 1
+        assert matching[0](object) is False
+    else:
+        assert _FakeUUIDUtils not in encoders
+        assert UUIDUtilsStub not in encoders
+        assert not any(predicate(_FakeUUIDUtils) for predicate, _ in decoders)

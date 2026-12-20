@@ -229,6 +229,27 @@ def test_dependency_cache_add_get_dependencies() -> None:
         assert cache.get_dependencies("missing") is None
 
 
+class _ListSubclass(list[Any]):
+    pass
+
+
+class _SetSubclass(set[Any]):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (FieldNameType(name="id", type_hint=str), ("id", str)),
+        (_ListSubclass([{"b": 2, "a": 1}]), [{"a": 1, "b": 2}]),
+        (_SetSubclass(["b", "a"]), {"a", "b"}),
+    ],
+)
+def test_make_hashable_normalizes_container_subclasses(left: Any, right: Any) -> None:
+    """Verify make_hashable recurses into NamedTuple, list, and set subclasses rather than stringifying them."""
+    assert make_hashable(left) == make_hashable(right)
+
+
 def test_dependency_cache_get_set_by_config() -> None:
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(SingletonMeta, "_instances", {})

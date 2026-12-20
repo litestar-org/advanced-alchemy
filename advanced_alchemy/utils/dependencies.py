@@ -287,17 +287,11 @@ def make_hashable(value: Any) -> HashableType:
         mapping = cast("Mapping[Any, Any]", value)  # type: ignore[redundant-cast]
         items = [(str(key), make_hashable(mapping[key])) for key in sorted(mapping.keys(), key=str)]
         return tuple(items)
-    if isinstance(value, list):
-        values = cast("Iterable[Any]", value)
-        return tuple(make_hashable(item) for item in values)
+    if isinstance(value, (list, tuple)):
+        return tuple(make_hashable(item) for item in cast("Iterable[Any]", value))
     if isinstance(value, set):
-        values = cast("Iterable[Any]", value)
-        hashable_items = [make_hashable(item) for item in values]
-        filtered_items = [item for item in hashable_items if item is not None]
-        return tuple(sorted(filtered_items, key=str))
-    if isinstance(value, tuple):
-        values = cast("tuple[Any, ...]", value)  # type: ignore[redundant-cast]
-        return tuple(make_hashable(item) for item in values)
+        set_items = [make_hashable(item) for item in cast("Iterable[Any]", value)]
+        return tuple(sorted((item for item in set_items if item is not None), key=str))
     if isinstance(value, (str, int, float, bool, type(None))):
         return value
     return str(value)
