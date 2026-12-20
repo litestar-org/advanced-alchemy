@@ -5156,6 +5156,69 @@ async def test_async_query_repository_basic_short_circuits_when_count_is_zero(
     assert calls == 1
 
 
+@pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
+def test_sync_query_repository_window_skips_fallback_on_empty_first_page(
+    offset_sync_repo: _SyncOffsetItemRepository,
+    offset: int | None,
+) -> None:
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
+    if offset is not None:
+        statement = statement.offset(offset)
+    calls = 0
+    original_execute = repo.execute
+
+    def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = repo.get_many_and_count(statement, count_with_window_function=True)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+@pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
+async def test_async_query_repository_window_skips_fallback_on_empty_first_page(
+    offset_async_repo: _AsyncOffsetItemRepository,
+    offset: int | None,
+) -> None:
+    repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
+    if offset is not None:
+        statement = statement.offset(offset)
+    calls = 0
+    original_execute = repo.execute
+
+    async def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return await original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = await repo.get_many_and_count(statement, count_with_window_function=True)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+def test_sync_query_repository_window_falls_back_for_dynamic_bindparam_limit(
+    offset_sync_repo: _SyncOffsetItemRepository,
+) -> None:
+    from sqlalchemy import bindparam
+
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id <= 3).limit(bindparam("lim", 0))
+
+    items, total = repo.get_many_and_count(statement, count_with_window_function=True)
+    assert items == []
+    assert total == 3
+
+
 async def test_exists_uses_select_1_limit_1_and_update_many_chunks_non_returning() -> None:
     """exists() executes SELECT 1 ... LIMIT 1 (no COUNT) and update_many chunks re-SELECTs cleanly."""
     from sqlalchemy import event

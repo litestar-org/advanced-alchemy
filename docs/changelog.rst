@@ -57,6 +57,7 @@
 
     .. change:: harden SQLAlchemy cache keys, listeners, routing, filters, and aliased upserts
         :type: bugfix
+        :pr: 969
 
         Fixes SQLAlchemy statement cache-key collisions and thread-safety issues
         across ``GUID``, ``DateTimeUTC`` (adding ``0 <= fsp <= 6`` validation and
