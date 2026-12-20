@@ -17,6 +17,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/advanced-alchemy)](https://pypi.org/project/advanced-alchemy/)
 [![License](https://img.shields.io/pypi/l/advanced-alchemy)](https://github.com/litestar-org/advanced-alchemy/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-advanced--alchemy.litestar.dev-1d4ed8)](https://advanced-alchemy.litestar.dev/latest/)
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/litestar-org/advanced-alchemy?utm_source=badge)
 
 [Documentation](https://advanced-alchemy.litestar.dev/latest/) · [Getting Started](https://advanced-alchemy.litestar.dev/latest/getting-started.html) · [Data Modeling](https://advanced-alchemy.litestar.dev/latest/usage/modeling/index.html) · [Repositories](https://advanced-alchemy.litestar.dev/latest/usage/repositories/index.html) · [Services](https://advanced-alchemy.litestar.dev/latest/usage/services.html) · [Frameworks](https://advanced-alchemy.litestar.dev/latest/usage/frameworks/index.html) · [API Reference](https://advanced-alchemy.litestar.dev/latest/reference/index.html)
 <!-- prettier-ignore-end -->
