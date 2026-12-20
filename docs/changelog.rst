@@ -5,6 +5,202 @@
 
 .. changelog:: 1.13.0
 
+    .. note::
+        **1.13.0 upgrade notes**
+
+        - ``DateTimeUTC()`` now emits a deprecation warning when ``fsp`` is omitted
+          on MySQL/MariaDB (``DATETIME``) and Oracle (``DATE``), where whole-second
+          storage truncates fractional seconds. Pass ``DateTimeUTC(fsp=6)`` to
+          preserve microseconds or ``DateTimeUTC(fsp=0)`` to keep whole-second
+          precision and silence the warning (``fsp=6`` becomes the default in 2.0).
+        - :attr:`~advanced_alchemy.extensions.litestar.store.StoreModelMixin.expires_at`
+          is now nullable so non-expiring entries store ``NULL`` instead of
+          ``datetime.max``; alter existing ``NOT NULL`` columns before storing
+          entries without an expiration.
+        - Non-integrity SQLAlchemy :class:`~sqlalchemy.exc.StatementError`
+          subclasses now raise :class:`~advanced_alchemy.exceptions.RepositoryError`
+          instead of :class:`~advanced_alchemy.exceptions.IntegrityError`.
+        - ``EncryptedString`` resolves keys lazily from engine config,
+          ``set_default_encryption_key()``, ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``,
+          or a key derived via HMAC-SHA256 from non-empty ``SECRET_KEY`` when
+          ``key_env`` is omitted. Rotating ``SECRET_KEY`` makes rows encrypted
+          under that fallback undecryptable. ``TOTPSecret`` does not use the
+          ``SECRET_KEY`` fallback and requires an explicit key, configured
+          default, or ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``. Explicit empty keys
+          raise ``ImproperConfigurationError``.
+        - New DuckDB ``Vector`` columns use native ``FLOAT[dim]`` / ``FLOAT[]``
+          storage; existing ``JSON`` columns remain readable, though distance
+          comparators require migrating those columns to ``FLOAT[dim]``. Alembic
+          templates auto-enable ``alembic-postgresql-enum`` when installed.
+
+    .. change:: honor bind_group on repository writes and reject cockroachdb MERGE
+        :type: bugfix
+        :pr: 961
+
+        Routes ``add``, ``add_many``, ``upsert``, ``update_many``, and fallback
+        ``upsert_many`` calls (including post-commit refreshes on ``add`` and
+        ``upsert``) through the resolved ``bind_group`` context in sync and async
+        repositories. Raises ``NotImplementedError`` up front when
+        ``OnConflictUpsert.create_merge_upsert`` or ``create_merge_many`` is
+        called with ``dialect_name="cockroachdb"``.
+
+    .. change:: convert nested TypedDict ORM relationships and widen to_schema overloads
+        :type: bugfix
+        :pr: 960
+
+        Recursively normalizes nested ``TypedDict`` fields (direct, sequence, and
+        mapping fields) from ORM relationships in
+        :meth:`~advanced_alchemy.service.ResultConverter.to_schema` and widens
+        ``to_schema`` static overloads so ``Optional``, ``Annotated``, and
+        nullable sequence inputs type-check without casting.
+
+    .. change:: fix MERGE routing, password-hash cache keys, and upsert execution options
+        :type: bugfix
+        :pr: 947
+
+        Marks :class:`~advanced_alchemy.operations.MergeStatement` with
+        ``is_dml = True``, ``inherit_cache = False``, and SQLAlchemy ``Generative``
+        support so ``.execution_options(...)`` clones cleanly, and updates
+        ``RoutingSyncSession`` to route ``is_dml is True`` clauses to writers.
+        Copies ``execution_options`` before defaulting ``populate_existing=True``
+        on returning ``update_many`` calls and propagates execution options across
+        all ``_execute_upsert_chunk`` branches. Adds ``_static_cache_key``
+        properties on ``PasswordHash`` and ``OneTimeCode`` covering built-in
+        ``pwdlib`` hashers, bound ``__slots__`` on custom backends, and
+        ``cache_ok = True`` subclass attributes (returning ``NO_CACHE`` for custom
+        ``pwdlib`` hashers), and removes deprecated ``future=True`` from Alembic
+        ``env.py`` templates.
+
+    .. change:: add SECRET_KEY fallback, session config options, and mssql-python extra
+        :type: feature
+        :pr: 947
+
+        Adds HMAC-SHA256 key derivation from non-empty ``SECRET_KEY`` as a
+        fallback on ``EncryptedString`` when ``ADVANCED_ALCHEMY_ENCRYPTION_KEY``
+        and ``key_env`` are unset (while keeping ``TOTPSecret`` fail-closed).
+        Honors ``AsyncSessionConfig.sync_session_class`` subclasses,
+        ``sessionmaker`` instances, and callable factories alongside session
+        listeners (raising ``ImproperConfigurationError`` when combined with
+        ``routing_config``), adds ``close_resets_only`` to ``GenericSessionConfig``,
+        adds the ``mssql-python`` optional extra (Python 3.10+), and refreshes
+        ``uv.lock`` SQLAlchemy pins (``2.0.59`` / ``2.1.10``).
+
+    .. change:: defer optional dependency and subpackage imports
+        :type: misc
+        :pr: 945
+
+        Defers optional dependency imports (``pydantic``, ``msgspec``, ``attrs``,
+        ``cattrs``, ``sqlmodel``, ``uuid_utils``, ``litestar``, ``numpy``, and
+        ``uvloop``), ``advanced_alchemy.extensions.fastapi`` re-exports, and
+        top-level subpackage re-exports via module ``__getattr__`` and a lazy
+        SQLAlchemy type-annotation registry so importing ``advanced_alchemy``
+        avoids eagerly loading unused optional packages.
+
+    .. change:: cache mapper metadata and streamline repository bulk paths
+        :type: misc
+        :pr: 944
+
+        Caches mapper reflection metadata across repositories and model mixins,
+        reduces redundant per-row work in ``SQLAlchemyAsyncRepository`` and
+        ``SQLAlchemySyncRepository`` bulk operations, and trims overhead in cache
+        serializers.
+
+    .. change:: add concrete container fast paths across core and extensions
+        :type: misc
+        :pr: 943
+
+        Adds exact-type fast paths for concrete containers and removes redundant
+        lookups across core utilities and framework extensions.
+
+    .. change:: precompile regexes, add ASCII slugify fast path, and reuse CSV buffers
+        :type: misc
+        :pr: 942
+
+        Precompiles hot-path regular expressions, adds an ASCII fast path to
+        ``slugify`` (without caching inputs), exports ``camelize`` with
+        ``maxsize=1024``, initializes and reuses CSV writer buffers lazily during
+        fixture serialization, and passes lazy arguments to debug logging.
+
+    .. change:: support configurable Shibuya documentation announcement banner
+        :type: misc
+        :pr: 941
+
+        Allows setting the Shibuya documentation announcement banner via the
+        ``ADVANCED_ALCHEMY_DOCS_ANNOUNCEMENT`` environment variable in Sphinx
+        configuration.
+
+    .. change:: verify Spanner BigIntBase sequence and IdentityBase DDL/DML compilation
+        :type: misc
+        :pr: 940
+
+        Adds dialect compilation coverage and documentation for ``BigIntBase``
+        sequence defaults and ``IdentityBase`` identity column DDL and DML
+        compilation on Spanner, and raises the ``spanner`` optional dependency
+        bound to ``sqlalchemy-spanner>=1.11.0``.
+
+    .. change:: handle default_factory msgspec Struct dumps and generic or TypedDict to_schema targets
+        :type: bugfix
+        :pr: 939
+
+        Evaluates ``default_factory`` defaults when ``exclude_defaults=True`` in
+        ``schema_dump()`` for ``msgspec.Struct`` values while keeping the dump
+        shallow so nested structs retain ``tag`` and ``rename`` metadata. Adds
+        support for parameterized ``Struct`` and ``TypedDict`` targets (including
+        ``Optional`` and ``Annotated`` wrappers) in
+        :meth:`~advanced_alchemy.service.ResultConverter.to_schema`, preserves
+        ``target_type(value)`` fallback coercion for plain types, and adds a
+        fallback in ``get_type_adapter()`` for unhashable annotations.
+
+    .. change:: optimize msgspec JSON encode/decode fast paths and binary callers
+        :type: misc
+        :pr: 938
+
+        Streamlines ``MsgspecSerializer`` encode/decode fast paths (including
+        custom type encoder prewalk detection) and avoids extra encoding copies for
+        binary callers in cache serializers, repositories, and fixtures.
+
+    .. change:: fix dataclass proxy checks, bound serializer cache, and guard shared caches
+        :type: bugfix
+        :pr: 937
+
+        Delegates ``is_dataclass()`` to the standard library (returning ``False``
+        for proxies that only expose ``__dataclass_fields__`` via ``__getattr__``),
+        bounds the serializer cache size, and adds lock synchronization around
+        shared caches and ``SingletonMeta`` (per-class lock) for free-threaded
+        Python runtimes while keeping ``SQLAlchemySerializationPlugin`` picklable
+        and deepcopy-safe.
+
+    .. change:: narrow is_msgspec_struct TypeGuard and skip schema_dump for plain JSON
+        :type: bugfix
+        :pr: 936
+
+        Narrows ``is_msgspec_struct`` to ``TypeGuard[Struct]``, skips redundant
+        ``schema_dump`` conversions for plain JSON payloads, handles ``list``
+        subclasses in Flask, Sanic, and Starlette JSON serializers, and adds
+        compatibility shims in ``advanced_alchemy.typing``.
+
+    .. change:: prefer matching filenames in nested fixture ZIP archives
+        :type: bugfix
+        :pr: 934
+
+        Selects matching fixture filenames inside nested ZIP directories while
+        ignoring macOS archive metadata entries such as ``__MACOSX/`` and
+        AppleDouble ``._*`` files.
+
+    .. change:: speed up mock repository instantiation
+        :type: misc
+        :pr: 927
+
+        Replaces ``create_autospec`` with a lightweight class-based implementation
+        in the mock repository to reduce test setup overhead.
+
+    .. change:: bind repository TypeVars to repository protocols
+        :type: bugfix
+        :pr: 924
+
+        Binds repository ``TypeVar`` parameters to the repository protocols and
+        synchronizes protocol method signatures across sync and async variants.
+
     .. change:: finalize 1.13 release fixes, native SQLAlchemy utilities, performance improvements, and shell discovery
         :type: bugfix
         :pr: 921
