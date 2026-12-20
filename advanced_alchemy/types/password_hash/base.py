@@ -8,18 +8,11 @@ from typing import Any, Optional, Union, cast
 from sqlalchemy import BinaryExpression, ColumnElement, FunctionElement, String, TypeDecorator, util
 from sqlalchemy.sql.cache_key import NO_CACHE
 
-_ARGON2_CACHE_ATTRS = ("time_cost", "memory_cost", "parallelism", "hash_len", "salt_len", "encoding", "type")
-_PWDLIB_CACHE_ATTRS = (
-    "rounds",
-    "prefix",
-    "time_cost",
-    "memory_cost",
-    "parallelism",
-    "hash_len",
-    "salt_len",
-    "encoding",
-    "type",
+from advanced_alchemy.types._cache_key import (  # pyright: ignore[reportPrivateUsage]
+    _check_type_cache_ok,
+    _static_type_cache_key,
 )
+
 _UNHASHABLE = object()
 
 
@@ -88,6 +81,10 @@ class HashingBackend(abc.ABC):
         Returns:
             A SQLAlchemy binary expression for the comparison.
         """
+
+    def _cache_key(self) -> Any:
+        """Return a hashable cache-key descriptor for statement caching, or ``NO_CACHE``."""
+        return _custom_backend_cache_key(self, type(self))
 
 
 class HashedPassword:
@@ -178,9 +175,17 @@ class PasswordHash(TypeDecorator[str]):
 
     @util.non_memoized_property
     def _static_cache_key(self) -> Any:
-        raw_key: Any = super()._static_cache_key
-        self.__dict__.pop("_static_cache_key", None)
-        return _replace_backend_cache_key(raw_key, self.backend)
+        if not _check_type_cache_ok(self):
+            return NO_CACHE
+        backend_key = _backend_cache_key(self.backend)
+        if backend_key is NO_CACHE:
+            return NO_CACHE
+        return _static_type_cache_key(
+            self,
+            exclude=("backend",),
+            extra=(("backend", backend_key),),
+            check_cache_ok=False,
+        )
 
     def process_bind_param(self, value: Any, dialect: Any) -> "Union[str, FunctionElement[str], None]":
         """Process the value before binding it to the SQL statement.
@@ -260,46 +265,10 @@ class _PreHashedPassword(str):
     __slots__ = ()
 
 
-def _replace_backend_cache_key(raw_key: Any, backend: object) -> Any:
-    """Return ``raw_key`` with its ``backend`` entry replaced by a hashable descriptor."""
-    if raw_key is NO_CACHE:
-        return NO_CACHE
-    backend_key = _backend_cache_key(backend)
-    if backend_key is NO_CACHE:
-        return NO_CACHE
-    filtered = tuple(item for item in raw_key[1:] if item[0] != "backend")
-    return (raw_key[0], *filtered, ("backend", backend_key))
-
-
 def _backend_cache_key(backend: object) -> Any:
     """Build a hashable cache-key descriptor for a hashing backend instance."""
-    backend_cls = type(backend)
-    module_name = backend_cls.__module__
-    class_name = backend_cls.__name__
-    backend_any = cast("Any", backend)
-    result: Any = NO_CACHE
-
-    if module_name == "advanced_alchemy.types.password_hash.bcrypt" and class_name == "BcryptHasher":
-        result = (backend_cls, ("rounds", backend_any.rounds), ("prefix", backend_any.prefix))
-    elif module_name == "advanced_alchemy.types.password_hash.argon2" and class_name == "Argon2Hasher":
-        items = _extract_attr_key(backend_any.hasher, _ARGON2_CACHE_ATTRS)
-        if items is not _UNHASHABLE:
-            result = (backend_cls, *items)
-    elif module_name == "advanced_alchemy.types.password_hash.passlib" and class_name == "PasslibHasher":
-        to_dict = getattr(backend_any.context, "to_dict", None)
-        if callable(to_dict):
-            frozen = _freeze_cache_value(to_dict(), allow_containers=True)
-            if frozen is not _UNHASHABLE:
-                result = (backend_cls, frozen)
-    elif module_name == "advanced_alchemy.types.password_hash.pwdlib" and class_name == "PwdlibHasher":
-        if type(backend_any.hasher).__module__.startswith("pwdlib.hashers."):
-            inner: Any = getattr(backend_any.hasher, "_hasher", backend_any.hasher)
-            items = _extract_attr_key(inner, _PWDLIB_CACHE_ATTRS)
-            if items is not _UNHASHABLE and items:
-                result = (backend_cls, type(backend_any.hasher), *items)
-    else:
-        result = _custom_backend_cache_key(backend, backend_cls)
-
+    cache_key_fn = getattr(backend, "_cache_key", None)
+    result: Any = cache_key_fn() if callable(cache_key_fn) else _custom_backend_cache_key(backend, type(backend))
     if result is NO_CACHE:
         return NO_CACHE
     try:
@@ -345,7 +314,7 @@ def _freeze_cache_value(value: object, *, allow_containers: bool = False) -> Any
     return frozen
 
 
-def _extract_attr_key(obj: Any, attr_names: tuple[str, ...]) -> Any:
+def _extract_attr_key(obj: Any, attr_names: tuple[str, ...]) -> Any:  # pyright: ignore[reportUnusedFunction]
     items: list[tuple[str, Any]] = []
     for name in attr_names:
         if hasattr(obj, name):
@@ -356,12 +325,17 @@ def _extract_attr_key(obj: Any, attr_names: tuple[str, ...]) -> Any:
     return tuple(items)
 
 
-def _custom_backend_cache_key(backend: object, backend_cls: type[object]) -> Any:
-    """Return a cache key only for stateless custom backends so instance secrets never enter cache keys."""
+def _has_extra_instance_state(backend: object, base_cls: type[object], allowed_attrs: frozenset[str]) -> bool:
+    """Return True if a subclass of ``base_cls`` stores extra instance attributes or populated slots."""
+    backend_cls = type(backend)
+    if backend_cls is base_cls:
+        return False
     with contextlib.suppress(TypeError):
-        if vars(backend):
-            return NO_CACHE
+        if any(name not in allowed_attrs for name in vars(backend)):
+            return True
     for cls in backend_cls.__mro__:
+        if cls is base_cls:
+            break
         raw_slots = cls.__dict__.get("__slots__")
         if raw_slots is None:
             continue
@@ -375,5 +349,12 @@ def _custom_backend_cache_key(backend: object, backend_cls: type[object]) -> Any
                 else slot_name
             )
             if hasattr(backend, attr_name):
-                return NO_CACHE
+                return True
+    return False
+
+
+def _custom_backend_cache_key(backend: object, backend_cls: type[object]) -> Any:
+    """Return a cache key only for stateless custom backends so instance secrets never enter cache keys."""
+    if _has_extra_instance_state(backend, object, frozenset()):
+        return NO_CACHE
     return (backend_cls,)

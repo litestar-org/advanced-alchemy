@@ -8,6 +8,7 @@ import datetime as dt
 import inspect as py_inspect
 import logging
 import os
+import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -232,6 +233,7 @@ class DependencyCache(metaclass=SingletonMeta):
 
     def __init__(self) -> None:
         self.dependencies: dict[HashableType, Any] = {}
+        self._lock = threading.Lock()
 
     def add_dependencies(self, key: HashableType, dependencies: Any) -> None:
         """Cache dependency providers by a precomputed key.
@@ -240,7 +242,8 @@ class DependencyCache(metaclass=SingletonMeta):
             key: Precomputed cache key.
             dependencies: Dependency provider object to cache.
         """
-        self.dependencies[key] = dependencies
+        with self._lock:
+            self.dependencies[key] = dependencies
 
     def get_dependencies(self, key: HashableType) -> Optional[Any]:
         """Retrieve dependency providers by a precomputed key.
@@ -260,7 +263,9 @@ class DependencyCache(metaclass=SingletonMeta):
             config: Filter configuration used to derive a cache key.
             dependencies: Dependency provider object to cache.
         """
-        self.dependencies[make_hashable(config)] = dependencies
+        cache_key = make_hashable(config)
+        with self._lock:
+            self.dependencies[cache_key] = dependencies
 
     def get(self, config: FilterConfig) -> Optional[Any]:
         """Retrieve dependency providers by filter config.

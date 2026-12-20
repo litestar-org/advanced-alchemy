@@ -930,3 +930,86 @@ class TestResolveUpsertStrategy:
                 conflict_columns=["key", "namespace"],
                 dialect_name="cockroachdb",
             )
+
+
+def test_operations_mssql_merge_upsert_mysql_reserved_cols_sqlite_and_pk_defaults() -> None:
+    """Verify MSSQL create_merge_upsert, unsupported dialect rejection, MySQL self/inserted cols, SQLite insert, and _apply_pk_defaults."""
+    from sqlalchemy import Column, Integer, MetaData, String, Table
+    from sqlalchemy.dialects import mssql, mysql
+
+    from advanced_alchemy.operations import _apply_pk_defaults  # pyright: ignore[reportPrivateUsage]
+
+    metadata = MetaData()
+    tbl = Table(
+        "ops_hardening",
+        metadata,
+        Column("db_id", Integer, primary_key=True, key="pk_key", default=lambda: 42),
+        Column("self", String(20)),
+        Column("inserted", String(20)),
+    )
+
+    # 1. _apply_pk_defaults uses pk_col.key
+    rows = _apply_pk_defaults(tbl, [{"self": "a", "inserted": "b"}])
+    assert rows == [{"self": "a", "inserted": "b", "pk_key": 42}]
+    rows_existing = _apply_pk_defaults(tbl, [{"pk_key": 7, "self": "a", "inserted": "b"}])
+    assert rows_existing == [{"pk_key": 7, "self": "a", "inserted": "b"}]
+
+    # 2. MSSQL create_merge_upsert emits valid T-SQL VALUES MERGE (zero pyformat %(...)s)
+    mssql_stmt, mssql_params = OnConflictUpsert.create_merge_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mssql",
+    )
+    mssql_sql = str(mssql_stmt.compile(dialect=mssql.dialect()))  # type: ignore[no-untyped-call]
+    assert "MERGE INTO" in mssql_sql
+    assert "VALUES (" in mssql_sql
+    assert "%(" not in mssql_sql
+    assert mssql_params == {}
+
+    # Unsupported explicit dialects raise NotImplementedError
+    for bad_dialect in ("sqlite", "mysql", "mariadb", "cockroachdb"):
+        with pytest.raises(NotImplementedError):
+            OnConflictUpsert.create_merge_upsert(
+                table=tbl,
+                values={"pk_key": 1, "self": "a", "inserted": "b"},
+                conflict_columns=["pk_key"],
+                dialect_name=bad_dialect,
+            )
+
+    # 3. MySQL positional updates allow columns named 'self' and 'inserted'
+    mysql_single = OnConflictUpsert.create_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mysql",
+    )
+    mysql_many = OnConflictUpsert.create_upsert_many(
+        table=tbl,
+        rows=[{"pk_key": 1, "self": "a", "inserted": "b"}],
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mysql",
+    )
+    assert "ON DUPLICATE KEY UPDATE" in str(mysql_single.compile(dialect=mysql.dialect()))
+    assert "ON DUPLICATE KEY UPDATE" in str(mysql_many.compile(dialect=mysql.dialect()))
+
+    # 4. SQLite uses sqlalchemy.dialects.sqlite.Insert
+    sqlite_single = OnConflictUpsert.create_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self"],
+        dialect_name="sqlite",
+    )
+    sqlite_many = OnConflictUpsert.create_upsert_many(
+        table=tbl,
+        rows=[{"pk_key": 1, "self": "a", "inserted": "b"}],
+        conflict_columns=["pk_key"],
+        update_columns=["self"],
+        dialect_name="sqlite",
+    )
+    assert type(sqlite_single).__module__.startswith("sqlalchemy.dialects.sqlite")
+    assert type(sqlite_many).__module__.startswith("sqlalchemy.dialects.sqlite")

@@ -784,3 +784,434 @@ async def test_pending_changes_stay_on_the_original_writer(writer_repo: Any, tmp
     await _resolve(writer_repo.session.commit())
     assert _writer_rows(tmp_path, "writer_b") == [(1, "changed"), (2, "updated"), (3, "updated"), (4, "fourth")]
     assert _writer_rows(tmp_path, "default") == _writer_rows(tmp_path, "read") == []
+
+
+def _make_three_group_routing_sync(tmp_path: Path) -> tuple[RoutingSyncSessionMaker, dict[str, Path]]:
+    paths = {group: tmp_path / f"{group}.db" for group in ("default", "writer_b", "read")}
+    for path in paths.values():
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE writer_item (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+    config = RoutingConfig(engines={group: [f"sqlite:///{path}"] for group, path in paths.items()})
+    return RoutingSyncSessionMaker(config), paths
+
+
+def test_query_repository_bind_group_sync_and_context_preservation(tmp_path: Path) -> None:
+    """QueryRepository routes all methods via bind_group; commit/rollback preserve caller routing contexts."""
+    from advanced_alchemy.repository import SQLAlchemySyncQueryRepository
+    from advanced_alchemy.routing import primary_context
+    from advanced_alchemy.routing.context import bind_group_var
+
+    reset_routing_context()
+    maker, paths = _make_three_group_routing_sync(tmp_path)
+    with closing(sqlite3.connect(paths["default"])) as db:
+        db.execute("INSERT INTO writer_item (id, name) VALUES (1, 'from-default')")
+        db.commit()
+    with closing(sqlite3.connect(paths["writer_b"])) as db:
+        db.execute("INSERT INTO writer_item (id, name) VALUES (1, 'from-writer-b'), (2, 'second-b')")
+        db.commit()
+    with closing(sqlite3.connect(paths["read"])) as db:
+        db.execute("INSERT INTO writer_item (id, name) VALUES (1, 'from-read')")
+        db.commit()
+
+    session = maker()
+    try:
+        qrepo = SQLAlchemySyncQueryRepository(session=session)
+        assert qrepo.count(select(_WriterItem), bind_group="writer_b") == 2
+        assert qrepo.count(select(_WriterItem), bind_group="read") == 1
+        assert (
+            qrepo.get_one(select(_WriterItem).where(_WriterItem.id == 1), bind_group="writer_b").name == "from-writer-b"
+        )
+        assert qrepo.get_one_or_none(select(_WriterItem).where(_WriterItem.id == 2), bind_group="read") is None
+        rows = qrepo.get_many(select(_WriterItem), bind_group="writer_b")
+        assert len(rows) == 2
+        items_win, total_win = qrepo.get_many_and_count(
+            select(_WriterItem).limit(1).offset(10), count_with_window_function=True, bind_group="writer_b"
+        )
+        assert items_win == []
+        assert total_win == 2
+        items_basic, total_basic = qrepo.get_many_and_count(
+            select(_WriterItem), count_with_window_function=False, bind_group="writer_b"
+        )
+        assert len(items_basic) == 2
+        assert total_basic == 2
+
+        # commit() and rollback() preserve caller use_bind_group() and primary_context() while resetting stickiness
+        with use_bind_group("writer_b"), primary_context():
+            stick_to_primary_var.set(True)
+            session.commit()
+            assert bind_group_var.get() == "writer_b"
+            assert force_primary_var.get() is True
+            assert stick_to_primary_var.get() is False
+
+            stick_to_primary_var.set(True)
+            session.rollback()
+            assert bind_group_var.get() == "writer_b"
+            assert force_primary_var.get() is True
+            assert stick_to_primary_var.get() is False
+    finally:
+        session.close()
+        maker.close_all()
+        reset_routing_context()
+
+
+def test_routing_listeners_active_without_importing_repository(tmp_path: Path) -> None:
+    """Importing RoutingSyncSession alone (under lazy imports) must register and enforce isolation listeners."""
+    import subprocess
+    import sys
+
+    db_a = tmp_path / "iso_a.db"
+    db_b = tmp_path / "iso_b.db"
+    code = f"""
+import sys
+from sqlalchemy import Integer, String, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Mapped, Mapper, mapped_column
+from advanced_alchemy.config.routing import RoutingConfig
+from advanced_alchemy.exceptions import RepositoryError
+from advanced_alchemy.routing import RoutingSyncSessionMaker, use_bind_group
+from advanced_alchemy.routing.session import (
+    RoutingSyncSession,
+    _remember_attached_writer,
+    _remember_loaded_writer,
+    _remember_refreshed_writer,
+    _validate_routing_before_flush,
+)
+
+assert "advanced_alchemy.repository" not in sys.modules
+assert event.contains(RoutingSyncSession, "after_attach", _remember_attached_writer)
+assert event.contains(RoutingSyncSession, "before_flush", _validate_routing_before_flush)
+assert not event.contains(Mapper, "load", _remember_loaded_writer)
+assert not event.contains(Mapper, "refresh", _remember_refreshed_writer)
+
+class Base(DeclarativeBase):
+    pass
+
+class Item(Base):
+    __tablename__ = "iso_item"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(20))
+
+eng_a = create_engine("sqlite:///{db_a}")
+eng_b = create_engine("sqlite:///{db_b}")
+Base.metadata.create_all(eng_a)
+Base.metadata.create_all(eng_b)
+eng_a.dispose()
+eng_b.dispose()
+cfg = RoutingConfig(engines={{"default": ["sqlite:///{db_a}"], "b": ["sqlite:///{db_b}"]}})
+maker = RoutingSyncSessionMaker(cfg)
+session = maker()
+assert event.contains(Mapper, "load", _remember_loaded_writer)
+assert event.contains(Mapper, "refresh", _remember_refreshed_writer)
+try:
+    with use_bind_group("b"):
+        session.add(Item(id=1, name="x"))
+    try:
+        session.flush()
+    except RepositoryError:
+        pass
+    else:
+        raise AssertionError("Expected RepositoryError on cross-group flush without importing repository")
+finally:
+    session.close()
+    maker.close_all()
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_routing_rollback_evicts_transient_and_autoflush_direct_flush_isolated(tmp_path: Path) -> None:
+    """rollback() prunes transient tracking, autoflush/direct flush enforce writer isolation, and default clears stale entries."""
+    from advanced_alchemy.routing.session import _ROUTING_INSTANCE_GROUPS_KEY, record_routing_instance_group
+
+    reset_routing_context()
+    maker, _paths = _make_three_group_routing_sync(tmp_path)
+    session = maker()
+    try:
+        # 1. Transient added under writer_b is pruned on rollback()
+        transient = _WriterItem(id=1, name="transient")
+        with use_bind_group("writer_b"):
+            session.add(transient)
+        assert len(session.info.get(_ROUTING_INSTANCE_GROUPS_KEY, {})) == 1
+        session.rollback()
+        assert len(session.info.get(_ROUTING_INSTANCE_GROUPS_KEY, {})) == 0
+
+        # 2. Direct session.flush() on default rejects pending writer_b work
+        item_b = _WriterItem(id=2, name="on-b")
+        with use_bind_group("writer_b"):
+            session.add(item_b)
+        with pytest.raises(RepositoryError, match="writer group"):
+            session.flush()
+
+        # 3. Autoflush triggered by read on a different bind_group rejects cross-group flush
+        repo = _SyncWriter(session=session)
+        with pytest.raises(RepositoryError, match="writer group"):
+            repo.get_many(bind_group="default")
+
+        # Flushing in original writer_b succeeds
+        with use_bind_group("writer_b"):
+            session.commit()
+
+        # 4. Recording default group clears stale non-default entry
+        assert len(session.info.get(_ROUTING_INSTANCE_GROUPS_KEY, {})) == 1
+        record_routing_instance_group(session, (item_b,), None)
+        assert len(session.info.get(_ROUTING_INSTANCE_GROUPS_KEY, {})) == 0
+    finally:
+        session.close()
+        maker.close_all()
+        reset_routing_context()
+
+
+def test_routing_sync_lazy_execute_and_bind_arguments_writer_isolation() -> None:
+    """Raw lazy execute(), use_bind_group() lazy iteration, and bind_arguments enforce writer isolation."""
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Row(_Base):
+        __tablename__ = "routing_lazy_iso_rows"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        name: Mapped[str] = mapped_column(String(50))
+
+    default_engine = create_engine("sqlite:///:memory:")
+    writer_b_engine = create_engine("sqlite:///:memory:")
+    read_engine = create_engine("sqlite:///:memory:")
+    for eng in (default_engine, writer_b_engine, read_engine):
+        _Base.metadata.create_all(eng)
+    with Session(writer_b_engine) as seed:
+        seed.add(_Row(id=10, name="from_writer_b"))
+        seed.commit()
+
+    config = RoutingConfig(
+        default_group="default",
+        read_group="read",
+        engines={"default": ["sqlite:///:memory:"], "writer_b": ["sqlite:///:memory:"], "read": ["sqlite:///:memory:"]},
+    )
+    selectors: dict[str, EngineSelector[Any]] = {
+        "default": RoundRobinSelector([default_engine]),
+        "writer_b": RoundRobinSelector([writer_b_engine]),
+        "read": RoundRobinSelector([read_engine]),
+    }
+
+    try:
+        # 1. Raw lazy execute(execution_options={"bind_group": "writer_b"}) + iteration after execute() returns
+        with RoutingSyncSession(routing_config=config, selectors=selectors, default_engine=default_engine) as session:
+            result = session.execute(select(_Row), execution_options={"bind_group": "writer_b"})
+            row = result.scalar_one()
+            assert row.name == "from_writer_b"
+            row.name = "mutated_lazy"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.flush()
+            with use_bind_group("writer_b"):
+                session.commit()
+            session.rollback()
+
+        # 2. Lazy result from use_bind_group("writer_b") iterated after leaving context still tracks writer_b
+        with RoutingSyncSession(routing_config=config, selectors=selectors, default_engine=default_engine) as session:
+            with use_bind_group("writer_b"):
+                result = session.execute(select(_Row))
+            row = result.scalar_one()
+            assert row.name == "mutated_lazy"
+            row.name = "mutated_outside"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.flush()
+            session.rollback()
+
+        # 3. bind_arguments={"bind_group": "writer_b"} without execution_options triggers before_flush isolation
+        with RoutingSyncSession(routing_config=config, selectors=selectors, default_engine=default_engine) as session:
+            session.add(_Row(id=1, name="pending_default"))
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.execute(select(_Row), bind_arguments={"bind_group": "writer_b"})
+            session.rollback()
+
+        # 4. bind_arguments takes precedence over execution_options (matching get_bind())
+        with RoutingSyncSession(routing_config=config, selectors=selectors, default_engine=default_engine) as session:
+            with use_bind_group("writer_b"):
+                session.add(_Row(id=2, name="pending_writer_b"))
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.execute(
+                    select(_Row),
+                    execution_options={"bind_group": "writer_b"},
+                    bind_arguments={"bind_group": "default"},
+                )
+            session.rollback()
+    finally:
+        default_engine.dispose()
+        writer_b_engine.dispose()
+        read_engine.dispose()
+
+
+def test_routing_populate_existing_and_refresh_update_tracked_writer_group() -> None:
+    """populate_existing=True refreshes and session.refresh() update tracked writer groups for loaded instances."""
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Row(_Base):
+        __tablename__ = "routing_refresh_iso_rows"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        name: Mapped[str] = mapped_column(String(50))
+
+    default_engine = create_engine("sqlite:///:memory:")
+    writer_b_engine = create_engine("sqlite:///:memory:")
+    read_engine = create_engine("sqlite:///:memory:")
+    for eng in (default_engine, writer_b_engine, read_engine):
+        _Base.metadata.create_all(eng)
+    with Session(default_engine) as seed_def:
+        seed_def.add(_Row(id=1, name="from_default"))
+        seed_def.commit()
+    with Session(writer_b_engine) as seed_b:
+        seed_b.add(_Row(id=1, name="from_writer_b"))
+        seed_b.commit()
+
+    config = RoutingConfig(
+        default_group="default",
+        read_group="read",
+        engines={"default": ["sqlite:///:memory:"], "writer_b": ["sqlite:///:memory:"], "read": ["sqlite:///:memory:"]},
+    )
+    selectors: dict[str, EngineSelector[Any]] = {
+        "default": RoundRobinSelector([default_engine]),
+        "writer_b": RoundRobinSelector([writer_b_engine]),
+        "read": RoundRobinSelector([read_engine]),
+    }
+
+    try:
+        with RoutingSyncSession(routing_config=config, selectors=selectors, default_engine=default_engine) as session:
+            # 1. Load from default, then refresh same identity via populate_existing=True from writer_b (lazy iteration)
+            row = session.execute(select(_Row), execution_options={"bind_group": "default"}).scalar_one()
+            assert row.name == "from_default"
+
+            lazy_result = session.execute(
+                select(_Row).execution_options(populate_existing=True),
+                execution_options={"bind_group": "writer_b"},
+            )
+            refreshed = lazy_result.scalar_one()
+            assert refreshed is row
+            assert refreshed.name == "from_writer_b"
+
+            refreshed.name = "updated_on_writer_b"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.flush()
+            with use_bind_group("writer_b"):
+                session.commit()
+
+            # 2. Refresh same identity via populate_existing=True from default clears stale writer_b tracking
+            refreshed_default = session.execute(
+                select(_Row).execution_options(populate_existing=True),
+                execution_options={"bind_group": "default"},
+            ).scalar_one()
+            assert refreshed_default is row
+            assert refreshed_default.name == "from_default"
+
+            refreshed_default.name = "updated_on_default"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"), use_bind_group("writer_b"):
+                session.flush()
+            session.commit()
+
+            # 3. Explicit session.refresh() under use_bind_group("writer_b") also updates tracked writer group
+            with use_bind_group("writer_b"):
+                session.refresh(row)
+            assert row.name == "updated_on_writer_b"
+            row.name = "second_writer_b_update"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.flush()
+            with use_bind_group("writer_b"):
+                session.commit()
+
+        with Session(default_engine) as verify_def:
+            assert verify_def.get(_Row, 1).name == "updated_on_default"  # type: ignore[union-attr]
+        with Session(writer_b_engine) as verify_b:
+            assert verify_b.get(_Row, 1).name == "second_writer_b_update"  # type: ignore[union-attr]
+    finally:
+        default_engine.dispose()
+        writer_b_engine.dispose()
+        read_engine.dispose()
+        reset_routing_context()
+
+
+def test_routing_partial_refresh_and_deferred_load_preserve_tracked_writer_group() -> None:
+    """Deferred column loads, partial session.refresh(), and expired-attr reads do not clobber writer tracking."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import DeclarativeBase, Session, deferred
+
+    reset_routing_context()
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Doc(_Base):
+        __tablename__ = "routing_partial_refresh_doc"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        name: Mapped[str] = mapped_column(String(50))
+        bio: Mapped[str] = deferred(mapped_column(String(100)))
+
+    default_engine = create_engine("sqlite:///:memory:")
+    writer_b_engine = create_engine("sqlite:///:memory:")
+    read_engine = create_engine("sqlite:///:memory:")
+    for eng, label in ((default_engine, "default"), (writer_b_engine, "writer_b"), (read_engine, "read")):
+        _Base.metadata.create_all(eng)
+        with Session(eng) as seed:
+            seed.add(_Doc(id=1, name=f"name_{label}", bio=f"bio_{label}"))
+            seed.commit()
+
+    config = RoutingConfig(
+        default_group="default",
+        read_group="read",
+        sticky_after_write=False,
+        engines={"default": ["sqlite:///:memory:"], "writer_b": ["sqlite:///:memory:"], "read": ["sqlite:///:memory:"]},
+    )
+    selectors: dict[str, EngineSelector[Any]] = {
+        "default": RoundRobinSelector([default_engine]),
+        "writer_b": RoundRobinSelector([writer_b_engine]),
+        "read": RoundRobinSelector([read_engine]),
+    }
+
+    try:
+        # 1. Deferred column load on a dirty writer_b instance (outside use_bind_group) preserves writer_b tracking
+        with RoutingSyncSession(
+            routing_config=config, selectors=selectors, default_engine=default_engine, autoflush=False
+        ) as session:
+            with use_bind_group("writer_b"):
+                doc = session.execute(select(_Doc).where(_Doc.id == 1)).scalar_one()
+            doc.name = "mutated_on_writer_b"
+            _ = doc.bio
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.commit()
+            with use_bind_group("writer_b"):
+                session.commit()
+
+        # 2. Partial session.refresh(doc, ["bio"]) on a dirty writer_b instance preserves writer_b tracking
+        with RoutingSyncSession(
+            routing_config=config, selectors=selectors, default_engine=default_engine, autoflush=False
+        ) as session:
+            with use_bind_group("writer_b"):
+                doc2 = session.execute(select(_Doc).where(_Doc.id == 1)).scalar_one()
+            doc2.name = "mutated_again_on_writer_b"
+            session.refresh(doc2, ["bio"])
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.commit()
+            with use_bind_group("writer_b"):
+                session.commit()
+
+        # 3. Expired-attribute lazy reload after commit(expire_on_commit=True) preserves writer_b tracking
+        with RoutingSyncSession(
+            routing_config=config, selectors=selectors, default_engine=default_engine, expire_on_commit=True
+        ) as session:
+            with use_bind_group("writer_b"):
+                doc3 = session.execute(select(_Doc).where(_Doc.id == 1)).scalar_one()
+                doc3.name = "committed_on_writer_b"
+                session.commit()
+            _ = doc3.name
+            doc3.name = "post_expire_writer_b_edit"
+            with pytest.raises(RepositoryError, match="Cannot switch writer group"):
+                session.commit()
+            with use_bind_group("writer_b"):
+                session.commit()
+
+        with Session(default_engine) as verify_def:
+            assert verify_def.get(_Doc, 1).name == "name_default"  # type: ignore[union-attr]
+        with Session(writer_b_engine) as verify_b:
+            assert verify_b.get(_Doc, 1).name == "post_expire_writer_b_edit"  # type: ignore[union-attr]
+    finally:
+        default_engine.dispose()
+        writer_b_engine.dispose()
+        read_engine.dispose()
+        reset_routing_context()

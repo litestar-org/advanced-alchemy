@@ -11,8 +11,8 @@ from collections.abc import AsyncGenerator, AsyncIterator, Collection, Generator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, cast
-from unittest.mock import AsyncMock, MagicMock, PropertyMock
-from uuid import uuid4
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from uuid import UUID, uuid4
 
 import pytest
 from msgspec import Struct
@@ -1077,30 +1077,42 @@ async def test_sqlalchemy_repo_exists(
     mock_repo: SQLAlchemyAsyncRepository[Any],
     monkeypatch: MonkeyPatch,
     mock_repo_execute: AnyMock,
-    mock_repo_count: AnyMock,
 ) -> None:
     """Test expected method calls for exists operation."""
-    mock_repo_count.return_value = 1
+    mock_repo_execute.return_value = MagicMock(first=MagicMock(return_value=(1,)))
 
     exists = await maybe_async(mock_repo.exists(id="my-id"))
 
-    assert exists
+    assert exists is True
+    mock_repo_execute.assert_called_once()
+    statement = cast("Any", mock_repo.statement)
+    statement.where.return_value.with_only_columns.return_value.order_by.return_value.offset.return_value.fetch.return_value.limit.assert_called_with(
+        1
+    )
     mock_repo.session.commit.assert_not_called()  # pyright: ignore[reportFunctionMemberAccess]
+
+    mock_repo_execute.reset_mock()
+    mock_repo_execute.return_value = MagicMock(first=MagicMock(return_value=None))
+    assert await maybe_async(mock_repo.exists(id="missing-id")) is False
 
 
 async def test_sqlalchemy_repo_exists_with_filter(
     mock_repo: SQLAlchemyAsyncRepository[Any],
     monkeypatch: MonkeyPatch,
     mock_repo_execute: AnyMock,
-    mock_repo_count: AnyMock,
 ) -> None:
-    """Test expected method calls for exists operation. with filter argument"""
-    limit_filter = LimitOffsetFilter(limit=1, offset=0)
-    mock_repo_count.return_value = 1
+    """Test expected method calls for exists operation with filter argument."""
+    limit_filter = LimitOffsetFilter(limit=10, offset=5)
+    mock_repo_execute.return_value = MagicMock(first=MagicMock(return_value=(1,)))
 
     exists = await maybe_async(mock_repo.exists(limit_filter, id="my-id"))
 
-    assert exists
+    assert exists is True
+    statement = cast("Any", mock_repo.statement)
+    statement.where.return_value.with_only_columns.return_value.order_by.return_value.offset.assert_called_with(None)
+    statement.where.return_value.with_only_columns.return_value.order_by.return_value.offset.return_value.fetch.return_value.limit.assert_called_with(
+        1
+    )
     mock_repo.session.commit.assert_not_called()  # pyright: ignore[reportFunctionMemberAccess]
 
 
@@ -1396,7 +1408,7 @@ class MockTypeWithoutPythonType(TypeEngine[Any]):
 @pytest.mark.parametrize(
     ("values", "field_type", "expected"),
     [
-        ([], None, True),
+        ([], None, False),
         ([1, 2, 3], None, True),
         (["a", "b", "c"], None, True),
         ([True, False], None, True),
@@ -1413,7 +1425,7 @@ class MockTypeWithoutPythonType(TypeEngine[Any]):
         ([{"key": "value"}, [1, 2, 3], {"nested": {"data": True}}], None, False),
         (["string", 42, {"unsafe": "dict"}], None, False),
         ([1, None, 3], None, True),
-        ([None, None], None, True),
+        ([None, None], None, False),
         ([None, "string", None, 42], None, True),
         ([1, 2, 3], Integer(), True),
         (["a", "b"], String(), True),
@@ -4997,28 +5009,38 @@ async def offset_async_repo() -> AsyncIterator[_AsyncOffsetItemRepository]:
     await engine.dispose()
 
 
+@pytest.mark.parametrize("use_window", [True, False], ids=["window", "basic"])
 @pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
 def test_sync_query_repository_count_ignores_pagination(
-    offset_sync_repo: _SyncOffsetItemRepository, limit: int, offset: int, expected_ids: list[int]
+    offset_sync_repo: _SyncOffsetItemRepository,
+    use_window: bool,
+    limit: int,
+    offset: int,
+    expected_ids: list[int],
 ) -> None:
     repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
     statement = select(_OffsetItem).where(_OffsetItem.id <= 3).order_by(_OffsetItem.id).limit(limit).offset(offset)
 
     assert repo.count(statement) == 3
-    items, total = repo.get_many_and_count(statement, count_with_window_function=False)
+    items, total = repo.get_many_and_count(statement, count_with_window_function=use_window)
     assert [item.id for item in items] == expected_ids
     assert total == 3
 
 
+@pytest.mark.parametrize("use_window", [True, False], ids=["window", "basic"])
 @pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
 async def test_async_query_repository_count_ignores_pagination(
-    offset_async_repo: _AsyncOffsetItemRepository, limit: int, offset: int, expected_ids: list[int]
+    offset_async_repo: _AsyncOffsetItemRepository,
+    use_window: bool,
+    limit: int,
+    offset: int,
+    expected_ids: list[int],
 ) -> None:
     repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
     statement = select(_OffsetItem).where(_OffsetItem.id <= 3).order_by(_OffsetItem.id).limit(limit).offset(offset)
 
     assert await repo.count(statement) == 3
-    items, total = await repo.get_many_and_count(statement, count_with_window_function=False)
+    items, total = await repo.get_many_and_count(statement, count_with_window_function=use_window)
     assert [item.id for item in items] == expected_ids
     assert total == 3
 
@@ -5090,3 +5112,527 @@ async def test_async_no_match_without_offset_is_empty(offset_async_repo: _AsyncO
 
     assert items == []
     assert total == 0
+
+
+def test_sync_query_repository_basic_short_circuits_when_count_is_zero(
+    offset_sync_repo: _SyncOffsetItemRepository,
+) -> None:
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999)
+    calls = 0
+    original_execute = repo.execute
+
+    def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = repo.get_many_and_count(statement, count_with_window_function=False)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+async def test_async_query_repository_basic_short_circuits_when_count_is_zero(
+    offset_async_repo: _AsyncOffsetItemRepository,
+) -> None:
+    repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999)
+    calls = 0
+    original_execute = repo.execute
+
+    async def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return await original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = await repo.get_many_and_count(statement, count_with_window_function=False)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+@pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
+def test_sync_query_repository_window_skips_fallback_on_empty_first_page(
+    offset_sync_repo: _SyncOffsetItemRepository,
+    offset: int | None,
+) -> None:
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
+    if offset is not None:
+        statement = statement.offset(offset)
+    calls = 0
+    original_execute = repo.execute
+
+    def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = repo.get_many_and_count(statement, count_with_window_function=True)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+@pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
+async def test_async_query_repository_window_skips_fallback_on_empty_first_page(
+    offset_async_repo: _AsyncOffsetItemRepository,
+    offset: int | None,
+) -> None:
+    repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
+    if offset is not None:
+        statement = statement.offset(offset)
+    calls = 0
+    original_execute = repo.execute
+
+    async def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
+        nonlocal calls
+        calls += 1
+        return await original_execute(stmt, execution_options=execution_options)
+
+    with patch.object(repo, "execute", side_effect=counting_execute):
+        items, total = await repo.get_many_and_count(statement, count_with_window_function=True)
+
+    assert items == []
+    assert total == 0
+    assert calls == 1
+
+
+def test_sync_query_repository_window_falls_back_for_dynamic_bindparam_limit(
+    offset_sync_repo: _SyncOffsetItemRepository,
+) -> None:
+    from sqlalchemy import bindparam
+
+    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    statement = select(_OffsetItem).where(_OffsetItem.id <= 3).limit(bindparam("lim", 0))
+
+    items, total = repo.get_many_and_count(statement, count_with_window_function=True)
+    assert items == []
+    assert total == 3
+
+
+async def test_exists_uses_select_1_limit_1_and_update_many_chunks_non_returning() -> None:
+    """exists() executes SELECT 1 ... LIMIT 1 (no COUNT) and update_many chunks re-SELECTs cleanly."""
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Item(_Base):
+        __tablename__ = "exists_chunk_items"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    class _SyncRepo(SQLAlchemySyncRepository[_Item]):
+        model_type = _Item
+
+    class _AsyncRepo(SQLAlchemyAsyncRepository[_Item]):
+        model_type = _Item
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    sql_log: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _record_sql(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        sql_log.append(statement)
+
+    try:
+        with Session(engine) as session:
+            repo = _SyncRepo(session=session)
+            repo.add_many([_Item(id=i, name=f"n{i}") for i in range(1, 8)], auto_commit=True)
+
+            sql_log.clear()
+            assert repo.exists(LimitOffsetFilter(limit=1, offset=100), name="n3") is True
+            assert repo.exists(name="missing") is False
+            assert len(sql_log) == 2
+            assert all("LIMIT" in sql.upper() and "COUNT" not in sql.upper() for sql in sql_log)
+
+            # Force non-returning update_many with small parameter limit (3) across 7 rows -> 3 chunks
+            with (
+                patch.object(repo._dialect, "update_executemany_returning", False),
+                patch.object(repo._dialect, "insertmanyvalues_max_parameters", 3),
+            ):
+                updated = repo.update_many(
+                    [_Item(id=i, name=f"upd-{i}") for i in range(1, 8)],
+                    auto_commit=True,
+                )
+            assert sorted(item.name for item in updated) == [f"upd-{i}" for i in range(1, 8)]
+    finally:
+        engine.dispose()
+
+    async_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with async_engine.begin() as conn:
+        await conn.run_sync(_Base.metadata.create_all)
+    try:
+        async with AsyncSession(async_engine) as async_session:
+            arepo = _AsyncRepo(session=async_session)
+            await arepo.add_many([_Item(id=1, name="a"), _Item(id=2, name="b")], auto_commit=True)
+            assert await arepo.exists(name="a") is True
+            assert await arepo.exists(name="z") is False
+    finally:
+        await async_engine.dispose()
+
+
+def test_aliased_columns_upsert_many_all_four_shapes() -> None:
+    """upsert_many (native, non-returning re-SELECT, and fallback) preserves all four aliased column shapes."""
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class AliasedValName(_Base):
+        __tablename__ = "alias_val_name"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50))
+
+    class AliasedValKey(_Base):
+        __tablename__ = "alias_val_key"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50), key="col_key_title")
+
+    class AliasedPKName(_Base):
+        __tablename__ = "alias_pk_name"
+        item_id: Mapped[int] = mapped_column("db_id", Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50))
+
+    class AliasedPKKey(_Base):
+        __tablename__ = "alias_pk_key"
+        item_id: Mapped[int] = mapped_column("db_id", Integer, primary_key=True, key="col_key_id")
+        title_attr: Mapped[str] = mapped_column("db_title", String(50), key="col_key_title")
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+
+    shapes: list[tuple[type[Any], str]] = [
+        (AliasedValName, "id"),
+        (AliasedValKey, "id"),
+        (AliasedPKName, "item_id"),
+        (AliasedPKKey, "item_id"),
+    ]
+    try:
+        for model_cls, pk_attr in shapes:
+            repo_cls = type(
+                f"_{model_cls.__name__}Repo",
+                (SQLAlchemySyncRepository,),
+                {"model_type": model_cls, "id_attribute": pk_attr},
+            )
+            with Session(engine) as session:
+                repo = repo_cls(session=session)
+                # 1. Native INSERT via upsert_many
+                inserted = repo.upsert_many(
+                    [
+                        model_cls(**{pk_attr: 1, "title_attr": "v1"}),
+                        model_cls(**{pk_attr: 2, "title_attr": "v2"}),
+                    ],
+                    match_fields=[pk_attr],
+                    auto_commit=True,
+                )
+                assert [(getattr(o, pk_attr), o.title_attr) for o in inserted] == [(1, "v1"), (2, "v2")]
+
+                # 2. Native UPDATE via upsert_many (must NOT silently DO NOTHING!)
+                updated = repo.upsert_many(
+                    [
+                        model_cls(**{pk_attr: 2, "title_attr": "v2-updated"}),
+                        model_cls(**{pk_attr: 1, "title_attr": "v1-updated"}),
+                    ],
+                    match_fields=[pk_attr],
+                    auto_commit=True,
+                )
+                assert [(getattr(o, pk_attr), o.title_attr) for o in updated] == [
+                    (2, "v2-updated"),
+                    (1, "v1-updated"),
+                ]
+
+                # 3. Non-returning native re-SELECT path
+                with patch.object(repo._dialect, "insert_returning", False):
+                    reselected = repo.upsert_many(
+                        [model_cls(**{pk_attr: 1, "title_attr": "v1-reselect"})],
+                        match_fields=[pk_attr],
+                        auto_commit=True,
+                    )
+                assert [(getattr(o, pk_attr), o.title_attr) for o in reselected] == [(1, "v1-reselect")]
+
+                # 4. Fallback path (no_merge=True)
+                fallback = repo.upsert_many(
+                    [model_cls(**{pk_attr: 2, "title_attr": "v2-fallback"})],
+                    match_fields=[pk_attr],
+                    no_merge=True,
+                    auto_commit=True,
+                )
+                assert [(getattr(o, pk_attr), o.title_attr) for o in fallback] == [(2, "v2-fallback")]
+    finally:
+        engine.dispose()
+
+
+def test_hydration_spec_cache_invalidates_on_late_backref() -> None:
+    """Adding a late backref relationship invalidates _HYDRATION_SPEC_CACHE."""
+    from sqlalchemy.orm import backref
+
+    from advanced_alchemy.repository._hydration import model_from_dict
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Author(_Base):
+        __tablename__ = "late_backref_author"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    # Populate hydration cache BEFORE Book defines backref='books'
+    first = model_from_dict(_Author, id=1, name="Ada")
+    assert first.name == "Ada"
+
+    class _Book(_Base):
+        __tablename__ = "late_backref_book"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        title: Mapped[str] = mapped_column(String(50))
+        author_id: Mapped[int] = mapped_column(ForeignKey("late_backref_author.id"))
+        author: Mapped[_Author] = relationship(backref=backref("books"))
+
+    # Trigger mapper configuration and hydrate with the new backref relationship
+    hydrated = model_from_dict(_Author, id=2, name="Grace", books=[{"id": 10, "title": "Compilers"}])
+    assert len(hydrated.books) == 1  # type: ignore[attr-defined]
+    assert isinstance(hydrated.books[0], _Book)  # type: ignore[attr-defined]
+    assert hydrated.books[0].title == "Compilers"  # type: ignore[attr-defined]
+
+
+def test_hydration_spec_cache_allows_dynamic_model_gc() -> None:
+    """_HYDRATION_SPEC_CACHE does not strongly pin dynamic model classes."""
+    import gc
+    import weakref
+
+    from advanced_alchemy.repository._hydration import (  # pyright: ignore[reportPrivateUsage]
+        _HYDRATION_SPEC_CACHE,
+        model_from_dict,
+        partial_model_from_dict,
+    )
+
+    def _create_and_hydrate() -> weakref.ReferenceType[type[Any]]:
+        class _DynBase(DeclarativeBase):
+            pass
+
+        class _DynItem(_DynBase):
+            __tablename__ = "dyn_hydration_gc_item"
+            id: Mapped[int] = mapped_column(Integer, primary_key=True)
+            name: Mapped[str] = mapped_column(String(50))
+
+        full = model_from_dict(_DynItem, id=1, name="full")
+        partial = partial_model_from_dict(_DynItem, name="partial")
+        assert full.id == 1
+        assert full.name == "full"
+        assert partial.name == "partial"
+        assert _DynItem in _HYDRATION_SPEC_CACHE
+        return weakref.ref(_DynItem)
+
+    ref = _create_and_hydrate()
+    gc.collect()
+    assert ref() is None
+
+
+def test_hydration_spec_cache_allows_self_referential_dynamic_model_gc() -> None:
+    """_HYDRATION_SPEC_CACHE stores weak relationship model refs so self-referential dynamic models are GC-collected."""
+    import gc
+    import weakref
+
+    from advanced_alchemy.repository._hydration import (  # pyright: ignore[reportPrivateUsage]
+        _HYDRATION_SPEC_CACHE,
+        model_from_dict,
+    )
+
+    def _create_and_hydrate_self_ref() -> weakref.ReferenceType[type[Any]]:
+        class _DynBase(DeclarativeBase):
+            pass
+
+        class _DynNode(_DynBase):
+            __tablename__ = "dyn_hydration_gc_self_ref_node"
+            id: Mapped[int] = mapped_column(Integer, primary_key=True)
+            name: Mapped[str] = mapped_column(String(50))
+            parent_id: Mapped[int | None] = mapped_column(
+                ForeignKey("dyn_hydration_gc_self_ref_node.id"), nullable=True
+            )
+            parent: Mapped[_DynNode | None] = relationship(remote_side=[id], back_populates="children")
+            children: Mapped[list[_DynNode]] = relationship(back_populates="parent")
+
+        root = model_from_dict(
+            _DynNode,
+            id=1,
+            name="root",
+            children=[{"id": 2, "name": "leaf"}],
+        )
+        assert root.name == "root"
+        assert len(root.children) == 1
+        assert isinstance(root.children[0], _DynNode)
+        assert root.children[0].name == "leaf"
+        assert _DynNode in _HYDRATION_SPEC_CACHE
+        return weakref.ref(_DynNode)
+
+    node_ref = _create_and_hydrate_self_ref()
+    gc.collect()
+    assert node_ref() is None
+    assert all(cls.__name__ != "_DynNode" for cls in list(_HYDRATION_SPEC_CACHE))
+
+    def _create_and_hydrate_mutual_ref() -> tuple[weakref.ReferenceType[type[Any]], weakref.ReferenceType[type[Any]]]:
+        class _MutualBase(DeclarativeBase):
+            pass
+
+        class _DynParent(_MutualBase):
+            __tablename__ = "dyn_hydration_gc_mutual_parent"
+            id: Mapped[int] = mapped_column(Integer, primary_key=True)
+            children: Mapped[list[_DynChild]] = relationship(back_populates="parent")
+
+        class _DynChild(_MutualBase):
+            __tablename__ = "dyn_hydration_gc_mutual_child"
+            id: Mapped[int] = mapped_column(Integer, primary_key=True)
+            parent_id: Mapped[int] = mapped_column(ForeignKey("dyn_hydration_gc_mutual_parent.id"))
+            parent: Mapped[_DynParent] = relationship(back_populates="children")
+
+        parent = model_from_dict(_DynParent, id=1, children=[{"id": 2}])
+        child = model_from_dict(_DynChild, id=3, parent={"id": 4})
+        assert len(parent.children) == 1
+        assert isinstance(parent.children[0], _DynChild)
+        assert isinstance(child.parent, _DynParent)
+        assert _DynParent in _HYDRATION_SPEC_CACHE
+        assert _DynChild in _HYDRATION_SPEC_CACHE
+        return weakref.ref(_DynParent), weakref.ref(_DynChild)
+
+    parent_ref, child_ref = _create_and_hydrate_mutual_ref()
+    gc.collect()
+    assert parent_ref() is None
+    assert child_ref() is None
+    assert all(cls.__name__ not in {"_DynParent", "_DynChild"} for cls in list(_HYDRATION_SPEC_CACHE))
+
+
+def test_duckdb_live_hardening_regression() -> None:
+    """Exercise exists(), QueryRepository pagination, dateeq, and InCollectionFilter on live DuckDB."""
+    pytest.importorskip("duckdb_engine")
+    from sqlalchemy import Date
+
+    from advanced_alchemy.filters import ComparisonFilter, InCollectionFilter, NotInCollectionFilter
+    from advanced_alchemy.types import GUID, DateTimeUTC
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _DuckEvent(_Base):
+        __tablename__ = "duck_hardening_events"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+        uid: Mapped[UUID] = mapped_column(GUID(binary=False))
+        label: Mapped[str] = mapped_column(String(50))
+        day: Mapped[dt.date] = mapped_column(Date)
+        ts: Mapped[dt.datetime] = mapped_column(DateTimeUTC(timezone=True))
+
+    class _DuckRepo(SQLAlchemySyncRepository[_DuckEvent]):
+        model_type = _DuckEvent
+
+    engine = create_engine("duckdb:///:memory:")
+    _Base.metadata.create_all(engine)
+    u1, u2, u3 = uuid4(), uuid4(), uuid4()
+    try:
+        with Session(engine) as session:
+            repo = _DuckRepo(session=session)
+            repo.add_many(
+                [
+                    _DuckEvent(
+                        id=1,
+                        uid=u1,
+                        label="a",
+                        day=dt.date(2026, 2, 10),
+                        ts=dt.datetime(2026, 2, 10, 0, 0, tzinfo=dt.timezone.utc),
+                    ),
+                    _DuckEvent(
+                        id=2,
+                        uid=u2,
+                        label="b",
+                        day=dt.date(2026, 2, 10),
+                        ts=dt.datetime(2026, 2, 10, 23, 59, tzinfo=dt.timezone.utc),
+                    ),
+                    _DuckEvent(
+                        id=3,
+                        uid=u3,
+                        label="c",
+                        day=dt.date(2026, 2, 11),
+                        ts=dt.datetime(2026, 2, 11, 12, 0, tzinfo=dt.timezone.utc),
+                    ),
+                ],
+                auto_commit=True,
+            )
+
+            # 1. exists() on DuckDB
+            assert repo.exists(label="a") is True
+            assert repo.exists(label="missing") is False
+
+            # 2. dateeq on Date and DateTimeUTC
+            assert sorted(r.id for r in repo.get_many(ComparisonFilter("day", "dateeq", dt.date(2026, 2, 10)))) == [
+                1,
+                2,
+            ]
+            assert sorted(r.id for r in repo.get_many(ComparisonFilter("ts", "dateeq", "2026-02-10"))) == [1, 2]
+
+            # 3. InCollectionFilter / NotInCollectionFilter with GUID, empty, all-None, and DateTimeUTC
+            assert sorted(r.id for r in repo.get_many(InCollectionFilter("uid", [u1, u3]))) == [1, 3]
+            assert repo.get_many(InCollectionFilter("label", [])) == []
+            assert repo.get_many(InCollectionFilter("label", [None])) == []
+            assert sorted(
+                r.id
+                for r in repo.get_many(
+                    InCollectionFilter("ts", [dt.datetime(2026, 2, 10, 0, 0, tzinfo=dt.timezone.utc)])
+                )
+            ) == [1]
+            assert sorted(r.id for r in repo.get_many(NotInCollectionFilter("label", ["b"]))) == [1, 3]
+
+            # 4. QueryRepository count + get_many_and_count (window & basic) ignoring pagination
+            qrepo = SQLAlchemySyncQueryRepository(session=session)
+            qstmt = select(_DuckEvent).order_by(_DuckEvent.id).limit(1).offset(1)
+            assert qrepo.count(qstmt) == 3
+            for use_window in (True, False):
+                rows, total = qrepo.get_many_and_count(qstmt, count_with_window_function=use_window)
+                assert [r.id for r in rows] == [2]
+                assert total == 3
+                empty_rows, empty_total = qrepo.get_many_and_count(
+                    select(_DuckEvent).order_by(_DuckEvent.id).limit(1).offset(10),
+                    count_with_window_function=use_window,
+                )
+                assert empty_rows == []
+                assert empty_total == 3
+    finally:
+        engine.dispose()
+
+
+def test_shared_caches_multithreaded_contention() -> None:
+    """Locked shared weak caches remain consistent under multi-threaded read/write contention."""
+    import concurrent.futures
+
+    from advanced_alchemy.filters._pagination import _resolve_cursor_keys  # pyright: ignore[reportPrivateUsage]
+    from advanced_alchemy.operations import resolve_upsert_strategy
+    from advanced_alchemy.repository._hydration import model_from_dict
+    from advanced_alchemy.types import DateTimeUTC
+    from advanced_alchemy.types._cache_key import _get_type_init_param_names  # pyright: ignore[reportPrivateUsage]
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _ConcurrentItem(_Base):
+        __tablename__ = "concurrent_cache_item"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    def _worker(i: int) -> bool:
+        keys = _resolve_cursor_keys(_ConcurrentItem, (("name", "asc", None),))
+        strategy = resolve_upsert_strategy(cast("Table", _ConcurrentItem.__table__), ("id",), "sqlite")
+        params = _get_type_init_param_names(DateTimeUTC)
+        inst = model_from_dict(_ConcurrentItem, id=i, name=f"n{i}")
+        return bool(keys) and strategy.kind == "on_conflict" and "fsp" in params and inst.id == i
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_worker, range(64)))
+
+    assert all(results)

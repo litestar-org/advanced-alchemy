@@ -511,3 +511,11 @@ def test_vector_duckdb_reads_existing_json_column_as_floats() -> None:
             assert all(isinstance(v, float) for v in row[0])
     finally:
         engine.dispose()
+
+
+def test_vector_storage_format_cache_key_isolation() -> None:
+    """Vector includes storage_format in cache keys without mutating __dict__."""
+    v32 = Vector(3, storage_format="FLOAT32")
+    v16 = Vector(3, storage_format="FLOAT16")
+    assert v32._static_cache_key != v16._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert "_static_cache_key" not in v32.__dict__

@@ -145,3 +145,46 @@ def test_default_deserializer_accepts_str_and_escaped_marker_payloads() -> None:
     assert default_deserializer(raw_bytes.decode("utf-8"), CacheModel).amount == Decimal("12.34")  # type: ignore[arg-type]
     escaped = raw_bytes.replace(b'"__type__"', b'"\\u005f\\u005ftype\\u005f\\u005f"')
     assert default_deserializer(escaped, CacheModel).amount == Decimal("12.34")
+
+
+def test_aliased_columns_cache_serializer_all_four_shapes() -> None:
+    """default_serializer and default_deserializer preserve all four aliased column/key shapes."""
+    from typing import Any
+
+    from sqlalchemy import Integer
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class AliasedValName(_Base):
+        __tablename__ = "cache_alias_val_name"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50))
+
+    class AliasedValKey(_Base):
+        __tablename__ = "cache_alias_val_key"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50), key="col_key_title")
+
+    class AliasedPKName(_Base):
+        __tablename__ = "cache_alias_pk_name"
+        item_id: Mapped[int] = mapped_column("db_id", Integer, primary_key=True)
+        title_attr: Mapped[str] = mapped_column("db_title", String(50))
+
+    class AliasedPKKey(_Base):
+        __tablename__ = "cache_alias_pk_key"
+        item_id: Mapped[int] = mapped_column("db_id", Integer, primary_key=True, key="col_key_id")
+        title_attr: Mapped[str] = mapped_column("db_title", String(50), key="col_key_title")
+
+    shapes: list[tuple[type[Any], str]] = [
+        (AliasedValName, "id"),
+        (AliasedValKey, "id"),
+        (AliasedPKName, "item_id"),
+        (AliasedPKKey, "item_id"),
+    ]
+    for model_cls, pk_attr in shapes:
+        instance = model_cls(**{pk_attr: 2, "title_attr": "v2-cached"})
+        encoded = default_serializer(instance)
+        decoded = default_deserializer(encoded, model_cls)
+        assert getattr(decoded, pk_attr) == 2
+        assert decoded.title_attr == "v2-cached"

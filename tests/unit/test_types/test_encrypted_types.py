@@ -654,3 +654,40 @@ def test_encrypted_string_multi_engine_dialect_key_isolation() -> None:
     finally:
         engine_a.dispose()
         engine_b.dispose()
+
+
+def test_encrypted_string_distinct_keys_do_not_collide_or_mutate_dict() -> None:
+    """EncryptedString must keep distinct keys separate and never write _static_cache_key into __dict__."""
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import StaticPool
+
+    enc_a = EncryptedString(key="secret-key-alpha")
+    enc_b = EncryptedString(key="secret-key-beta")
+
+    key_a = enc_a._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    key_b = enc_b._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert key_a is not NO_CACHE
+    assert key_b is not NO_CACHE
+    assert key_a != key_b
+    assert "secret-key-alpha" not in repr(key_a)
+    assert "secret-key-beta" not in repr(key_b)
+    assert "_static_cache_key" not in enc_a.__dict__
+    assert "_static_cache_key" not in enc_b.__dict__
+
+    metadata = MetaData()
+    tbl = Table(
+        "enc_two_keys",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("col_a", enc_a),
+        Column("col_b", enc_b),
+    )
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(tbl).values(id=1, col_a="val-a", col_b="val-b"))
+            row = conn.execute(select(tbl.c.col_a, tbl.c.col_b)).one()
+            assert row == ("val-a", "val-b")
+    finally:
+        engine.dispose()

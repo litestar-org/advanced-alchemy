@@ -444,3 +444,128 @@ def test_password_hash_static_cache_key_stateless_custom_backend_and_subclass_at
     assert sub_a is not NO_CACHE
     assert sub_b is not NO_CACHE
     assert sub_a != sub_b
+
+
+def test_password_hash_and_one_time_code_polymorphic_cache_keys() -> None:
+    """PasswordHash and OneTimeCode never mutate __dict__ and dispatch backend cache keys polymorphically."""
+    from typing import cast
+
+    from advanced_alchemy.types import OneTimeCode
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+    from advanced_alchemy.types.password_hash.bcrypt import BcryptHasher
+    from advanced_alchemy.types.password_hash.passlib import PasslibHasher
+    from advanced_alchemy.types.password_hash.pwdlib import PwdlibHasher
+
+    class StatelessBackend(HashingBackend):
+        def hash(self, value: Any) -> str:
+            return f"h:{value}"
+
+        def verify(self, plain: Any, hashed: str) -> bool:
+            return hashed == f"h:{plain}"
+
+        def needs_rehash(self, hashed: str) -> bool:
+            return False
+
+        def compare_expression(self, column: Any, plain: Any) -> Any:
+            raise NotImplementedError
+
+    class CustomCacheKeyBackend(StatelessBackend):
+        def __init__(self, cost: int) -> None:
+            self.cost = cost
+
+        def _cache_key(self) -> Any:
+            return (type(self), ("cost", self.cost))
+
+    ph1 = PasswordHash(backend=CustomCacheKeyBackend(4))
+    ph2 = PasswordHash(backend=CustomCacheKeyBackend(8))
+    otc1 = OneTimeCode(backend=CustomCacheKeyBackend(4), ttl_seconds=60)
+    otc2 = OneTimeCode(backend=CustomCacheKeyBackend(8), ttl_seconds=60)
+
+    assert ph1._static_cache_key != ph2._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert otc1._static_cache_key != otc2._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert "_static_cache_key" not in ph1.__dict__
+    assert "_static_cache_key" not in otc1.__dict__
+
+    # Stateless subclass caches by class; stateful subclass without _cache_key override falls back to NO_CACHE
+    assert StatelessBackend()._cache_key() == (StatelessBackend,)  # pyright: ignore[reportPrivateUsage]
+
+    class StatefulNoOverrideBackend(StatelessBackend):
+        def __init__(self, pepper: str) -> None:
+            self.pepper = pepper
+
+    assert StatefulNoOverrideBackend("a")._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    assert PasswordHash(backend=StatefulNoOverrideBackend("a"))._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    assert OneTimeCode(backend=StatefulNoOverrideBackend("a"))._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+
+    # Concrete optional-extra backends expose polymorphic _cache_key() implementations
+    bcrypt_a = object.__new__(BcryptHasher)
+    bcrypt_a._rounds = 10  # pyright: ignore[reportPrivateUsage]
+    bcrypt_a._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    bcrypt_a._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b = object.__new__(BcryptHasher)
+    bcrypt_b._rounds = 12  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    assert bcrypt_a._cache_key() != bcrypt_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+    assert bcrypt_a._cache_key() is bcrypt_a._cached_cache_key  # pyright: ignore[reportPrivateUsage]
+
+    class _FakeArgon2Inner:
+        def __init__(self, time_cost: int) -> None:
+            self.time_cost = time_cost
+            self.memory_cost = 65536
+            self.parallelism = 4
+            self.hash_len = 32
+            self.salt_len = 16
+            self.encoding = "utf-8"
+            self.type = "id"
+
+    argon_a = object.__new__(Argon2Hasher)
+    argon_a.hasher = _FakeArgon2Inner(2)  # type: ignore[assignment]
+    argon_a._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    argon_b = object.__new__(Argon2Hasher)
+    argon_b.hasher = _FakeArgon2Inner(3)  # type: ignore[assignment]
+    argon_b._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    assert argon_a._cache_key() != argon_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+    assert argon_a._cache_key() is argon_a._cached_cache_key  # pyright: ignore[reportPrivateUsage]
+
+    class _StatefulBcrypt(BcryptHasher):
+        pass
+
+    sb = object.__new__(_StatefulBcrypt)
+    sb._rounds = 12  # pyright: ignore[reportPrivateUsage]
+    sb._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    sb._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    sb.custom_pepper = "p"  # type: ignore[attr-defined]
+    assert sb._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+
+    class _FakePasslibCtx:
+        def __init__(self, schemes: list[str], deprecated: list[str]) -> None:
+            self._schemes = schemes
+            self._deprecated = deprecated
+
+        def schemes(self) -> list[str]:
+            return self._schemes
+
+        def to_dict(self) -> dict[str, Any]:
+            return {"schemes": self._schemes, "deprecated": self._deprecated}
+
+    pl_a = object.__new__(PasslibHasher)
+    pl_a.context = cast("Any", _FakePasslibCtx(["bcrypt"], ["auto"]))
+    pl_b = object.__new__(PasslibHasher)
+    pl_b.context = cast("Any", _FakePasslibCtx(["argon2"], ["auto"]))
+    assert pl_a._cache_key() != pl_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+
+    _FakePwdlibHasher = type("_FakePwdlibHasher", (), {"__module__": "pwdlib.hashers.bcrypt"})
+    pw_inner_a = _FakePwdlibHasher()
+    pw_inner_a.rounds = 10  # type: ignore[attr-defined]
+    pw_inner_b = _FakePwdlibHasher()
+    pw_inner_b.rounds = 12  # type: ignore[attr-defined]
+    pw_a = object.__new__(PwdlibHasher)
+    pw_a.hasher = pw_inner_a  # type: ignore[assignment]
+    pw_b = object.__new__(PwdlibHasher)
+    pw_b.hasher = pw_inner_b  # type: ignore[assignment]
+    assert pw_a._cache_key() != pw_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+
+    pw_custom = object.__new__(PwdlibHasher)
+    pw_custom.hasher = _FakeArgon2Inner(2)  # type: ignore[assignment]
+    assert pw_custom._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]

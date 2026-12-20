@@ -1,6 +1,7 @@
 # pyright: reportUnusedImport=false
 from __future__ import annotations
 
+import datetime as dt
 import importlib
 import os
 import subprocess
@@ -10,7 +11,7 @@ import uuid as uuid_module
 import warnings
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import Column, String, Table, create_engine, select
@@ -625,3 +626,124 @@ assert LazyPydanticModel.__table__.c.payload.type is JsonB
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_lazy_type_annotation_registry_resolves_pydantic_without_private_override() -> None:
+    """_LazyTypeAnnotationRegistry resolves Pydantic types via type_annotation_map without overriding _resolve_type."""
+    pydantic = pytest.importorskip("pydantic")
+    email_str_type = pydantic.EmailStr
+
+    reg = create_registry()
+    assert "_resolve_type" not in type(reg).__dict__
+
+    class _Base(DeclarativeBase):
+        registry = reg
+
+    email_annotation: Any = cast("Any", Mapped)[email_str_type]
+    contact_cls = type(
+        "_Contact",
+        (_Base,),
+        {
+            "__tablename__": "lazy_reg_contact",
+            "__annotations__": {"id": Mapped[int], "email": email_annotation},
+            "id": mapped_column(primary_key=True),
+        },
+    )
+
+    assert isinstance(contact_cls.__table__.c["email"].type, String)
+
+
+def test_touch_updated_timestamp_edge_cases_on_real_sqlite() -> None:
+    """Verify touch_updated_timestamp across MutableDict, flag_modified, deferred, merge, and relationship-only edits."""
+    from sqlalchemy import JSON, ForeignKey, Integer, event
+    from sqlalchemy.ext.mutable import MutableDict, MutableList
+    from sqlalchemy.orm import deferred, relationship
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from advanced_alchemy._listeners import touch_updated_timestamp
+    from advanced_alchemy.types import DateTimeUTC
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Parent(_Base):
+        __tablename__ = "touch_parent"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+        bio: Mapped[str] = deferred(mapped_column(String(100), default="initial"))
+        meta: Mapped[dict[str, Any]] = mapped_column(MutableDict.as_mutable(JSON), default=dict)
+        tags: Mapped[list[str]] = mapped_column(MutableList.as_mutable(JSON), default=list)
+        raw_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+        updated_at: Mapped[dt.datetime] = mapped_column(
+            DateTimeUTC(timezone=True),
+            default=lambda: dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
+        )
+        children: Mapped[list[_Child]] = relationship(back_populates="parent")
+
+    class _Child(_Base):
+        __tablename__ = "touch_child"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        parent_id: Mapped[int] = mapped_column(ForeignKey("touch_parent.id"))
+        parent: Mapped[_Parent] = relationship(back_populates="children")
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    event.listen(Session, "before_flush", touch_updated_timestamp)
+    initial_ts = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+    try:
+        with Session(engine) as session:
+            p = _Parent(id=1, name="a", bio="b", meta={"k": 1}, tags=["x"], raw_json={"r": 1}, updated_at=initial_ts)
+            session.add(p)
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 1. Relationship-only edit does not touch parent.updated_at
+            p.children.append(_Child(id=10))
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 2. No-op assign does not touch updated_at
+            p.name = "a"
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 3. MutableDict in-place mutation touches updated_at
+            p.meta["k"] = 2
+            session.commit()
+            ts_after_dict = p.updated_at
+            assert ts_after_dict > initial_ts
+
+            # 4. MutableList in-place mutation touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            assert p.updated_at == initial_ts  # explicit updated_at preserved!
+
+            p.tags.append("y")
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 5. flag_modified touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            p.raw_json["r"] = 2
+            flag_modified(p, "raw_json")
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 6. Deferred column assignment touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            session.expire(p)
+            p.bio = "new-bio"
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 7. session.merge touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            merged = session.merge(_Parent(id=1, name="merged-name"))
+            session.commit()
+            assert merged.updated_at > initial_ts
+    finally:
+        event.remove(Session, "before_flush", touch_updated_timestamp)
+        engine.dispose()

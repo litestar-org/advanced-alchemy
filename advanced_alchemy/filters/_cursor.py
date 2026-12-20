@@ -307,6 +307,8 @@ def _encode_value(value: Any) -> "list[Any]":
                 msg = "Out-of-range cursor timedelta"
                 raise ValueError(msg)
             return [tag, encoder(value)]
+    if value.__class__.__name__ == "UUID" and hasattr(value, "hex"):
+        return ["u", str(value)]
     msg = f"Cannot encode cursor value of type {type(value).__name__}; register it with register_cursor_type()"
     raise ImproperConfigurationError(msg)
 

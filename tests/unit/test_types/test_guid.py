@@ -109,3 +109,39 @@ def test_sqlite_column_types_compile() -> None:
     assert "payload JSON NOT NULL" in ddl
     returning_sql = str(insert(table).values(slug="alpha").returning(table.c.id).compile(dialect=dialect))
     assert "RETURNING id" in returning_sql
+
+
+def test_guid_static_cache_key_and_sqlite_compiled_cache_isolation() -> None:
+    """GUID(binary=True) and GUID(binary=False) must not collide in SQLAlchemy's compiled cache."""
+    from sqlalchemy import Column, Integer, MetaData, Table, create_engine, insert
+    from sqlalchemy.pool import StaticPool
+
+    t_bin = GUID(binary=True)
+    t_hex = GUID(binary=False)
+
+    assert t_bin._static_cache_key != t_hex._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert repr(t_bin) == "GUID(binary=True)"
+    assert repr(t_hex) == "GUID(binary=False)"
+    assert "_static_cache_key" not in t_bin.__dict__
+
+    metadata = MetaData()
+    tbl_bin = Table("guid_bin_iso", metadata, Column("id", Integer, primary_key=True), Column("val", GUID(binary=True)))
+    tbl_hex = Table(
+        "guid_hex_iso", metadata, Column("id", Integer, primary_key=True), Column("val", GUID(binary=False))
+    )
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata.create_all(engine)
+    sample = uuid4()
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(tbl_bin).values(id=1, val=sample))
+            conn.execute(insert(tbl_hex).values(id=1, val=sample))
+            raw_bin = conn.exec_driver_sql("SELECT val FROM guid_bin_iso WHERE id = 1").scalar_one()
+            raw_hex = conn.exec_driver_sql("SELECT val FROM guid_hex_iso WHERE id = 1").scalar_one()
+            assert raw_bin == sample.bytes
+            assert isinstance(raw_bin, bytes)
+            assert raw_hex == sample.hex
+            assert isinstance(raw_hex, str)
+    finally:
+        engine.dispose()

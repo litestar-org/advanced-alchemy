@@ -1,8 +1,10 @@
 """Native and ORM fallback upsert planning utilities for SQLAlchemy repositories."""
 
 import contextlib
+import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final, Generic, Optional, cast
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import Dialect, Table, and_, any_, or_, tuple_
 from sqlalchemy.sql import ColumnElement
@@ -31,6 +33,31 @@ __all__ = (
 DEFAULT_INSERTMANYVALUES_MAX_PARAMETERS: Final = 950
 
 DEFAULT_SAFE_TYPES: Final = ARRAY_BIND_SAFE_TYPES
+
+_UPSERT_COLUMN_MAP_CACHE: "WeakKeyDictionary[Any, tuple[dict[str, str], dict[str, str]]]" = WeakKeyDictionary()
+_UPSERT_COLUMN_MAP_LOCK = threading.Lock()
+
+
+def _get_upsert_column_maps(mapper: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Return cached ``(attr_to_col_key, col_key_to_attr)`` mappings for ``mapper``."""
+    cached = _UPSERT_COLUMN_MAP_CACHE.get(mapper)
+    if cached is not None:
+        return cached
+    with _UPSERT_COLUMN_MAP_LOCK:
+        cached = _UPSERT_COLUMN_MAP_CACHE.get(mapper)
+        if cached is not None:
+            return cached
+        attr_to_col_key: dict[str, str] = {}
+        col_key_to_attr: dict[str, str] = {}
+        for prop in mapper.column_attrs:
+            if not prop.columns:
+                continue
+            col_key = prop.columns[0].key
+            attr_to_col_key[prop.key] = col_key
+            col_key_to_attr[col_key] = prop.key
+        result = (attr_to_col_key, col_key_to_attr)
+        _UPSERT_COLUMN_MAP_CACHE[mapper] = result
+        return result
 
 
 def was_attribute_set(instance: Any, mapper: Any, attr_name: str) -> bool:
@@ -142,23 +169,31 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             return min(parameter_limited_rows, dialect_page_size)
         return parameter_limited_rows
 
+    def _get_upsert_column_maps(self) -> tuple[dict[str, str], dict[str, str]]:
+        return _get_upsert_column_maps(self.model_type.__mapper__)
+
     def _build_upsert_match_filter(
-        self, row_chunk: Sequence[dict[str, Any]], match_fields: Sequence[str]
+        self,
+        row_chunk: Sequence[dict[str, Any]],
+        match_fields: Sequence[str],
+        *,
+        row_keys: Optional[Sequence[str]] = None,
     ) -> ColumnElement[bool]:
         """Build the smallest exact-key predicate supported by the dialect."""
+        resolved_row_keys = match_fields if row_keys is None else row_keys
         match_columns = [
             cast("InstrumentedAttribute[Any]", getattr(self.model_type, field_name)) for field_name in match_fields
         ]
         if len(match_columns) == 1:
-            match_values = [row[match_fields[0]] for row in row_chunk]
+            match_values = [row[resolved_row_keys[0]] for row in row_chunk]
             use_in = not self._prefer_any or not can_bind_as_array(match_values, match_columns[0].type)
             return match_columns[0].in_(match_values) if use_in else any_(match_values) == match_columns[0]  # type: ignore[arg-type]
         if self._dialect.name != "mssql":
-            match_values = [tuple(row[field_name] for field_name in match_fields) for row in row_chunk]
+            match_values = [tuple(row[row_key] for row_key in resolved_row_keys) for row in row_chunk]
             return tuple_(*match_columns).in_(match_values)
         return or_(
             *[
-                and_(*[column == row[field_name] for column, field_name in zip(match_columns, match_fields)])
+                and_(*[column == row[row_key] for column, row_key in zip(match_columns, resolved_row_keys)])
                 for row in row_chunk
             ]
         )
@@ -223,6 +258,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         table = cast("Table", self.model_type.__table__)
         if any(bool(col.onupdate is not None and col.onupdate.is_clause_element) for col in table.columns):
             return None
+        _attr_to_col_key, col_key_to_attr = self._get_upsert_column_maps()
         protected_columns = set(strategy.conflict_columns)
         protected_columns.update(column.key for column in table.primary_key.columns)
         candidate_columns = [column for column in table.columns if column.key not in protected_columns]
@@ -230,14 +266,16 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         first_update_column_set = {
             column.key
             for column in candidate_columns
-            if has_upsert_update_intent(data[0], first_state, column.key) or column.onupdate is not None
+            if has_upsert_update_intent(data[0], first_state, col_key_to_attr.get(column.key, column.key))
+            or column.onupdate is not None
         }
         for datum in data[1:]:
             datum_state = _get_instance_state(datum, raiseerr=True)
             current_update_column_set = {
                 column.key
                 for column in candidate_columns
-                if has_upsert_update_intent(datum, datum_state, column.key) or column.onupdate is not None
+                if has_upsert_update_intent(datum, datum_state, col_key_to_attr.get(column.key, column.key))
+                or column.onupdate is not None
             }
             if current_update_column_set != first_update_column_set:
                 return None
@@ -248,15 +286,22 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         input_rows: Sequence[dict[str, Any]],
         strategy: UpsertStrategy,
         match_fields: Sequence[str],
+        *,
+        row_keys: Optional[Sequence[str]] = None,
     ) -> bool:
         """Detect row shapes whose portable semantics require the ORM fallback."""
         if not input_rows:
             return False
+        if row_keys is None:
+            attr_to_col_key, _col_key_to_attr = self._get_upsert_column_maps()
+            resolved_match_keys = [attr_to_col_key.get(field, field) for field in match_fields]
+        else:
+            resolved_match_keys = list(row_keys)
         first_keys = input_rows[0].keys()
         if (
             any(row.keys() != first_keys for row in input_rows[1:])
-            or any(field not in first_keys for field in match_fields)
-            or any(row[field] is None for row in input_rows for field in match_fields)
+            or any(field not in first_keys for field in resolved_match_keys)
+            or any(row[field] is None for row in input_rows for field in resolved_match_keys)
         ):
             return True
         if strategy.kind not in {"merge", "insert_or_update"}:
@@ -278,8 +323,11 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         instance: Any,
         column: "Column[Any]",
         has_update_intent: bool,
+        *,
+        attr_name: Optional[str] = None,
     ) -> None:
         """Resolve a single column's value or default in ``prepared_row`` for native upsert."""
+        resolved_attr = column.key if attr_name is None else attr_name
         if column.onupdate is not None and not has_update_intent:
             onupdate_value = getattr(column.onupdate, "arg", None)
             if callable(onupdate_value):
@@ -289,7 +337,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
                 prepared_row[column.key] = onupdate_value
                 return
         if has_update_intent:
-            prepared_row[column.key] = getattr(instance, column.key)
+            prepared_row[column.key] = getattr(instance, resolved_attr)
             return
         if prepared_row.get(column.key) is not None:
             return
@@ -311,13 +359,16 @@ class _UpsertPlanningMixin(Generic[ModelT]):
             prepared_row.pop(column.key, None)
 
     def _extract_upsert_row(self, instance: ModelT) -> dict[str, Any]:
-        """Convert a model instance to a row dict suitable for native upsert execution."""
-        prepared_row = model_to_dict(instance)
+        """Convert a model instance to a row dict keyed by ``Column.key`` for native upsert execution."""
+        raw_row = model_to_dict(instance)
         table = cast("Table", self.model_type.__table__)
         state = _get_instance_state(instance, raiseerr=True)
+        attr_to_col_key, col_key_to_attr = self._get_upsert_column_maps()
+        prepared_row: dict[str, Any] = {attr_to_col_key.get(key, key): value for key, value in raw_row.items()}
         for column in table.columns:
-            has_update_intent = has_upsert_update_intent(instance, state, column.key)
-            self._prepare_upsert_column_value(prepared_row, instance, column, has_update_intent)
+            attr_name = col_key_to_attr.get(column.key, column.key)
+            has_update_intent = has_upsert_update_intent(instance, state, attr_name)
+            self._prepare_upsert_column_value(prepared_row, instance, column, has_update_intent, attr_name=attr_name)
         return prepared_row
 
     @staticmethod
@@ -333,8 +384,11 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         instances: Sequence[ModelT],
         input_rows: Sequence[dict[str, Any]],
         match_fields: Sequence[str],
+        *,
+        row_keys: Optional[Sequence[str]] = None,
     ) -> list[ModelT]:
         """Restore input ordering because RETURNING/OUTPUT order is undefined."""
+        resolved_row_keys = match_fields if row_keys is None else row_keys
         instances_by_match_key: dict[tuple[Any, ...], ModelT] = {}
         unhashable_instances: list[tuple[tuple[Any, ...], ModelT]] = []
         for instance in instances:
@@ -347,7 +401,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
         ordered_instances: list[Optional[ModelT]] = []
         matched_instance_ids: set[int] = set()
         for row in input_rows:
-            match_key = tuple(row[field_name] for field_name in match_fields)
+            match_key = tuple(row[row_key] for row_key in resolved_row_keys)
             try:
                 matched_instance: Optional[ModelT] = instances_by_match_key.get(match_key)
             except TypeError:
@@ -386,7 +440,7 @@ class _UpsertPlanningMixin(Generic[ModelT]):
                 leftovers_by_normalized_key.setdefault(normalized_key, []).append(instance)
         for position in unmatched_positions:
             row = input_rows[position]
-            normalized_key = tuple(cls._normalize_match_value(row[field_name]) for field_name in match_fields)
+            normalized_key = tuple(cls._normalize_match_value(row[row_key]) for row_key in resolved_row_keys)
             try:
                 candidates = leftovers_by_normalized_key.get(normalized_key, [])
             except TypeError:

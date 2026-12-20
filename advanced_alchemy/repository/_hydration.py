@@ -1,13 +1,14 @@
 """Model dictionary hydration and transient backref detachment utilities."""
 
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import threading
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional, cast
-from weakref import WeakKeyDictionary
+from weakref import ReferenceType, WeakKeyDictionary, ref
 
 from sqlalchemy import inspect
 from sqlalchemy.exc import NoInspectionAvailable
-from sqlalchemy.orm import RelationshipProperty, class_mapper, object_session
+from sqlalchemy.orm import Mapper, RelationshipProperty, class_mapper, object_session
 from sqlalchemy.orm.decl_base import _declarative_constructor  # pyright: ignore[reportPrivateUsage]
 from sqlalchemy.util import duck_type_collection
 
@@ -153,15 +154,14 @@ def snapshot_and_detach_relationships(instance: Any, mapper: Any) -> dict[str, A
 class _ModelHydrationSpec:
     """Cached mapper metadata for model dictionary hydration."""
 
-    __slots__ = ("attr_names", "new_instance", "relationships")
+    __slots__ = ("attr_names", "relationships")
 
-    def __init__(self, model: type[Any]) -> None:
-        mapper = class_mapper(model)
-        self.attr_names = frozenset(mapper.attrs.keys())
-        self.new_instance: Callable[[], Any] = mapper.class_manager.new_instance
-        self.relationships: dict[str, tuple[type[Any], bool, type[Any]]] = {
-            key: (attr.mapper.class_, bool(attr.uselist), self._resolve_relationship_kind(model, key, attr))
-            for key, attr in mapper.attrs.items()
+    def __init__(self, model: type[Any], *, mapper: Optional[Mapper[Any]] = None) -> None:
+        resolved_mapper: Mapper[Any] = class_mapper(model) if mapper is None else mapper
+        self.attr_names = frozenset(resolved_mapper.attrs.keys())
+        self.relationships: dict[str, tuple[ReferenceType[type[Any]], bool, type[Any]]] = {
+            key: (ref(attr.mapper.class_), bool(attr.uselist), self._resolve_relationship_kind(model, key, attr))
+            for key, attr in resolved_mapper.attrs.items()
             if isinstance(attr, RelationshipProperty)
         }
 
@@ -179,14 +179,27 @@ class _ModelHydrationSpec:
             return _collection_kind(attr.collection_class)  # pyright: ignore[reportUnknownMemberType]
 
 
-_HYDRATION_SPEC_CACHE: "WeakKeyDictionary[type[Any], _ModelHydrationSpec]" = WeakKeyDictionary()
+_HYDRATION_SPEC_CACHE: "WeakKeyDictionary[type[Any], tuple[tuple[int, int], _ModelHydrationSpec]]" = WeakKeyDictionary()
+_HYDRATION_SPEC_LOCK = threading.Lock()
+
+
+def _get_hydration_spec(model: type[Any]) -> _ModelHydrationSpec:
+    mapper = class_mapper(model)
+    signature = (len(mapper.columns), len(mapper.relationships))
+    cached = _HYDRATION_SPEC_CACHE.get(model)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    with _HYDRATION_SPEC_LOCK:
+        cached = _HYDRATION_SPEC_CACHE.get(model)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        spec = _ModelHydrationSpec(model, mapper=mapper)
+        _HYDRATION_SPEC_CACHE[model] = (signature, spec)
+        return spec
 
 
 def _hydrate_model_dict(model: type[ModelT], kwargs: Mapping[str, Any], *, partial: bool = False) -> ModelT:
-    spec = _HYDRATION_SPEC_CACHE.get(model)
-    if spec is None:
-        spec = _ModelHydrationSpec(model)
-        _HYDRATION_SPEC_CACHE[model] = spec
+    spec = _get_hydration_spec(model)
 
     attr_names = spec.attr_names
     relationships = spec.relationships
@@ -199,7 +212,10 @@ def _hydrate_model_dict(model: type[ModelT], kwargs: Mapping[str, Any], *, parti
                 continue
             rel = relationships.get(key)
             if rel is not None:
-                related_model, is_collection, collection_kind = rel
+                related_model_ref, is_collection, collection_kind = rel
+                related_model = related_model_ref()
+                if related_model is None:
+                    related_model = class_mapper(model).relationships[key].mapper.class_
                 converted_data[key] = _convert_relationship_value(
                     value=value,
                     related_model=related_model,
@@ -210,7 +226,7 @@ def _hydrate_model_dict(model: type[ModelT], kwargs: Mapping[str, Any], *, parti
                 converted_data[key] = value
 
     if partial:
-        instance = cast("ModelT", spec.new_instance())
+        instance = class_mapper(model).class_manager.new_instance()
         for key, value in converted_data.items():
             setattr(instance, key, value)
         return instance
