@@ -1009,7 +1009,7 @@ def test_file_object_inspector_inspect_instance_no_state() -> None:
     instance = MagicMock()
     tracker = MagicMock()
     # Mock inspect to return None
-    with patch("advanced_alchemy._listeners.inspect", return_value=None):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=None):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should return early, no exception
 
@@ -1023,7 +1023,7 @@ def test_file_object_inspector_inspect_instance_no_mapper() -> None:
     mock_state = MagicMock()
     mock_state.mapper = None
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should return early
 
@@ -1045,7 +1045,7 @@ def test_file_object_inspector_inspect_instance_key_error() -> None:
     mock_mapper.column_attrs = {"file_col": mock_attr}
     mock_state.attrs = {}  # Empty attrs, will trigger KeyError
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should handle KeyError gracefully
 
@@ -1437,7 +1437,7 @@ def test_touch_updated_timestamp() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1636,7 +1636,7 @@ def test_file_object_inspector_skips_non_stored_object() -> None:
     non_stored_attr.expression.type = MagicMock()  # Not a StoredObject
     mock_mapper.column_attrs = {"name": non_stored_attr}
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
 
     # tracker should not have been called since no StoredObject columns
@@ -1694,7 +1694,7 @@ def test_before_flush_processes_new_dirty_deleted() -> None:
     with (
         patch("advanced_alchemy._listeners.get_file_tracker") as mock_get_tracker,
         patch.object(FileObjectInspector, "inspect_instance") as mock_inspect,
-        patch("advanced_alchemy._listeners.inspect", return_value=deleted_state),
+        patch("advanced_alchemy._listeners._get_instance_state", return_value=deleted_state),
     ):
         mock_tracker = MagicMock()
         mock_get_tracker.return_value = mock_tracker
@@ -1762,7 +1762,7 @@ def test_touch_updated_timestamp_with_column_changes() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1798,7 +1798,7 @@ def test_touch_updated_timestamp_skips_when_no_changes() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1834,7 +1834,7 @@ def test_touch_updated_timestamp_skips_explicit_user_assignment() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"

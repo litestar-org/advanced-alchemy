@@ -1,8 +1,24 @@
 # ruff: noqa: PLR0911
 import dataclasses
 import hashlib
+import threading
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Generic, Literal, Optional, Protocol, Union, cast, get_args, get_origin, overload
+from functools import lru_cache
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Literal,
+    Optional,
+    Protocol,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    overload,
+)
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import (
     Column,
@@ -32,7 +48,7 @@ from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
 from sqlalchemy.sql.elements import Label
 from typing_extensions import TypeAlias
 
-from advanced_alchemy.base import ModelProtocol
+from advanced_alchemy.base import ModelProtocol, _mapper_cache_signature  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.exceptions import ErrorMessages, ImproperConfigurationError, NotFoundError
 from advanced_alchemy.exceptions import wrap_sqlalchemy_exception as _wrap_sqlalchemy_exception
 from advanced_alchemy.filters import (
@@ -65,6 +81,9 @@ from advanced_alchemy.repository.typing import ModelT, OrderingPair, PrimaryKeyT
 from advanced_alchemy.types.file_object.data_type import StoredObject
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
 from advanced_alchemy.utils.serialization import encode_complex_type, encode_json
+
+if TYPE_CHECKING:
+    from advanced_alchemy.filters import FilterSet
 
 __all__ = (
     "DEFAULT_INSERTMANYVALUES_MAX_PARAMETERS",
@@ -171,12 +190,11 @@ def get_primary_key_info(
         mapper: Optional[Mapper[Any]] = inspect(model)
     except NoInspectionAvailable:
         return (), ()
-    else:
-        if mapper is None:
-            return (), ()
-        pk_columns: tuple[Column[Any], ...] = cast("tuple[Column[Any], ...]", mapper.primary_key)
-        pk_attr_names: tuple[str, ...] = tuple(mapper.get_property_by_column(col).key for col in pk_columns)
-        return pk_columns, pk_attr_names
+    if mapper is None:
+        return (), ()
+    pk_columns: tuple[Column[Any], ...] = cast("tuple[Column[Any], ...]", mapper.primary_key)
+    pk_attr_names: tuple[str, ...] = tuple(mapper.get_property_by_column(col).key for col in pk_columns)
+    return pk_columns, pk_attr_names
 
 
 def validate_composite_pk_value(
@@ -532,6 +550,10 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
     """Wrap SQLAlchemy exceptions in a ``RepositoryError``."""
     _pk_columns: tuple[Column[Any], ...] = ()
     _pk_attr_names: tuple[str, ...] = ()
+    _static_orm_delete_cache: "ClassVar[WeakKeyDictionary[Mapper[Any], tuple[tuple[int, int, int], bool]]]" = (
+        WeakKeyDictionary()
+    )
+    _static_orm_delete_lock: "ClassVar[threading.Lock]" = threading.Lock()
 
     @property
     def pk_attr_names(self) -> tuple[str, ...]:
@@ -655,6 +677,22 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
             raise NotFoundError(msg)
         return item_or_none
 
+    @classmethod
+    def _mapper_requires_static_orm_delete(cls, mapper: Mapper[Any]) -> bool:
+        """Return weak-cached static ORM delete requirement for ``mapper``."""
+        signature = _mapper_cache_signature(mapper)
+        with cls._static_orm_delete_lock:
+            cached = cls._static_orm_delete_cache.get(mapper)
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+            requires = (
+                len(mapper.tables) > 1
+                or any(isinstance(col.type, StoredObject) for col in mapper.columns)
+                or any("delete" in rel.cascade and not rel.passive_deletes for rel in mapper.relationships)
+            )
+            cls._static_orm_delete_cache[mapper] = (signature, requires)
+            return requires
+
     def _requires_orm_delete(self) -> bool:
         """Return ``True`` if ``self.model_type`` requires ORM ``session.delete()`` instead of bulk ``DELETE``."""
         model_cls = getattr(self, "model_type", None)
@@ -664,21 +702,16 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
             mapper: Mapper[Any] = class_mapper(model_cls)
         except (NoInspectionAvailable, ValueError, TypeError):
             return False
-        if len(mapper.tables) > 1:
+
+        if self._mapper_requires_static_orm_delete(mapper):
             return True
-        if any(isinstance(col.type, StoredObject) for col in mapper.columns):
-            return True
-        if any("delete" in rel.cascade and not rel.passive_deletes for rel in mapper.relationships):
-            return True
+
         dispatch_obj: Any = mapper.dispatch
         before_delete_listeners: Iterable[Any] = getattr(dispatch_obj, "before_delete", ())
         after_delete_listeners: Iterable[Any] = getattr(dispatch_obj, "after_delete", ())
-        custom_listeners: list[Any] = [
-            fn
-            for fn in (*before_delete_listeners, *after_delete_listeners)
-            if not getattr(fn, "__module__", "").startswith("advanced_alchemy.")
-        ]
-        return bool(custom_listeners)
+        return any(
+            not getattr(fn, "__module__", "").startswith("advanced_alchemy.") for fn in before_delete_listeners
+        ) or any(not getattr(fn, "__module__", "").startswith("advanced_alchemy.") for fn in after_delete_listeners)
 
     def _ensure_pk_info(self) -> tuple[tuple[Column[Any], ...], tuple[str, ...]]:
         """Ensure primary key column and attribute tuples are initialized for ``self.model_type``."""
@@ -867,10 +900,9 @@ class FilterableRepository(
         Returns:
             StatementTypeT: The filtered SQL statement.
         """
-        from advanced_alchemy.filters import FilterSet
-
+        filterset_type = _get_filterset_type()
         filtersets: list[FilterSet[Any]] = [
-            cast("Any", filter_) for filter_ in filters if isinstance(filter_, FilterSet)
+            cast("Any", filter_) for filter_ in filters if isinstance(filter_, filterset_type)
         ]
         if any(filterset.model_type is not self.model_type for filterset in filtersets):
             msg = "FilterSet model does not match the repository model"
@@ -975,14 +1007,22 @@ class FilterableRepository(
         return statement
 
 
+@lru_cache(maxsize=1)
+def _get_filterset_type() -> "type[FilterSet[Any]]":
+    """Resolve and cache :class:`~advanced_alchemy.filters.FilterSet` lazily to avoid import cycles."""
+    from advanced_alchemy.filters import FilterSet
+
+    return FilterSet
+
+
 def has_cursor_filter(filters: Sequence[Union[StatementFilter, ColumnElement[bool]]]) -> bool:
     """Return whether ``filters``, including FilterSet contents, contain a :class:`CursorFilter`."""
-    return any(isinstance(filter_, CursorFilter) for filter_ in _expand_filtersets(filters))
+    return bool(filters) and any(isinstance(filter_, CursorFilter) for filter_ in _expand_filtersets(filters))
 
 
 def has_offset_filter(filters: Sequence[Union[StatementFilter, ColumnElement[bool]]]) -> bool:
     """Return whether ``filters``, including FilterSet contents, can yield an empty page on a non-empty set."""
-    return any(
+    return bool(filters) and any(
         isinstance(filter_, LimitOffsetFilter) and (filter_.offset > 0 or filter_.limit == 0)
         for filter_ in _expand_filtersets(filters)
     )
@@ -1095,16 +1135,19 @@ def _canonicalize_cache_key_value(value: Any) -> Any:
 
 def _expand_filtersets(
     filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
-) -> list[Union[StatementFilter, ColumnElement[bool]]]:
-    from advanced_alchemy.filters import FilterSet
-
-    expanded: list[Union[StatementFilter, ColumnElement[bool]]] = []
-    for filter_ in filters:
-        if isinstance(filter_, FilterSet):
+) -> Sequence[Union[StatementFilter, ColumnElement[bool]]]:
+    if not filters:
+        return filters
+    filterset_type = _get_filterset_type()
+    expanded: Optional[list[Union[StatementFilter, ColumnElement[bool]]]] = None
+    for idx, filter_ in enumerate(filters):
+        if isinstance(filter_, filterset_type):
+            if expanded is None:
+                expanded = list(filters[:idx])
             expanded.extend(filter_.to_statement_filters())
-        else:
+        elif expanded is not None:
             expanded.append(filter_)
-    return expanded
+    return filters if expanded is None else expanded
 
 
 def _loader_path(option: Any) -> tuple[Any, ...]:
@@ -1184,9 +1227,8 @@ def _build_cache_key(  # pyright: ignore[reportUnusedFunction]
     Returns None if the query specification includes non-cacheable filter
     expressions (e.g., raw SQLAlchemy boolean expressions).
     """
-    from advanced_alchemy.filters import FilterSet
-
-    if any(isinstance(filter_, FilterSet) and filter_.load for filter_ in filters):
+    filterset_type = _get_filterset_type()
+    if any(isinstance(filter_, filterset_type) and filter_.load for filter_ in filters):
         return None
     normalized_filters: list[dict[str, Any]] = []
     for filter_ in _expand_filtersets(filters):

@@ -1,9 +1,13 @@
 """Serialization utilities for caching SQLAlchemy models."""
 
-from typing import Any, TypeVar
+import threading
+from typing import Any, TypeVar, cast
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import Mapper
 
+from advanced_alchemy.base import _mapper_cache_signature  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.utils.serialization import (
     decode_complex_type,
     decode_json,
@@ -23,6 +27,24 @@ _MODEL_KEY = "__aa_model__"
 
 _TABLE_KEY = "__aa_table__"
 """Metadata key for the table name in serialized data."""
+
+
+_SERIALIZABLE_COLUMN_KEYS_CACHE: "WeakKeyDictionary[Mapper[Any], tuple[tuple[int, int, int], tuple[str, ...]]]" = (
+    WeakKeyDictionary()
+)
+_SERIALIZABLE_COLUMN_KEYS_LOCK = threading.Lock()
+
+
+def _get_serializable_column_keys(mapper: Mapper[Any]) -> "tuple[str, ...]":
+    """Return weak-cached non-sentinel column keys for ``mapper``."""
+    signature = _mapper_cache_signature(mapper)
+    with _SERIALIZABLE_COLUMN_KEYS_LOCK:
+        cached = _SERIALIZABLE_COLUMN_KEYS_CACHE.get(mapper)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        keys = tuple(column.key for column in mapper.columns if not getattr(column, "_insert_sentinel", False))
+        _SERIALIZABLE_COLUMN_KEYS_CACHE[mapper] = (signature, keys)
+        return keys
 
 
 def default_serializer(model: Any) -> bytes:
@@ -50,23 +72,21 @@ def default_serializer(model: Any) -> bytes:
             data = default_serializer(user)
             # b'{"__aa_model__": "User", "__aa_table__": "users", "id": 1, ...}'
     """
-    mapper = sa_inspect(model.__class__)
+    model_cls = model.__class__
+    raw_mapper: object = getattr(model_cls, "__mapper__", None)
+    mapper = cast("Mapper[Any]", raw_mapper if isinstance(raw_mapper, Mapper) else sa_inspect(model_cls))
     data: dict[str, Any] = {
-        _MODEL_KEY: model.__class__.__name__,
-        _TABLE_KEY: model.__class__.__tablename__,
+        _MODEL_KEY: model_cls.__name__,
+        _TABLE_KEY: model_cls.__tablename__,
     }
 
-    for column in mapper.columns:
-        # Skip internal SQLAlchemy sentinel columns (e.g., sa_orm_sentinel)
-        if getattr(column, "_insert_sentinel", False):
-            continue
-        value = getattr(model, column.key)
+    for key in _get_serializable_column_keys(mapper):
+        value = getattr(model, key)
 
-        # Encode special types into JSON-friendly marker structures.
         if (encoded := encode_complex_type(value)) is not None:
-            data[column.key] = encoded
+            data[key] = encoded
         else:
-            data[column.key] = value
+            data[key] = value
 
     return encode_json(data, as_bytes=True)
 
@@ -101,8 +121,7 @@ def default_deserializer(data: bytes, model_class: type[T]) -> T:
             user = default_deserializer(data, User)
             # user is a detached User instance
     """
-    parsed_raw = decode_json(data)
-    parsed = decode_complex_type(parsed_raw)
+    parsed = decode_complex_type(decode_json(data))
 
     # Validate model class matches
     serialized_model = parsed.pop(_MODEL_KEY, None)

@@ -22,6 +22,11 @@ from advanced_alchemy.filters import (
     StatementFilter,
 )
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
+from advanced_alchemy.repository._util import (
+    get_primary_key_info,
+    has_cursor_filter,
+    has_offset_filter,
+)
 from advanced_alchemy.repository.memory import SQLAlchemySyncMockRepository
 
 
@@ -258,3 +263,95 @@ async def test_async_repository_walk_and_count() -> None:
     await engine.dispose()
 
     assert ids == [a.id for a in sorted(seed(), key=lambda a: (-a.views, -a.id))]
+
+
+class _CursorArticles(FilterSet[Article]):
+    filter_fields = {"views": {"ge"}}
+    config = {"pagination_type": "cursor", "pagination_size": 5}
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected_cursor", "expected_offset"),
+    [
+        ([], False, False),
+        ([OrderByFilter(field_name="views")], False, False),
+        ([CursorFilter("views", 5)], True, False),
+        ([_CursorArticles()], True, False),
+        ([Articles(page=1)], False, False),
+        ([Articles(page=2)], False, True),
+        ([LimitOffsetFilter(limit=10, offset=0)], False, False),
+        ([LimitOffsetFilter(limit=10, offset=5)], False, True),
+        ([LimitOffsetFilter(limit=0, offset=0)], False, True),
+    ],
+)
+def test_filter_detection_helpers(
+    filters: list[StatementFilter],
+    expected_cursor: bool,
+    expected_offset: bool,
+) -> None:
+    """Verify filter helpers inspect direct filters and FilterSets cleanly."""
+    assert has_cursor_filter(filters) is expected_cursor
+    assert has_offset_filter(filters) is expected_offset
+
+
+def test_mapper_reflection_pk_info_and_static_delete(session: Session) -> None:
+    """Verify primary-key reflection cache and static ORM delete check."""
+
+    class _UnmappedModel:
+        pass
+
+    pk_cols, pk_names = get_primary_key_info(Article)
+    assert len(pk_cols) == 1
+    assert pk_names == ("id",)
+    assert get_primary_key_info(Article) == (pk_cols, pk_names)
+    assert get_primary_key_info(_UnmappedModel) == ((), ())  # type: ignore[arg-type]
+
+    repo = ArticleRepository(session=session, auto_expunge=False)
+    assert repo._requires_orm_delete() is False
+
+
+@pytest.mark.parametrize("count_with_window_function", [True, False])
+def test_sync_get_many_and_count_auto_expunge_modes(
+    session: Session,
+    count_with_window_function: bool,
+) -> None:
+    """Verify sync get_many_and_count honors auto_expunge across window and non-window modes."""
+    repo = ArticleRepository(session=session, auto_expunge=False)
+    repo.count_with_window_function = count_with_window_function
+
+    rows_kept, total = repo.get_many_and_count(LimitOffsetFilter(limit=5, offset=0))
+    assert total == 26
+    assert len(rows_kept) == 5
+    assert all(row in session for row in rows_kept)
+
+    rows_expunged, total_expunged = repo.get_many_and_count(LimitOffsetFilter(limit=5, offset=0), auto_expunge=True)
+    assert total_expunged == 26
+    assert len(rows_expunged) == 5
+    assert all(row not in session for row in rows_expunged)
+
+
+@pytest.mark.parametrize("count_with_window_function", [True, False])
+async def test_async_get_many_and_count_auto_expunge_modes(count_with_window_function: bool) -> None:
+    """Verify async get_many_and_count honors auto_expunge across window and non-window modes."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(CursorRepoBase.metadata.create_all)
+    async with AsyncSession(engine) as session:
+        session.add_all(seed())
+        await session.commit()
+    async with AsyncSession(engine) as session:
+        repo = AsyncArticleRepository(session=session, auto_expunge=False)
+        repo.count_with_window_function = count_with_window_function
+
+        rows_kept, total = await repo.get_many_and_count(LimitOffsetFilter(limit=5, offset=0))
+        assert total == 26
+        assert len(rows_kept) == 5
+        assert all(row in session for row in rows_kept)
+
+        rows_expunged, total_expunged = await repo.get_many_and_count(
+            LimitOffsetFilter(limit=5, offset=0), auto_expunge=True
+        )
+        assert total_expunged == 26
+        assert len(rows_expunged) == 5
+        assert all(row not in session for row in rows_expunged)
+    await engine.dispose()
