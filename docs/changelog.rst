@@ -59,32 +59,50 @@
         :type: bugfix
         :pr: 969
 
-        Fixes SQLAlchemy statement cache-key collisions and thread-safety issues
-        across ``GUID``, ``DateTimeUTC`` (adding ``0 <= fsp <= 6`` validation and
-        reconstructable ``__repr__``), ``Vector``, ``StoredObject``,
-        ``EncryptedString``, ``PasswordHash``, and ``OneTimeCode`` without
-        mutating ``__dict__``, and replaces string-based hashing backend cache-key
-        dispatch with polymorphic ``HashingBackend._cache_key()`` methods.
-        Eliminates per-commit ``OptionEngine`` and idle ``asyncio.Task``
-        allocations in session listeners, honors ``Engine.execution_options()``
-        listener flags, and optimizes ``touch_updated_timestamp()`` using
-        ``state.committed_state``. Fixes ``QueryRepository`` ``bind_group``
-        forwarding on ``RoutingSyncSession``, narrows routing ``commit()`` /
-        ``rollback()`` resets to stickiness only while pruning evicted transient
-        group tracking, moves routing isolation listeners into
-        ``advanced_alchemy.routing.session``, and fixes sync ``SQLAlchemyStore``
-        dialect resolution on routing sessions. Fixes ``ComparisonFilter``
-        ``dateeq`` with SARGABLE date-range predicates and cross-dialect
-        ``_DateCast`` fallback, fixes ``ExistsFilter`` / ``NotExistsFilter``
-        correlation for aliased and joined-table-inheritance models, guards
-        ``can_bind_as_array()`` against ``TypeDecorator`` (except ``GUID``) and
-        all-``None`` inputs, and fixes aliased columns in ``upsert_many``,
-        ``cache.serializers``, and ``operations._apply_pk_defaults`` plus MSSQL
-        ``create_merge_upsert`` and positional MySQL ``on_duplicate_key_update``.
-        Adds free-threaded Python cache locks across shared weak caches, weakens
-        ``CursorFilter`` key resolution caching, supports non-stdlib UUID cursor
-        encoding, optimizes ``exists()`` to ``SELECT 1 ... LIMIT 1``, and chunks
-        non-returning ``update_many`` re-SELECTs.
+        Fixes SQLAlchemy statement cache-key collisions and ``__dict__`` mutation
+        races across ``GUID``, ``DateTimeUTC`` (adding ``0 <= fsp <= 6``
+        validation and reconstructable ``__repr__``), ``Vector``,
+        ``StoredObject``, ``EncryptedString``, ``PasswordHash``, and
+        ``OneTimeCode``, replacing string-based hasher dispatch with polymorphic
+        ``HashingBackend._cache_key()`` methods. Eliminates per-commit
+        ``OptionEngine`` and idle ``asyncio.Task`` allocations in session
+        listeners and honors ``Engine.execution_options()`` listener flags
+        (including routing default engines). Fixes ``QueryRepository``
+        ``bind_group`` forwarding, ``.fetch(None)`` stripping, and empty-page
+        window fallback counting, narrows routing ``commit()`` / ``rollback()``
+        resets to stickiness only while pruning evicted transient tracking,
+        relocates routing isolation listeners (including ``load`` / ``refresh``
+        tracking) into ``advanced_alchemy.routing.session``, passes ambient
+        ``bind_group`` to ``upsert()`` / ``update_many()`` cache invalidation,
+        and fixes sync ``SQLAlchemyStore`` dialect resolution on routing sessions.
+        Fixes ``ComparisonFilter`` ``dateeq`` with UTC-normalized SARGABLE
+        date-range predicates and cross-dialect ``_DateCast`` fallback, fixes
+        ``ExistsFilter`` / ``NotExistsFilter`` correlation for aliased,
+        joined-table-inheritance, and Core ``FromClause`` targets, guards
+        ``can_bind_as_array()`` against ``TypeDecorator`` (except unmodified
+        ``GUID``) and all-``None`` inputs, and fixes aliased columns in
+        ``upsert_many``, ``cache.serializers``, and
+        ``operations._apply_pk_defaults`` plus MSSQL ``create_merge_upsert``,
+        SQLite ``sqlite.insert`` dispatch, and positional MySQL
+        ``on_duplicate_key_update``.
+
+    .. change:: optimize exists(), QueryRepository pagination, listeners, and free-threaded caches
+        :type: misc
+        :pr: 969
+
+        Optimizes ``SQLAlchemyAsyncRepository.exists()`` and
+        ``SQLAlchemySyncRepository.exists()`` to execute ``SELECT 1 ... LIMIT 1``,
+        skips redundant fallback count queries on empty first pages in
+        ``QueryRepository._get_many_and_count_window()``, short-circuits
+        ``QueryRepository._get_many_and_count_basic()`` when ``count == 0``,
+        optimizes ``touch_updated_timestamp()`` using ``state.committed_state``,
+        adds free-threaded Python cache locks and lock-free mapper cache reads
+        without private ``mapper._props``, switches ``CursorFilter`` key caching
+        to weak references with non-stdlib UUID cursor encoding, avoids pinning
+        dynamic models in ``_HYDRATION_SPEC_CACHE``, drops redundant private
+        ``_LazyTypeAnnotationRegistry._resolve_type``, chunks non-returning
+        ``update_many`` re-SELECTs, and uses ``_expunge_many`` in
+        ``delete_many`` / ``delete_where``.
 
     .. change:: preserve release-compatibility contracts and isolate pending routing writes
         :type: bugfix
@@ -100,15 +118,24 @@
         hashing backends, and prevents switching routing writer groups with
         pending session writes.
 
+    .. change:: upgrade to pytest-databases 0.22.0 and simplify integration test harness
+        :type: misc
+        :pr: 967
+
+        Upgrades the Python 3.11+ integration test harness to
+        ``pytest-databases>=0.22.0`` (including embedded PostgreSQL and Oracle
+        26ai support), adopts upstream plugin registration and URL builders,
+        fixes ``UUIDv6`` / ``UUIDv7`` mixin matching in ``_patch_bases``, and
+        removes redundant custom fixture cleanup helpers.
+
     .. change:: ignore pagination when counting query repository results
         :type: bugfix
         :pr: 965
 
-        Strips ``LIMIT``, ``OFFSET``, ``FETCH``, and ``ORDER BY`` clauses in
+        Strips ``LIMIT``, ``OFFSET``, and ``ORDER BY`` clauses in
         ``SQLAlchemyAsyncQueryRepository.count()`` and ``_get_count_stmt()``
-        (and sync counterparts), adds empty-page fallback counting in
-        ``_get_many_and_count_window()``, and short-circuits
-        ``_get_many_and_count_basic()`` when ``count == 0``.
+        (and sync counterparts) so paginated query counts and two-query
+        ``get_many_and_count()`` calls ignore page bounds.
 
     .. change:: honor bind_group on repository writes and reject cockroachdb MERGE
         :type: bugfix
