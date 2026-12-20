@@ -81,6 +81,7 @@ from advanced_alchemy.repository._util import (
     was_attribute_set,
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType, T
+from advanced_alchemy.routing.context import use_bind_group
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
 from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.serialization import schema_dump
@@ -684,6 +685,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         """
         return bind_group if bind_group is not None else self._bind_group
 
+    def _bind_group_context(self, bind_group: Optional[str] = None) -> contextlib.AbstractContextManager[None]:
+        """Return a context manager routing session operations to ``bind_group`` when set."""
+        resolved = self._resolve_bind_group(bind_group)
+        return use_bind_group(resolved) if resolved else contextlib.nullcontext()
+
     def _queue_cache_invalidation(self, entity_id: Any, bind_group: Optional[str] = None) -> None:
         """Queue a cache invalidation for an entity.
 
@@ -806,17 +812,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The added instance.
         """
-        _ = bind_group  # Reserved for future multi-master routing
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        with wrap_sqlalchemy_exception(
-            error_messages=error_messages, dialect_name=self._dialect.name, wrap_exceptions=self.wrap_exceptions
-        ):
-            instance = self._attach_to_session(data)
-            self._flush_or_commit(auto_commit=auto_commit)
-            self._refresh(instance, auto_refresh=auto_refresh)
+        with self._wrap_exceptions(error_messages=error_messages):
+            with self._bind_group_context(bind_group):
+                instance = self._attach_to_session(data)
+                self._flush_or_commit(auto_commit=auto_commit)
+            with self._bind_group_context(bind_group):
+                self._refresh(instance, auto_refresh=auto_refresh)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -842,14 +847,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The added instances.
         """
-        _ = bind_group  # Reserved for future multi-master routing
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        with wrap_sqlalchemy_exception(
-            error_messages=error_messages, dialect_name=self._dialect.name, wrap_exceptions=self.wrap_exceptions
-        ):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
             self.session.add_all(data)
             self._flush_or_commit(auto_commit=auto_commit)
             self._expunge_many(data, auto_expunge=auto_expunge)
@@ -2388,7 +2390,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             if supports_updated_at and (update_payload.get("updated_at") is None):
                 update_payload["updated_at"] = dt.datetime.now(dt.timezone.utc)
             data_to_update.append(update_payload)
-        with self._wrap_exceptions(error_messages=error_messages):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
             resolved_bind_group = self._resolve_bind_group(bind_group)
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options = self._get_loader_options(load, uniquify)[0]
@@ -2878,7 +2880,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 auto_refresh=auto_refresh,
                 bind_group=bind_group,
             )
-        with self._wrap_exceptions(error_messages=error_messages):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
             exclude_cols = set(self._pk_attr_names) if self.has_composite_pk else {self.id_attribute}
             for field_name, new_field_value in model_to_dict(data, exclude=exclude_cols).items():
                 field = getattr(existing, field_name, MISSING)
@@ -2887,12 +2889,13 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             instance = self._attach_to_session(existing, strategy="merge")
             self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
             self._flush_or_commit(auto_commit=auto_commit)
-            self._refresh(
-                instance,
-                attribute_names=attribute_names,
-                with_for_update=with_for_update,
-                auto_refresh=auto_refresh,
-            )
+            with self._bind_group_context(bind_group):
+                self._refresh(
+                    instance,
+                    attribute_names=attribute_names,
+                    with_for_update=with_for_update,
+                    auto_refresh=auto_refresh,
+                )
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -3057,7 +3060,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         match_rows = [{field_name: getattr(datum, field_name) for field_name in match_fields} for datum in data]
         queryable_rows = [row for row in match_rows if all(value is not None for value in row.values())]
 
-        with self._wrap_exceptions(error_messages=error_messages):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(bind_group):
             existing_objs = (
                 self.get_many(
                     self._build_upsert_match_filter(queryable_rows, match_fields),

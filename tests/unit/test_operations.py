@@ -914,3 +914,19 @@ class TestResolveUpsertStrategy:
         assert hasattr(strategy, "supports_returning")
         assert hasattr(strategy, "conflict_columns")
         assert hasattr(strategy, "dialect_name")
+
+    def test_cockroachdb_merge_raises_not_implemented(self, sample_table: Table) -> None:
+        with pytest.raises(NotImplementedError, match="cockroachdb"):
+            OnConflictUpsert.create_merge_upsert(
+                table=sample_table,
+                values={"id": 1, "key": "k", "namespace": "ns", "value": "v"},
+                conflict_columns=["key", "namespace"],
+                dialect_name="cockroachdb",
+            )
+        with pytest.raises(NotImplementedError, match="cockroachdb"):
+            OnConflictUpsert.create_merge_many(
+                table=sample_table,
+                rows=[{"id": 1, "key": "k", "namespace": "ns", "value": "v"}],
+                conflict_columns=["key", "namespace"],
+                dialect_name="cockroachdb",
+            )

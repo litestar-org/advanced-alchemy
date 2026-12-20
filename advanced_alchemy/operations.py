@@ -500,6 +500,10 @@ class OnConflictUpsert:
         Raises:
             ValueError: If validate_identifiers is True and invalid identifiers are found
         """
+        if dialect_name == "cockroachdb":
+            msg = "MERGE statement is not supported for dialect 'cockroachdb'; use OnConflictUpsert instead"
+            raise NotImplementedError(msg)
+
         if validate_identifiers:
             for col in conflict_columns:
                 validate_identifier(col, "conflict column")
@@ -540,7 +544,7 @@ class OnConflictUpsert:
 
             source = select(*labeled_columns).select_from(text("DUAL")).subquery("src")
 
-        elif dialect_name in {"postgresql", "cockroachdb"}:
+        elif dialect_name == "postgresql":
             labeled_columns = []
             for key, value in values.items():
                 column = table.c[key]
@@ -556,7 +560,7 @@ class OnConflictUpsert:
 
         on_condition = _MergeMatchCondition(_column_names(table, conflict_columns))
 
-        if dialect_name in {"postgresql", "cockroachdb", "oracle"}:
+        if dialect_name in {"postgresql", "oracle"}:
             when_matched_update: dict[str, Any] = {
                 table.c[col].name: _merge_source_column(table, col) for col in update_columns if col in values
             }
@@ -680,7 +684,7 @@ class OnConflictUpsert:
 
         if dialect_name == "oracle":
             source = _build_union_merge_source(table, prepared_rows, column_keys, use_dual=True)
-        elif dialect_name in {"postgresql", "cockroachdb"}:
+        elif dialect_name == "postgresql":
             source = _build_union_merge_source(table, prepared_rows, column_keys, use_dual=False)
         elif dialect_name == "mssql":
             source = _build_values_merge_source(table, prepared_rows, column_keys)
