@@ -1,0 +1,38 @@
+name: "Labeler - Tests"
+
+on:
+  pull_request:
+    paths:
+      - ".github/labeler.yml"
+      - ".github/workflows/labeler/**"
+      - ".github/workflows/labeler-tests.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/labeler.yml"
+      - ".github/workflows/labeler/**"
+      - ".github/workflows/labeler-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run labeler unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out labeler config and helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/labeler.yml
+            .github/workflows/labeler
+          sparse-checkout-cone-mode: false
+
+      - name: Run labeler tests
+        run: |
+          LABELER_CONFIG_JSON="$(yq -o=json '.' .github/labeler.yml)"
+          export LABELER_CONFIG_JSON
+          node --test .github/workflows/labeler/labeler.test.js
