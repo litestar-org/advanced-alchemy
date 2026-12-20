@@ -23,6 +23,7 @@ from typing import (
     cast,
     get_args,
     get_origin,
+    get_type_hints,
     overload,
 )
 from uuid import UUID
@@ -348,15 +349,47 @@ class ResultConverter:
         pagination_type: 'Literal["limit_offset"]',
     ) -> "OffsetPagination[ModelDTOT]": ...
 
+    @overload
     def to_schema(
         self,
-        data: "Union[ModelOrRowMappingT, Sequence[ModelOrRowMappingT], ModelProtocol, Sequence[ModelProtocol], RowMapping, Sequence[RowMapping], Row[Any], Sequence[Row[Any]], dict[str, Any], Sequence[dict[str, Any]]]",
+        data: "Sequence[Optional[Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]]]",
         total: "Optional[int]" = None,
         filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
         *,
-        schema_type: "Optional[type[ModelDTOT]]" = None,
+        schema_type: Any,
+        pagination_type: 'Literal["cursor"]',
+    ) -> "CursorPagination[Any]": ...
+
+    @overload
+    def to_schema(
+        self,
+        data: "Sequence[Optional[Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]]]",
+        total: "Optional[int]" = None,
+        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        *,
+        schema_type: Any,
+        pagination_type: 'Optional[Literal["limit_offset"]]' = None,
+    ) -> "OffsetPagination[Any]": ...
+
+    @overload
+    def to_schema(
+        self,
+        data: "Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any], None]",
+        total: "Optional[int]" = None,
+        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        *,
+        schema_type: Any,
+    ) -> Any: ...
+
+    def to_schema(
+        self,
+        data: "Union[ModelOrRowMappingT, Sequence[ModelOrRowMappingT], Sequence[Optional[Union[ModelProtocol, RowMapping, Row[Any], dict[str, Any]]]], ModelProtocol, RowMapping, Row[Any], dict[str, Any], None]",
+        total: "Optional[int]" = None,
+        filters: "Union[Sequence[Union[StatementFilter, ColumnElement[bool]]], Sequence[StatementFilter], None]" = None,
+        *,
+        schema_type: Any = None,
         pagination_type: 'Optional[Literal["limit_offset", "cursor"]]' = None,
-    ) -> "Union[ModelOrRowMappingT, OffsetPagination[ModelOrRowMappingT], ModelDTOT, OffsetPagination[ModelDTOT], CursorPagination[ModelOrRowMappingT], CursorPagination[ModelDTOT], OffsetPagination[Row[Any]]]":
+    ) -> Any:
         """Convert the object to a response schema.
 
         When `schema_type` is None, the model is returned with no conversion.
@@ -399,31 +432,19 @@ class ResultConverter:
             )
         target_kind, unwrapped_schema = _get_schema_target(schema_type)
         if MSGSPEC_INSTALLED and target_kind in ("msgspec", "dataclass"):
-            return cast(
-                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
-                _convert_with_msgspec(data, schema_type, filters, total),
-            )
+            return _convert_with_msgspec(data, schema_type, filters, total)
 
         if PYDANTIC_INSTALLED and target_kind == "pydantic":
             if not isinstance(data, Sequence):
-                return cast(
-                    "ModelDTOT",
-                    get_type_adapter(schema_type).validate_python(data, from_attributes=True),
-                )
-            validated_items = get_type_adapter(_get_list_schema_type(cast("Any", schema_type))).validate_python(
+                return get_type_adapter(schema_type).validate_python(data, from_attributes=True)
+            validated_items = get_type_adapter(_get_list_schema_type(schema_type)).validate_python(
                 data, from_attributes=True
             )
-            return cast("OffsetPagination[ModelDTOT]", _create_pagination(validated_items, filters, total))
+            return _create_pagination(validated_items, filters, total)
         if target_kind in ("dataclass", "pydantic_dataclass"):
-            return cast(
-                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
-                _convert_to_dataclass(data, schema_type, unwrapped_schema, filters, total),
-            )
+            return _convert_to_dataclass(data, schema_type, unwrapped_schema, filters, total)
         if (CATTRS_INSTALLED or ATTRS_INSTALLED) and target_kind == "attrs":
-            return cast(
-                "Union[ModelDTOT, OffsetPagination[ModelDTOT]]",
-                _convert_to_attrs(data, schema_type, unwrapped_schema, filters, total),
-            )
+            return _convert_to_attrs(data, schema_type, unwrapped_schema, filters, total)
 
         raise _unsupported_schema_type_error()
 
@@ -514,11 +535,14 @@ def _convert_with_msgspec(
         typeddict_plan = _collect_typeddict_conversion_plan(schema_type)
         if typeddict_plan is None:
             raise
-        field_names, preserve_types = typeddict_plan
+        field_names, preserve_types, nested_plans = typeddict_plan
         normalized_data = (
-            [_typeddict_item_to_dict(item, field_names, preserve_types) for item in cast("Sequence[Any]", data)]
+            [
+                _typeddict_item_to_dict(item, field_names, preserve_types, nested_plans)
+                for item in cast("Sequence[Any]", data)
+            ]
             if is_sequence
-            else _typeddict_item_to_dict(data, field_names, preserve_types)
+            else _typeddict_item_to_dict(data, field_names, preserve_types, nested_plans)
         )
         converted = aa_typing.convert(
             obj=normalized_data,
@@ -780,46 +804,125 @@ def _collect_arm_field_names(arm: Any) -> "tuple[str, ...]":
     return ()
 
 
+def _extract_typeddict_field_hints(typeddict_type: Any) -> "dict[str, Any]":
+    """Return resolved field annotations for ``typeddict_type`` when available."""
+    try:
+        return get_type_hints(typeddict_type, include_extras=False)
+    except (NameError, TypeError, AttributeError):
+        raw = getattr(typeddict_type, "__annotations__", None)
+        return dict(cast("Mapping[str, Any]", raw)) if isinstance(raw, Mapping) else {}
+
+
+def _collect_nested_typeddict_spec(annotation: Any, seen: "frozenset[Any]") -> Any:
+    """Return a normalization descriptor when ``annotation`` contains a nested ``TypedDict``."""
+    direct = _collect_typeddict_conversion_plan(annotation, seen)
+    if direct is not None:
+        return ("item", direct)
+    current = annotation
+    while True:
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        if origin in _UNION_ORIGINS:
+            non_none = [arg for arg in get_args(current) if arg is not _NONE_TYPE]
+            if len(non_none) == 1:
+                current = non_none[0]
+                continue
+            return None
+        break
+    origin = get_origin(current)
+    args = get_args(current)
+    if not args:
+        return None
+    if origin in (list, tuple, set, frozenset) or (
+        isinstance(origin, type) and issubclass(origin, Sequence) and origin not in (str, bytes, bytearray)
+    ):
+        inner_args = [arg for arg in args if arg is not Ellipsis]
+        if len(inner_args) == 1:
+            inner_spec = _collect_nested_typeddict_spec(inner_args[0], seen)
+            if inner_spec is not None:
+                return ("seq", inner_spec)
+    elif origin is dict and len(args) == 2:  # noqa: PLR2004
+        inner_spec = _collect_nested_typeddict_spec(args[1], seen)
+        if inner_spec is not None:
+            return ("map", inner_spec)
+    return None
+
+
+def _collect_union_typeddict_plan(
+    union_type: Any,
+    seen: "frozenset[Any]",
+) -> "Optional[tuple[tuple[str, ...], tuple[type[Any], ...], dict[str, Any]]]":
+    """Merge ``TypedDict`` conversion plans across all non-``None`` arms of a union."""
+    names: list[str] = []
+    preserve_types: list[type[Any]] = []
+    nested_plans: dict[str, Any] = {}
+    has_typeddict = False
+    for arm in get_args(union_type):
+        if arm is _NONE_TYPE:
+            continue
+        arm_plan = _collect_typeddict_conversion_plan(arm, seen)
+        if arm_plan is not None:
+            has_typeddict = True
+            names.extend(name for name in arm_plan[0] if name not in names)
+            preserve_types.extend(tp for tp in arm_plan[1] if tp not in preserve_types)
+            for key, spec in arm_plan[2].items():
+                nested_plans.setdefault(key, spec)
+            continue
+        arm_unwrapped = _unwrap_schema_type(arm)
+        if isinstance(arm_unwrapped, type) and arm_unwrapped not in preserve_types:
+            preserve_types.append(arm_unwrapped)
+        names.extend(name for name in _collect_arm_field_names(arm) if name not in names)
+    return (tuple(names), tuple(preserve_types), nested_plans) if has_typeddict else None
+
+
 def _collect_typeddict_conversion_plan(
     schema_type: Any,
-) -> "Optional[tuple[tuple[str, ...], tuple[type[Any], ...]]]":
-    """Return union-wide field names and non-TypedDict classes when ``schema_type`` includes a ``TypedDict``."""
+    seen: "frozenset[Any]" = frozenset(),
+) -> "Optional[tuple[tuple[str, ...], tuple[type[Any], ...], dict[str, Any]]]":
+    """Return field names, non-TypedDict classes, and nested field specs when ``schema_type`` includes a ``TypedDict``."""
     unwrapped = _unwrap_schema_type(schema_type)
     if is_typeddict(unwrapped):
-        return (_extract_typeddict_keys(unwrapped), ())
-    origin = get_origin(unwrapped)
-    if origin in _UNION_ORIGINS:
-        names: list[str] = []
-        preserve_types: list[type[Any]] = []
-        has_typeddict = False
-        for arm in get_args(unwrapped):
-            if arm is _NONE_TYPE:
-                continue
-            arm_plan = _collect_typeddict_conversion_plan(arm)
-            if arm_plan is not None:
-                has_typeddict = True
-                for name in arm_plan[0]:
-                    if name not in names:
-                        names.append(name)
-                for preserve_type in arm_plan[1]:
-                    if preserve_type not in preserve_types:
-                        preserve_types.append(preserve_type)
-            else:
-                arm_unwrapped = _unwrap_schema_type(arm)
-                if isinstance(arm_unwrapped, type) and arm_unwrapped not in preserve_types:
-                    preserve_types.append(arm_unwrapped)
-                for name in _collect_arm_field_names(arm):
-                    if name not in names:
-                        names.append(name)
-        if has_typeddict:
-            return (tuple(names), tuple(preserve_types))
+        keys = _extract_typeddict_keys(unwrapped)
+        if unwrapped in seen:
+            return (keys, (), {})
+        next_seen = seen | {unwrapped}
+        nested = {
+            name: spec
+            for name, hint in _extract_typeddict_field_hints(unwrapped).items()
+            if name in keys and (spec := _collect_nested_typeddict_spec(hint, next_seen)) is not None
+        }
+        return (keys, (), nested)
+    if get_origin(unwrapped) in _UNION_ORIGINS:
+        return _collect_union_typeddict_plan(unwrapped, seen)
     return None
+
+
+def _normalize_nested_typeddict_value(value: Any, spec: "tuple[str, Any]") -> Any:
+    """Recursively normalize nested ORM or mapping values for ``TypedDict`` conversion."""
+    if value is None:
+        return None
+    kind, inner = spec
+    if kind == "item":
+        field_names, preserve_types, nested_plans = inner
+        return _typeddict_item_to_dict(value, field_names, preserve_types, nested_plans)
+    if kind == "seq" and isinstance(value, (list, tuple, set, frozenset)):
+        items = cast("Sequence[Any]", value)
+        return [_normalize_nested_typeddict_value(entry, inner) for entry in items]
+    if kind == "map" and isinstance(value, Mapping):
+        mapping = cast("Mapping[object, Any]", value)
+        return {k: _normalize_nested_typeddict_value(v, inner) for k, v in mapping.items()}
+    return value
 
 
 def _typeddict_item_to_dict(
     item: Any,
     field_names: "tuple[str, ...]",
     preserve_types: "tuple[type[Any], ...]" = (),
+    nested_plans: "Optional[dict[str, Any]]" = None,
 ) -> Any:
     """Coerce a mapping, row, or model instance into a ``dict`` for ``TypedDict`` conversion."""
     if item is None:
@@ -827,13 +930,22 @@ def _typeddict_item_to_dict(
     if preserve_types and isinstance(item, preserve_types):
         return item
     if isinstance(item, dict):
-        return cast("dict[object, object]", item)
-    source: Any = getattr(item, "_mapping", item)
-    if isinstance(source, Mapping):
-        return dict(cast("Mapping[object, object]", source))
-    if field_names:
-        return _read_field_values(item, field_names)
-    return schema_dump(item)
+        result: dict[object, Any] = cast("dict[object, object]", item)
+    else:
+        source: Any = getattr(item, "_mapping", item)
+        if isinstance(source, Mapping):
+            result = dict(cast("Mapping[object, object]", source))
+        elif field_names:
+            result = cast("dict[object, Any]", _read_field_values(item, field_names))
+        else:
+            result = cast("dict[object, Any]", schema_dump(item))
+    if nested_plans:
+        normalized = dict(result)
+        for key, spec in nested_plans.items():
+            if key in normalized and normalized[key] is not None:
+                normalized[key] = _normalize_nested_typeddict_value(normalized[key], spec)
+        return normalized
+    return result
 
 
 def _is_pydantic_dataclass(schema_type: "type[Any]") -> bool:
