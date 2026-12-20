@@ -13,6 +13,7 @@ from sqlalchemy.util import duck_type_collection
 
 from advanced_alchemy.repository._upsert import was_attribute_set
 from advanced_alchemy.repository.typing import ModelT
+from advanced_alchemy.utils.serialization import is_msgspec_struct, schema_dump
 
 __all__ = (
     "_convert_relationship_value",
@@ -265,9 +266,11 @@ def _collection_kind(collection_class: Any) -> type[Any]:
 
 
 def _hydrate_relationship_item(item: Any, related_model: type[ModelT]) -> Any:
-    """Convert a mapping item into ``related_model``, passing existing instances through."""
+    """Convert a mapping or msgspec ``Struct`` item into ``related_model``, passing existing instances through."""
     if isinstance(item, Mapping):
         return model_from_dict(related_model, **cast("Mapping[str, Any]", item))
+    if is_msgspec_struct(item):
+        return model_from_dict(related_model, **schema_dump(item))
     return item
 
 

@@ -51,6 +51,7 @@ PWDLIB_INSTALLED = find_spec("pwdlib") is not None
 PYDANTIC_INSTALLED = find_spec("pydantic") is not None
 PYOTP_INSTALLED = find_spec("pyotp") is not None
 SQLMODEL_INSTALLED = find_spec("sqlmodel") is not None
+UUID_UTILS_INSTALLED = find_spec("uuid_utils") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -523,6 +524,24 @@ except ImportError:
         return {}
 
 
+class UUIDUtilsStub:
+    """Placeholder implementation for ``uuid_utils.UUID``."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+if TYPE_CHECKING:
+    UUIDUtils = UUIDUtilsStub
+else:
+    try:
+        import uuid_utils as _uuid_utils  # pyright: ignore[reportMissingImports]
+
+        UUIDUtils = _uuid_utils.UUID  # pyright: ignore[reportUnknownMemberType]
+    except ImportError:
+        UUIDUtils = UUIDUtilsStub
+
+
 # ---------------------------------------------------------------------------
 # Generic sentinel for "no value supplied".
 # ---------------------------------------------------------------------------
@@ -557,6 +576,7 @@ __all__ = (
     "SQLMODEL_INSTALLED",
     "UNSET",
     "UNSET_STUB",
+    "UUID_UTILS_INSTALLED",
     "AttrsInstance",
     "AttrsLike",
     "AttrsNothingStub",
@@ -585,6 +605,8 @@ __all__ = (
     "TypeAdapter",
     "TypeAdapterProtocol",
     "TypeAdapterStub",
+    "UUIDUtils",
+    "UUIDUtilsStub",
     "UnsetType",
     "UnsetTypeStub",
     "ValidationError",
