@@ -7,10 +7,10 @@ from litestar.typing import FieldDefinition
 from sqlalchemy.orm import DeclarativeBase
 
 import advanced_alchemy.typing as aa_typing
-from advanced_alchemy._typing import UUIDUtilsStub
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
-from advanced_alchemy.utils.serialization import DEFAULT_TYPE_ENCODERS
+from advanced_alchemy.typing import _UUIDUtilsStub  # pyright: ignore[reportPrivateUsage]
+from advanced_alchemy.utils.serialization import get_default_type_encoders
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -26,7 +26,7 @@ def _get_aa_type_encoders() -> "dict[type, Callable[[Any], Any]]":
     forms.  They are merged into ``AppConfig.type_encoders`` with lower
     precedence than user-supplied encoders.
     """
-    encoders: dict[type, Callable[[Any], Any]] = {**DEFAULT_TYPE_ENCODERS}
+    encoders: dict[type, Callable[[Any], Any]] = get_default_type_encoders(load_optional=True)
     encoders.update(_get_aa_litestar_type_encoders())
     return encoders
 
@@ -36,7 +36,7 @@ def _get_uuid_utils_type() -> "Optional[type[Any]]":
     if not aa_typing.UUID_UTILS_INSTALLED:
         return None
     uuid_cls: Any = aa_typing.UUIDUtils
-    if not isinstance(uuid_cls, type) or uuid_cls is UUIDUtilsStub:
+    if not isinstance(uuid_cls, type) or uuid_cls is _UUIDUtilsStub:
         return None
     return uuid_cls
 

@@ -1,5 +1,7 @@
 import copy
 import pickle
+import subprocess
+import sys
 import threading
 from types import ModuleType
 from typing import Any, Callable
@@ -16,7 +18,6 @@ from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
 import advanced_alchemy.typing as aa_typing
-from advanced_alchemy._typing import UUIDUtilsStub
 from advanced_alchemy.base import UUIDAuditBase
 from advanced_alchemy.extensions.litestar import (
     SQLAlchemyAsyncConfig,
@@ -25,6 +26,7 @@ from advanced_alchemy.extensions.litestar import (
 )
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
 from advanced_alchemy.service.pagination import OffsetPagination
+from advanced_alchemy.typing import _UUIDUtilsStub
 
 
 def test_serialization_plugin_implements_both_protocols() -> None:
@@ -377,7 +379,7 @@ def test_serialization_plugin_uuid_utils_states(
 
     monkeypatch.setattr(aa_typing, "UUID_UTILS_INSTALLED", uuid_installed)
     if use_stub:
-        monkeypatch.setattr(aa_typing, "UUIDUtils", UUIDUtilsStub)
+        monkeypatch.setattr(aa_typing, "UUIDUtils", _UUIDUtilsStub)
     elif uuid_installed:
         monkeypatch.setattr(aa_typing, "UUIDUtils", _FakeUUIDUtils)
 
@@ -392,5 +394,37 @@ def test_serialization_plugin_uuid_utils_states(
         assert matching[0](object) is False
     else:
         assert _FakeUUIDUtils not in encoders
-        assert UUIDUtilsStub not in encoders
+        assert _UUIDUtilsStub not in encoders
         assert not any(predicate(_FakeUUIDUtils) for predicate, _ in decoders)
+
+
+def test_serialization_plugin_syncs_lazy_optional_default_encoders() -> None:
+    """Verify Litestar serialization plugin loads installed pydantic/numpy encoders even if not pre-imported."""
+    script = """
+import importlib.util
+import sys
+import advanced_alchemy.utils.serialization
+
+assert "pydantic" not in sys.modules
+assert "numpy" not in sys.modules
+
+from litestar.config.app import AppConfig
+from advanced_alchemy.extensions.litestar import SQLAlchemySerializationPlugin
+
+has_pydantic = importlib.util.find_spec("pydantic") is not None
+has_numpy = importlib.util.find_spec("numpy") is not None
+
+app_config = AppConfig()
+SQLAlchemySerializationPlugin().on_app_init(app_config)
+assert app_config.type_encoders is not None
+if has_pydantic:
+    from pydantic import BaseModel
+
+    assert BaseModel in app_config.type_encoders
+if has_numpy:
+    import numpy as np
+
+    assert np.ndarray in app_config.type_encoders
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

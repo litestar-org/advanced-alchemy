@@ -9,6 +9,7 @@ for adapter implementations that need to support both sync and async patterns.
 import asyncio
 import concurrent.futures
 import functools
+import importlib
 import inspect
 import sys
 import threading
@@ -21,10 +22,22 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
     from types import TracebackType
 
-try:
-    import uvloop  # pyright: ignore[reportMissingImports]
-except ImportError:
-    uvloop = None  # type: ignore[assignment,unused-ignore]
+    uvloop: Any
+
+
+def _get_uvloop() -> Any:
+    """Import ``uvloop`` lazily on non-Windows platforms when running sync wrappers."""
+    if "uvloop" in globals():
+        return globals()["uvloop"]
+    if sys.platform == "win32":
+        current: Any = None
+    else:
+        try:
+            current = importlib.import_module("uvloop")
+        except ImportError:
+            current = None
+    globals()["uvloop"] = current
+    return current
 
 
 class _ThreadLocalState:
@@ -39,7 +52,6 @@ class _ThreadLocalState:
         self.in_thread_consistent_context: bool = False
 
 
-# Thread-local storage to track when we're in a thread-consistent context
 _thread_local = threading.local()
 
 
@@ -158,15 +170,13 @@ def run_(async_function: "Callable[ParamSpecT, Coroutine[Any, Any, ReturnT]]") -
 
         if loop is not None:
             if loop.is_running():
-                import concurrent.futures
-
                 with concurrent.futures.ThreadPoolExecutor() as executor:
                     future = executor.submit(asyncio.run, partial_f())
                     return future.result()
             else:
                 return asyncio.run(partial_f())
-        if uvloop and sys.platform != "win32":
-            uvloop.install()  # pyright: ignore[reportUnknownMemberType]
+        if sys.platform != "win32" and (uvloop_module := _get_uvloop()) is not None:
+            uvloop_module.install()  # pyright: ignore[reportUnknownMemberType]
         return asyncio.run(partial_f())
 
     return wrapper
@@ -176,6 +186,10 @@ def await_(
     async_function: "Callable[ParamSpecT, Coroutine[Any, Any, ReturnT]]", raise_sync_error: bool = True
 ) -> "Callable[ParamSpecT, ReturnT]":
     """Convert an async function to a blocking one, running in the main async loop.
+
+    When called synchronously from inside an active task on a running event
+    loop, drives a single loop step via ``loop._run_once()`` until the
+    scheduled future completes to avoid deadlocking the loop.
 
     Args:
         async_function: The async function to convert.
@@ -204,10 +218,6 @@ def await_(
                     current_task = None
 
                 if current_task is not None:
-                    # This is a workaround for sync-over-async calls from within a running loop.
-                    # It creates a future and then manually drives the event loop
-                    # until that future is resolved. This is not ideal and uses a
-                    # private API (`_run_once`), but it avoids deadlocking the loop.
                     task = asyncio.ensure_future(partial_f(), loop=loop)
                     while not task.done() and loop.is_running():
                         loop._run_once()  # type: ignore[attr-defined]
@@ -264,16 +274,13 @@ def ensure_async_(
         result = function(*args, **kwargs)
         if inspect.isawaitable(result):
             return await result
-        # Check if we're in an async context already
         try:
-            # If we can get the current event loop, we're in async context
             _ = asyncio.get_running_loop()
             state = _get_thread_state()
             if state.in_thread_consistent_context:
                 return result
 
         except RuntimeError:
-            # No event loop, need to run in thread
             return await async_(lambda: result)()
         return result
 
@@ -286,13 +293,10 @@ class _ContextManagerWrapper(Generic[T]):
         self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
     async def __aenter__(self) -> T:
-        # Use a single thread executor to ensure same thread for enter/exit
-
         loop = asyncio.get_running_loop()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
         def _enter_with_flag() -> T:
-            # Set thread-local flag to indicate we're in a thread-consistent context
             state = _get_thread_state()
             state.in_thread_consistent_context = True
             return self._cm.__enter__()
@@ -306,9 +310,7 @@ class _ContextManagerWrapper(Generic[T]):
         exc_val: "Optional[BaseException]",
         exc_tb: "Optional[TracebackType]",
     ) -> "Optional[bool]":
-        # Use the same executor to ensure same thread
         if self._executor is None:
-            # Fallback to any thread if executor wasn't created
             return await asyncio.to_thread(self._cm.__exit__, exc_type, exc_val, exc_tb)
 
         loop = asyncio.get_running_loop()
@@ -318,14 +320,12 @@ class _ContextManagerWrapper(Generic[T]):
                 try:
                     return self._cm.__exit__(exc_type, exc_val, exc_tb)
                 finally:
-                    # Clear thread-local flag when exiting
                     state = _get_thread_state()
                     state.in_thread_consistent_context = False
 
             future = loop.run_in_executor(self._executor, _exit_with_flag_clear)
             return await future
         finally:
-            # Clean up the executor
             self._executor.shutdown(wait=False)
             self._executor = None
 
@@ -369,3 +369,16 @@ async def get_next(iterable: Any, default: Any = NO_VALUE, *args: Any) -> Any:  
             return default
 
         raise StopAsyncIteration from exc
+
+
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        if name == "uvloop":
+            return _get_uvloop()
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+
+
+def __dir__() -> "list[str]":
+    return sorted(set(globals()) | {"uvloop"})
