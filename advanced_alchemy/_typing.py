@@ -27,7 +27,7 @@ from typing import (
     runtime_checkable,
 )
 
-from typing_extensions import Literal, TypeVar, dataclass_transform
+from typing_extensions import Literal, TypeGuard, TypeVar, dataclass_transform
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Mapper
@@ -249,6 +249,36 @@ class StructLike:
             setattr(self, key, value)
 
 
+class DecodeStubError(Exception):
+    """Placeholder for ``msgspec.DecodeError``."""
+
+
+class ValidationStubError(DecodeStubError):
+    """Placeholder for ``msgspec.ValidationError``."""
+
+
+class NoDefaultStubEnum(enum.Enum):
+    NODEFAULT = "NODEFAULT"
+
+
+NODEFAULT_STUB = NoDefaultStubEnum.NODEFAULT
+
+
+def msgspec_fields_stub(type_or_instance: Any) -> "tuple[Any, ...]":
+    """Placeholder for ``msgspec.structs.fields``."""
+    return ()
+
+
+def is_struct_stub(obj: Any) -> "TypeGuard[StructLike]":
+    """Check whether ``obj`` is a ``Struct`` instance."""
+    return isinstance(obj, StructLike)
+
+
+def is_struct_type_stub(tp: Any) -> "TypeGuard[type[StructLike]]":
+    """Check whether ``tp`` is a ``Struct`` subclass."""
+    return isinstance(tp, type) and issubclass(tp, StructLike)
+
+
 def convert_stub(  # noqa: PLR0913
     obj: Any,  # noqa: ARG001
     type: Any,  # noqa: A002,ARG001
@@ -275,24 +305,78 @@ class UnsetTypeStub(enum.Enum):
 UNSET_STUB = UnsetTypeStub.UNSET
 
 
-try:
-    from msgspec import UNSET as _REAL_UNSET
-    from msgspec import Struct as _RealStruct
-    from msgspec import UnsetType as _RealUnsetType
-    from msgspec import convert as _real_convert
-    from msgspec.structs import asdict as _real_msgspec_asdict
+if TYPE_CHECKING:
+    try:
+        from msgspec import NODEFAULT, UNSET, DecodeError, Struct, UnsetType, ValidationError, convert
+        from msgspec.structs import asdict as msgspec_asdict
+        from msgspec.structs import fields as msgspec_fields
+    except ImportError:
+        Struct = StructLike  # type: ignore[assignment,misc]
+        DecodeError = DecodeStubError  # type: ignore[assignment,misc]
+        ValidationError = ValidationStubError  # type: ignore[assignment,misc]
+        NODEFAULT = NODEFAULT_STUB  # type: ignore[assignment,misc]  # pyright: ignore[reportConstantRedefinition]
+        UnsetType = UnsetTypeStub  # type: ignore[assignment,misc]
+        UNSET = UNSET_STUB  # type: ignore[assignment,misc]  # pyright: ignore[reportConstantRedefinition]
+        convert = convert_stub
+        msgspec_asdict = msgspec_asdict_stub
+        msgspec_fields = msgspec_fields_stub
 
-    Struct = _RealStruct
-    UnsetType = _RealUnsetType
-    UNSET = _REAL_UNSET
-    convert = _real_convert
-    msgspec_asdict = cast("Callable[[Any], dict[str, Any]]", _real_msgspec_asdict)
-except ImportError:
-    Struct = StructLike  # type: ignore[assignment,misc]
-    UnsetType = UnsetTypeStub  # type: ignore[assignment,misc]
-    UNSET = UNSET_STUB  # type: ignore[assignment] # pyright: ignore[reportConstantRedefinition]
-    convert = convert_stub
-    msgspec_asdict = msgspec_asdict_stub
+    try:
+        from msgspec.inspect import is_struct, is_struct_type
+    except ImportError:
+        is_struct = is_struct_stub  # type: ignore[assignment]
+        is_struct_type = is_struct_type_stub  # type: ignore[assignment]
+else:
+    try:
+        from msgspec import NODEFAULT as _REAL_NODEFAULT
+        from msgspec import UNSET as _REAL_UNSET
+        from msgspec import DecodeError as _RealDecodeError
+        from msgspec import Struct as _RealStruct
+        from msgspec import UnsetType as _RealUnsetType
+        from msgspec import ValidationError as _RealValidationError
+        from msgspec import convert as _real_convert
+        from msgspec.structs import asdict as _real_msgspec_asdict
+        from msgspec.structs import fields as _real_msgspec_fields
+
+        Struct = _RealStruct
+        DecodeError = _RealDecodeError
+        ValidationError = _RealValidationError
+        NODEFAULT = _REAL_NODEFAULT
+        UnsetType = _RealUnsetType
+        UNSET = _REAL_UNSET
+        convert = _real_convert
+        msgspec_asdict = cast("Callable[[Any], dict[str, Any]]", _real_msgspec_asdict)
+        msgspec_fields = cast("Callable[[Any], tuple[Any, ...]]", _real_msgspec_fields)
+        try:
+            from msgspec.inspect import is_struct as _real_is_struct
+            from msgspec.inspect import is_struct_type as _real_is_struct_type
+
+            is_struct = _real_is_struct
+            is_struct_type = _real_is_struct_type
+        except ImportError:
+
+            def _fallback_is_struct(obj: Any) -> "TypeGuard[_RealStruct]":
+                """Check whether ``obj`` is a ``msgspec.Struct`` instance."""
+                return isinstance(obj, _RealStruct)
+
+            def _fallback_is_struct_type(tp: Any) -> "TypeGuard[type[_RealStruct]]":
+                """Check whether ``tp`` is a ``msgspec.Struct`` subclass."""
+                return isinstance(tp, type) and issubclass(tp, _RealStruct)
+
+            is_struct = _fallback_is_struct
+            is_struct_type = _fallback_is_struct_type
+    except ImportError:
+        Struct = StructLike
+        DecodeError = DecodeStubError
+        ValidationError = ValidationStubError
+        NODEFAULT = NODEFAULT_STUB
+        UnsetType = UnsetTypeStub
+        UNSET = UNSET_STUB
+        convert = convert_stub
+        msgspec_asdict = msgspec_asdict_stub
+        msgspec_fields = msgspec_fields_stub
+        is_struct = is_struct_stub
+        is_struct_type = is_struct_type_stub
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +545,8 @@ __all__ = (
     "CRYPTOGRAPHY_INSTALLED",
     "LITESTAR_INSTALLED",
     "MSGSPEC_INSTALLED",
+    "NODEFAULT",
+    "NODEFAULT_STUB",
     "NUMPY_INSTALLED",
     "ORJSON_INSTALLED",
     "PASSLIB_INSTALLED",
@@ -481,12 +567,15 @@ __all__ = (
     "DTOData",
     "DTODataLike",
     "DataclassProtocol",
+    "DecodeError",
+    "DecodeStubError",
     "DictProtocol",
     "Empty",
     "EmptyEnum",
     "EmptyType",
     "FailFast",
     "FailFastStub",
+    "NoDefaultStubEnum",
     "SQLModelBase",
     "SQLModelBaseLike",
     "Struct",
@@ -498,6 +587,8 @@ __all__ = (
     "TypeAdapterStub",
     "UnsetType",
     "UnsetTypeStub",
+    "ValidationError",
+    "ValidationStubError",
     "attrs_asdict",
     "attrs_asdict_stub",
     "attrs_define",
@@ -514,6 +605,12 @@ __all__ = (
     "cattrs_unstructure",
     "convert",
     "convert_stub",
+    "is_struct",
+    "is_struct_stub",
+    "is_struct_type",
+    "is_struct_type_stub",
     "msgspec_asdict",
     "msgspec_asdict_stub",
+    "msgspec_fields",
+    "msgspec_fields_stub",
 )

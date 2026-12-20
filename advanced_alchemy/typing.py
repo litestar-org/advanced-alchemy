@@ -16,6 +16,7 @@ from advanced_alchemy._typing import (
     CRYPTOGRAPHY_INSTALLED,
     LITESTAR_INSTALLED,
     MSGSPEC_INSTALLED,
+    NODEFAULT,
     NUMPY_INSTALLED,
     ORJSON_INSTALLED,
     PASSLIB_INSTALLED,
@@ -31,6 +32,7 @@ from advanced_alchemy._typing import (
     BaseModelLike,
     CattrsStructureHandlerNotFoundError,
     DataclassProtocol,
+    DecodeError,
     DTOData,
     DTODataLike,
     FailFast,
@@ -42,6 +44,7 @@ from advanced_alchemy._typing import (
     T_co,
     TypeAdapter,
     UnsetType,
+    ValidationError,
     attrs_asdict,
     attrs_fields,
     attrs_has,
@@ -50,7 +53,10 @@ from advanced_alchemy._typing import (
     cattrs_structure,
     cattrs_unstructure,
     convert,
+    is_struct,
+    is_struct_type,
     msgspec_asdict,
+    msgspec_fields,
 )
 
 __all__ = (  # noqa: F822
@@ -61,6 +67,7 @@ __all__ = (  # noqa: F822
     "CRYPTOGRAPHY_INSTALLED",
     "LITESTAR_INSTALLED",
     "MSGSPEC_INSTALLED",
+    "NODEFAULT",
     "NUMPY_INSTALLED",
     "ORJSON_INSTALLED",
     "PASSLIB_INSTALLED",
@@ -78,6 +85,7 @@ __all__ = (  # noqa: F822
     "DTOData",
     "DTODataLike",
     "DataclassProtocol",
+    "DecodeError",
     "DictProtocol",
     "FailFast",
     "SQLModelBase",
@@ -88,6 +96,7 @@ __all__ = (  # noqa: F822
     "T_co",
     "TypeAdapter",
     "UnsetType",
+    "ValidationError",
     "attrs_asdict",
     "attrs_fields",
     "attrs_has",
@@ -96,7 +105,10 @@ __all__ = (  # noqa: F822
     "cattrs_structure",
     "cattrs_unstructure",
     "convert",
+    "is_struct",
+    "is_struct_type",
     "msgspec_asdict",
+    "msgspec_fields",
 )
 
 

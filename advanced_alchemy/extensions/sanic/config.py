@@ -64,12 +64,17 @@ def _echo(message: str) -> None:  # pragma: no cover
 def serializer(value: Any) -> str:
     """Serialize JSON field values.
 
+    Encodes plain ``dict`` and ``list`` inputs directly via :func:`encode_json`, and delegates
+    other values to :func:`schema_dump` before encoding.
+
     Args:
         value: Any JSON serializable value.
 
     Returns:
         str: JSON string representation of the value.
     """
+    if type(value) is dict or isinstance(value, list):
+        return encode_json(value)
     return encode_json(schema_dump(value))
 
 

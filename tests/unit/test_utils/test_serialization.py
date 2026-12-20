@@ -17,6 +17,8 @@ from uuid import UUID
 
 import pytest
 
+import advanced_alchemy._typing as internal_typing
+import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.typing import (
     ATTRS_INSTALLED,
     MSGSPEC_INSTALLED,
@@ -1133,3 +1135,79 @@ def test_get_type_adapter_guards_failfast_for_models_and_lists(monkeypatch: pyte
     with pytest.raises(ValidationError) as exc_info:
         get_type_adapter(list[ItemModel]).validate_python(invalid_items)
     assert exc_info.value.error_count() == 1
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        "DecodeError",
+        "ValidationError",
+        "is_struct",
+        "is_struct_type",
+        "msgspec_fields",
+        "NODEFAULT",
+    ],
+)
+def test_typing_exposes_msgspec_shims(symbol: str) -> None:
+    """Verify public typing module exposes the optional msgspec shims."""
+    assert symbol in aa_typing.__all__
+    assert hasattr(aa_typing, symbol)
+    if MSGSPEC_INSTALLED:
+        import msgspec
+        import msgspec.structs
+
+        expected: dict[str, Any] = {
+            "DecodeError": msgspec.DecodeError,
+            "ValidationError": msgspec.ValidationError,
+            "msgspec_fields": msgspec.structs.fields,
+            "NODEFAULT": msgspec.NODEFAULT,
+        }
+        try:
+            from msgspec.inspect import is_struct as real_is_struct
+            from msgspec.inspect import is_struct_type as real_is_struct_type
+        except ImportError:
+            if symbol in {"is_struct", "is_struct_type"}:
+
+                class _Sample(msgspec.Struct):
+                    name: str
+
+                sample = _Sample(name="ok")
+                assert aa_typing.is_struct(sample) is True
+                assert aa_typing.is_struct(_Sample) is False
+                assert aa_typing.is_struct_type(_Sample) is True
+                assert aa_typing.is_struct_type(object) is False
+                return
+        else:
+            expected["is_struct"] = real_is_struct
+            expected["is_struct_type"] = real_is_struct_type
+        assert getattr(aa_typing, symbol) is expected[symbol]
+
+
+def test_typing_msgspec_stub_fallbacks() -> None:
+    """Verify fallback msgspec stub helpers match expected defaults."""
+    assert issubclass(internal_typing.ValidationStubError, internal_typing.DecodeStubError)
+    assert internal_typing.msgspec_fields_stub(internal_typing.StructLike) == ()
+    assert internal_typing.is_struct_stub(internal_typing.StructLike()) is True
+    assert internal_typing.is_struct_stub(internal_typing.StructLike) is False
+    assert internal_typing.is_struct_type_stub(internal_typing.StructLike) is True
+    assert internal_typing.is_struct_type_stub(object) is False
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_is_msgspec_struct_narrows_instances_only() -> None:
+    """Verify is_msgspec_struct accepts struct instances and rejects classes and non-structs."""
+    import msgspec
+    from typing_extensions import assert_type
+
+    class SampleStruct(msgspec.Struct):
+        name: str
+
+    instance = SampleStruct(name="ok")
+    candidate: object = instance
+    if serialization.is_msgspec_struct(candidate):
+        assert_type(candidate, msgspec.Struct)
+    assert serialization.is_msgspec_struct(instance) is True
+    assert serialization.is_msgspec_struct(SampleStruct) is False
+    assert serialization.is_msgspec_struct({"name": "ok"}) is False
+    assert serialization.is_msgspec_struct_with_field(instance, "name") is True
+    assert serialization.is_msgspec_struct_without_field(instance, "missing") is True
