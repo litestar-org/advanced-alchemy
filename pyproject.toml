@@ -102,10 +102,12 @@ aioodbc = ["aioodbc>=0.5.0"]
 aiosqlite = ["aiosqlite>=0.20.0"]
 asyncmy = ["asyncmy>=0.2.9"]
 asyncpg = ["asyncpg>=0.29.0", "alembic-postgresql-enum>=1.10.0"]
+benchmark = ["pytest-codspeed>=5.0.3"]
 build = ["bump-my-version"]
 cockroachdb-asyncpg = ["asyncpg>=0.29.0", "sqlalchemy-cockroachdb>=2.0.2"]
 cockroachdb-psycopg = ["psycopg[binary,pool]>=3.2.3", "sqlalchemy-cockroachdb>=2.0.2"]
 dev = [
+  { include-group = "benchmark" },
   { include-group = "build" },
   { include-group = "doc" },
   { include-group = "extras" },
@@ -320,6 +322,7 @@ markers = [
   "cockroachdb_sync: SQLAlchemy CockroachDB (psycopg2) Tests",
   "cockroachdb_async: SQLAlchemy CockroachDB (asyncpg) Tests",
   "rustfs: S3-compatible RustFS object storage integration tests",
+  "benchmark: CodSpeed benchmark (see tests/benchmarks)",
 ]
 testpaths = ["tests", "docs"]
 

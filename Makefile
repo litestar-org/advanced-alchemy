@@ -10,7 +10,7 @@ SHELL := /bin/bash
 .EXPORT_ALL_VARIABLES:
 MAKEFLAGS += --no-print-directory
 
-FAST_EXCLUDE_MARKERS := asyncmy or oracledb_sync or oracledb_async or cockroachdb_sync or cockroachdb_async or mssql_sync or mssql_async or spanner or rustfs
+FAST_EXCLUDE_MARKERS := asyncmy or oracledb_sync or oracledb_async or cockroachdb_sync or cockroachdb_async or mssql_sync or mssql_async or spanner or rustfs or benchmark
 
 # -----------------------------------------------------------------------------
 # Display Formatting and Colors
@@ -172,8 +172,14 @@ test-integration:                                  ## Run multi-database integra
 .PHONY: test
 test:                                              ## Run the tests
 	@echo "${INFO} Running test cases... 🧪"
-	@uv run pytest --dist "loadgroup" -m "" -n 2 --quiet
+	@uv run pytest --dist "loadgroup" -m "not benchmark" -n 2 --quiet
 	@echo "${OK} Tests passed ✨"
+
+.PHONY: bench
+bench:                                             ## Run CodSpeed benchmark suite locally
+	@echo "${INFO} Running CodSpeed benchmarks... ⚡"
+	@uv run pytest tests/benchmarks --codspeed -n 0
+	@echo "${OK} Benchmarks completed ✨"
 
 .PHONY: coverage
 coverage:                                          ## Run tests with coverage report
