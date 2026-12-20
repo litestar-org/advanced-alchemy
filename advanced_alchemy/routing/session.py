@@ -79,6 +79,11 @@ class RoutingSyncSession(Session):
         self._selectors = selectors
         self._routing_config = routing_config
 
+    @property
+    def routing_config(self) -> "RoutingConfig":
+        """Return the configuration that selects the default writer and read group."""
+        return self._routing_config
+
     def get_bind(
         self,
         mapper: Optional[Union["Mapper[Any]", type[Any]]] = None,

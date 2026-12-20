@@ -11,7 +11,7 @@ import threading
 import time
 import warnings
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Address, IPv6Interface, IPv6Network
@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, select
 
 import advanced_alchemy.typing as aa_typing
 from advanced_alchemy.typing import (
@@ -1686,3 +1687,75 @@ if has_numpy:
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_get_serializer_keys_cache_by_callable_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify bounded serializer cache separates equal callables with distinct compare=False state."""
+    monkeypatch.setattr(serialization, "_serializer_cache", OrderedDict())
+
+    @dataclass(frozen=True)
+    class _PrefixEncoder:
+        tag: str
+        prefix: str = field(compare=False)
+
+        def __call__(self, value: CustomType) -> str:
+            return f"{self.prefix}{value.value}"
+
+    first = _PrefixEncoder(tag="shared", prefix="first:")
+    second = _PrefixEncoder(tag="shared", prefix="second:")
+
+    assert first == second
+    assert hash(first) == hash(second)
+
+    s1 = get_serializer({CustomType: first})
+    s2 = get_serializer({CustomType: second})
+
+    assert s1 is not s2
+    assert get_serializer({CustomType: first}) is s1
+    assert get_serializer({CustomType: second}) is s2
+    assert decode_json(s1.encode({"v": CustomType("ok")})) == {"v": "first:ok"}
+    assert decode_json(s2.encode({"v": CustomType("ok")})) == {"v": "second:ok"}
+
+
+@pytest.mark.parametrize(
+    "guard_name",
+    [
+        "is_msgspec_struct",
+        "is_msgspec_struct_with_field",
+        "is_msgspec_struct_without_field",
+    ],
+)
+def test_msgspec_struct_guard_annotations_resolve_in_fresh_interpreter(guard_name: str) -> None:
+    """Verify all three msgspec guard annotations resolve via aa_typing.Struct in a fresh interpreter."""
+    script = f"""
+import typing
+import advanced_alchemy.typing as aa_typing
+import advanced_alchemy.utils.serialization as serialization
+
+hints = typing.get_type_hints(getattr(serialization, {guard_name!r}))
+assert typing.get_args(hints["return"]) == (aa_typing.Struct,)
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_schema_dump_sqlalchemy_row_returns_mapping_dict() -> None:
+    """Verify ``schema_dump`` converts a SQLAlchemy ``Row`` into a plain dictionary."""
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    table = Table(
+        "dump_row_items",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("title", String(100), nullable=False),
+    )
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(table.insert(), [{"id": 1, "title": "first"}])
+            row = conn.execute(select(table.c.id, table.c.title)).one()
+            dumped = schema_dump(row)
+        assert type(dumped) is dict
+        assert dumped == {"id": 1, "title": "first"}
+    finally:
+        engine.dispose()

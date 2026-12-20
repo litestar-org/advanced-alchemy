@@ -28,9 +28,11 @@ from sqlalchemy import (
     UnaryExpression,
     Update,
     and_,
+    event,
     inspect,
 )
 from sqlalchemy.exc import NoInspectionAvailable
+from sqlalchemy.ext.asyncio.scoping import async_scoped_session
 from sqlalchemy.orm import (
     InstrumentedAttribute,
     Mapper,
@@ -41,7 +43,9 @@ from sqlalchemy.orm import (
     lazyload,
     selectinload,
 )
+from sqlalchemy.orm.attributes import instance_state
 from sqlalchemy.orm.interfaces import LoaderOption
+from sqlalchemy.orm.scoping import scoped_session
 from sqlalchemy.sql import ColumnElement, ColumnExpressionArgument
 from sqlalchemy.sql.base import ExecutableOption
 from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
@@ -49,7 +53,7 @@ from sqlalchemy.sql.elements import Label
 from typing_extensions import TypeAlias
 
 from advanced_alchemy.base import ModelProtocol, _mapper_cache_signature  # pyright: ignore[reportPrivateUsage]
-from advanced_alchemy.exceptions import ErrorMessages, ImproperConfigurationError, NotFoundError
+from advanced_alchemy.exceptions import ErrorMessages, ImproperConfigurationError, NotFoundError, RepositoryError
 from advanced_alchemy.exceptions import wrap_sqlalchemy_exception as _wrap_sqlalchemy_exception
 from advanced_alchemy.filters import (
     CursorFilter,
@@ -78,11 +82,15 @@ from advanced_alchemy.repository._upsert import (
     was_attribute_set,
 )
 from advanced_alchemy.repository.typing import ModelT, OrderingPair, PrimaryKeyType
+from advanced_alchemy.routing.context import bind_group_var
+from advanced_alchemy.routing.session import RoutingSyncSession
 from advanced_alchemy.types.file_object.data_type import StoredObject
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
 from advanced_alchemy.utils.serialization import encode_complex_type, encode_json
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm.state import InstanceState
+
     from advanced_alchemy.filters import FilterSet
 
 __all__ = (
@@ -110,13 +118,16 @@ __all__ = (
     "mark_explicit_none_update",
     "model_from_dict",
     "partial_model_from_dict",
+    "record_routing_instance_group",
     "resolve_generic_type_args",
     "snapshot_and_detach_relationships",
     "supports_partial_hydration",
+    "validate_routing_writer_group",
     "was_attribute_set",
 )
 
 _EAGER_RELATIONSHIP_LOADERS = frozenset({"joined", "selectin", "subquery", "immediate"})
+_ROUTING_INSTANCE_GROUPS_KEY = "_aa_routing_instance_groups"
 
 WhereClauseT = ColumnExpressionArgument[bool]
 SingleLoad: TypeAlias = Union[
@@ -685,11 +696,7 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
             cached = cls._static_orm_delete_cache.get(mapper)
             if cached is not None and cached[0] == signature:
                 return cached[1]
-            requires = (
-                len(mapper.tables) > 1
-                or any(isinstance(col.type, StoredObject) for col in mapper.columns)
-                or any("delete" in rel.cascade and not rel.passive_deletes for rel in mapper.relationships)
-            )
+            requires = len(mapper.tables) > 1 or any(isinstance(col.type, StoredObject) for col in mapper.columns)
             cls._static_orm_delete_cache[mapper] = (signature, requires)
             return requires
 
@@ -704,6 +711,9 @@ class ModelRepositoryMixin(FilterableRepositoryProtocol[ModelT], Generic[ModelT]
             return False
 
         if self._mapper_requires_static_orm_delete(mapper):
+            return True
+
+        if any("delete" in rel.cascade and not rel.passive_deletes for rel in mapper.relationships):
             return True
 
         dispatch_obj: Any = mapper.dispatch
@@ -1300,3 +1310,57 @@ def _joins_collection(option: ExecutableOption, *, fallback: bool = False) -> bo
                 if getattr(prop, "uselist", False):  # pyright: ignore[reportUnknownArgumentType]
                     return True
     return False
+
+
+def _get_routing_sync_session(session: Any) -> Optional[RoutingSyncSession]:
+    """Return the underlying ``RoutingSyncSession`` when ``session`` is a routing session."""
+    resolved: Any = cast("Any", session)() if isinstance(session, (scoped_session, async_scoped_session)) else session
+    sync_session = getattr(resolved, "sync_session", resolved)
+    return sync_session if isinstance(sync_session, RoutingSyncSession) else None
+
+
+def record_routing_instance_group(
+    session: Any,
+    instances: Iterable[Any],
+    group: Optional[str],
+) -> None:
+    """Associate ``instances`` with ``group`` on a routing session for writer-switch validation."""
+    if not group:
+        return
+    routing_session = _get_routing_sync_session(session)
+    if routing_session is None or group == routing_session.routing_config.read_group:
+        return
+    groups: Optional[WeakKeyDictionary[InstanceState[Any], str]] = routing_session.info.get(
+        _ROUTING_INSTANCE_GROUPS_KEY
+    )
+    if groups is None:
+        groups = WeakKeyDictionary()
+        routing_session.info[_ROUTING_INSTANCE_GROUPS_KEY] = groups
+    for instance in instances:
+        groups[instance_state(instance)] = group
+
+
+@event.listens_for(RoutingSyncSession, "after_attach")
+def _remember_attached_writer(session: RoutingSyncSession, instance: Any) -> None:
+    """Keep objects staged directly in a bind context on the same writer as repository changes."""
+    if group := bind_group_var.get():
+        record_routing_instance_group(session, (instance,), group)
+
+
+def validate_routing_writer_group(session: Any, bind_group: Optional[str]) -> Optional[str]:
+    """Reject a group switch before a session-wide flush can move pending writes."""
+    target = bind_group or bind_group_var.get()
+    routing_session = _get_routing_sync_session(session)
+    if routing_session is None:
+        return target
+    default = routing_session.routing_config.default_group
+    groups = routing_session.info.get(_ROUTING_INSTANCE_GROUPS_KEY, {})
+    if not groups and (target is None or target == default):
+        return target
+    for pending in (routing_session.new, routing_session.dirty, routing_session.deleted):
+        for instance in pending:
+            source = groups.get(instance_state(instance), default)
+            if source != (target or default):
+                msg = f"Cannot switch writer group from {source!r} to {target or default!r} with pending changes."
+                raise RepositoryError(msg)
+    return target

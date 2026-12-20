@@ -61,7 +61,7 @@ from typing import (
 )
 from uuid import UUID
 
-from sqlalchemy import RowMapping
+from sqlalchemy import Row, RowMapping
 from typing_extensions import TypeAlias, TypeGuard
 
 import advanced_alchemy.typing as aa_typing
@@ -84,8 +84,6 @@ from advanced_alchemy.utils.dataclass import is_dataclass_instance
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from sqlalchemy.engine.row import Row
 
     from advanced_alchemy.filters import StatementFilter
     from advanced_alchemy.repository.typing import ModelT
@@ -114,6 +112,10 @@ if TYPE_CHECKING:
     from advanced_alchemy.typing import attrs_has as has
     from advanced_alchemy.typing import cattrs_structure as structure
     from advanced_alchemy.typing import cattrs_unstructure as unstructure
+
+    _StructType: TypeAlias = Struct
+else:
+    _StructType = "aa_typing.Struct"
 
 __all__ = (
     "ATTRS_INSTALLED",
@@ -361,7 +363,7 @@ def is_sqlmodel_table_model(v: Any) -> bool:
     return isinstance(v, base_model_cls) and hasattr(type(v), "__mapper__")
 
 
-def is_msgspec_struct(v: Any) -> "TypeGuard[Struct]":
+def is_msgspec_struct(v: Any) -> "TypeGuard[_StructType]":
     """Check if a value is a msgspec struct."""
     return MSGSPEC_INSTALLED and sys.modules.get("msgspec") is not None and isinstance(v, aa_typing.Struct)
 
@@ -444,12 +446,12 @@ def is_pydantic_model_without_field(v: Any, field_name: str) -> TypeGuard[BaseMo
     return is_pydantic_model(v) and not hasattr(v, field_name)
 
 
-def is_msgspec_struct_with_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
+def is_msgspec_struct_with_field(v: Any, field_name: str) -> "TypeGuard[_StructType]":
     """Check if a msgspec struct has a specific field."""
     return is_msgspec_struct(v) and hasattr(v, field_name)
 
 
-def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[Struct]":
+def is_msgspec_struct_without_field(v: Any, field_name: str) -> "TypeGuard[_StructType]":
     """Check if a msgspec struct does not have a specific field."""
     return is_msgspec_struct(v) and not hasattr(v, field_name)
 
@@ -692,14 +694,16 @@ def schema_dump(  # noqa: PLR0911
     if is_dict(data):
         return data
     if is_row_mapping(data):
-        return dict(data)
+        return {k if type(k) is str else str(k): v for k, v in data.items()}
+    if isinstance(data, Row):
+        return {k if type(k) is str else str(k): v for k, v in data._mapping.items()}  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
     if is_sqlmodel_table_model(data):
         return cast("ModelT", data)
     if (schema_data := _dump_schema_model(data, dump_config)) is not None:
         return schema_data
     if is_dto_data(data):
         return cast("dict[str, Any]", data.as_builtins())
-    if has_dict_attribute(data):
+    if not isinstance(data, list) and has_dict_attribute(data):
         return data.__dict__
     return cast("ModelT", data)
 
@@ -1401,7 +1405,7 @@ class StandardLibSerializer(BaseJSONSerializer):
 
 
 _SERIALIZER_CACHE_MAX_SIZE: Final[int] = 256
-_serializer_cache: "OrderedDict[frozenset[tuple[type, Callable[[Any], Any]]], JSONSerializer]" = OrderedDict()
+_serializer_cache: "OrderedDict[frozenset[tuple[type, int]], JSONSerializer]" = OrderedDict()
 _default_serializer: "Optional[JSONSerializer]" = None
 
 
@@ -1476,7 +1480,9 @@ def get_serializer(type_encoders: "Optional[TypeEncodersMap]" = None) -> "JSONSe
             return _default_serializer
 
     try:
-        cache_key = frozenset(type_encoders.items())
+        for encoder in type_encoders.values():
+            hash(encoder)
+        cache_key = frozenset((k, id(v)) for k, v in type_encoders.items())
     except TypeError:
         return _create_serializer(type_encoders)
 
