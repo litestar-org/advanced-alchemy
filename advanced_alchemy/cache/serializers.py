@@ -68,7 +68,7 @@ def default_serializer(model: Any) -> bytes:
         else:
             data[column.key] = value
 
-    return encode_json(data).encode("utf-8")
+    return encode_json(data, as_bytes=True)
 
 
 def default_deserializer(data: bytes, model_class: type[T]) -> T:

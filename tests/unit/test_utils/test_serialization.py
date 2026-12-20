@@ -527,7 +527,9 @@ def test_msgspec_encode_as_bytes() -> None:
 
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
 def test_msgspec_decode_string() -> None:
-    assert MsgspecSerializer().decode('{"key":"value","number":42}') == {"key": "value", "number": 42}
+    serializer = MsgspecSerializer()
+    assert serializer.decode('{"key":"value","number":42}') == {"key": "value", "number": 42}
+    assert serializer.decode('{"key":"value","number":42}', decode_bytes=False) == {"key": "value", "number": 42}
 
 
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
@@ -538,7 +540,7 @@ def test_msgspec_decode_bytes() -> None:
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
 def test_msgspec_decode_bytes_passthrough() -> None:
     data = b'{"key":"value"}'
-    assert MsgspecSerializer().decode(data, decode_bytes=False) == data
+    assert MsgspecSerializer().decode(data, decode_bytes=False) is data
 
 
 @pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
@@ -824,9 +826,9 @@ def test_encode_json_custom_encoder_overrides_backend_native_type() -> None:
 
 
 def test_encode_json_as_bytes() -> None:
-    result = encode_json({"key": "value"}, as_bytes=True)
+    result = encode_json({"key": "value", "amount": Decimal("2.5")}, as_bytes=True)
     assert isinstance(result, bytes)
-    assert b"key" in result
+    assert json.loads(result.decode("utf-8")) == {"key": "value", "amount": "2.5"}
 
 
 def test_decode_json() -> None:
@@ -1286,3 +1288,179 @@ def test_get_serializer_bounded_lru_eviction(monkeypatch: pytest.MonkeyPatch) ->
     s2 = get_serializer(unhashable_encoders)
     assert s1 is not s2
     assert json.loads(s1.encode({"v": _TargetType()}))["v"].startswith("custom:")
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+@pytest.mark.parametrize(
+    ("type_encoders", "payload", "expected"),
+    [
+        (
+            {dt.timedelta: lambda v: int(v.total_seconds())},
+            {"d": dt.timedelta(seconds=5)},
+            {"d": 5},
+        ),
+        (
+            {UUID: lambda v: f"uuid:{v.hex}"},
+            {"u": UUID("12345678-1234-5678-1234-567812345678")},
+            {"u": "uuid:12345678123456781234567812345678"},
+        ),
+        (
+            {dt.datetime: lambda v: v.strftime("%Y/%m/%d")},
+            {"ts": dt.datetime(2025, 1, 2, tzinfo=dt.timezone.utc)},
+            {"ts": "2025/01/02"},
+        ),
+        (
+            {bytes: lambda v: f"hex:{v.hex()}"},
+            {"b": b"\x01\x02"},
+            {"b": "hex:0102"},
+        ),
+        (
+            {Decimal: lambda v: f"dec:{v}"},
+            {"n": Decimal("3.50")},
+            {"n": "dec:3.50"},
+        ),
+    ],
+)
+def test_msgspec_serializer_custom_encoders_override_native_types(
+    type_encoders: TypeEncodersMap,
+    payload: dict[str, Any],
+    expected: dict[str, Any],
+) -> None:
+    """Verify MsgspecSerializer applies custom encoders even for msgspec-native types."""
+    serializer = MsgspecSerializer(type_encoders=type_encoders)
+    assert json.loads(serializer.encode(payload)) == expected
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_msgspec_serializer_skips_prewalk_for_custom_types_and_handles_native_subclasses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify pre-walk is skipped for non-native types and enabled for Raw, dataclass, Struct, attrs, and subclasses."""
+    import msgspec
+
+    class PlainBase:
+        x: int
+
+    @dataclass
+    class ChildDataclass(PlainBase):
+        x: int
+
+    class LocalStruct(msgspec.Struct):
+        x: int
+
+    assert json.loads(
+        MsgspecSerializer(type_encoders={PlainBase: lambda v: f"base:{v.x}"}).encode({"c": ChildDataclass(x=7)})
+    ) == {"c": "base:7"}
+    assert json.loads(
+        MsgspecSerializer(type_encoders={LocalStruct: lambda v: v.x * 2}).encode({"s": LocalStruct(x=3)})
+    ) == {"s": 6}
+    assert json.loads(
+        MsgspecSerializer(type_encoders={msgspec.Raw: lambda _v: "overridden"}).encode({"r": msgspec.Raw(b"123")})
+    ) == {"r": "overridden"}
+
+    if ATTRS_INSTALLED:
+        import attr
+
+        @attr.define
+        class LocalAttrs:
+            x: int
+
+        assert json.loads(
+            MsgspecSerializer(type_encoders={LocalAttrs: lambda v: v.x + 1}).encode({"a": LocalAttrs(x=4)})
+        ) == {"a": 5}
+
+    serializer = MsgspecSerializer(type_encoders={CustomType: lambda v: v.value})
+
+    def _fail_prewalk(_self: Any, _: Any) -> Any:
+        raise AssertionError("_apply_custom_type_encoders should not be called")
+
+    monkeypatch.setattr(MsgspecSerializer, "_apply_custom_type_encoders", _fail_prewalk)
+    assert serializer.encode({"item": CustomType("ok")}) == '{"item":"ok"}'
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_msgspec_serializer_preserves_precedence_mappings_and_decimal_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify user base-class encoders, non-dict mappings, Decimal keys, and non-retried TypeErrors."""
+    from collections import ChainMap
+    from pathlib import PurePath
+    from types import MappingProxyType
+
+    import msgspec.json
+
+    captured_kwargs: list[dict[str, Any]] = []
+    original_encoder = msgspec.json.Encoder
+
+    def _recording_encoder(**kwargs: Any) -> Any:
+        captured_kwargs.append(kwargs)
+        return original_encoder(**kwargs)
+
+    monkeypatch.setattr(msgspec.json, "Encoder", _recording_encoder)
+    decimal_serializer = MsgspecSerializer(type_encoders={Decimal: float})
+    assert "decimal_format" not in captured_kwargs[-1]
+    assert json.loads(decimal_serializer.encode({"d": Decimal("1.5")})) == {"d": 1.5}
+    encoded_decimal_key = decimal_serializer.encode({Decimal("1.5"): 1})
+    assert json.loads(encoded_decimal_key) == {"1.5": 1}
+
+    monkeypatch.undo()
+    custom_serializer = MsgspecSerializer(type_encoders={CustomType: lambda v: v.value})
+    assert json.loads(custom_serializer.encode({"m": MappingProxyType({"a": 1, "c": CustomType("ok")})})) == {
+        "m": {"a": 1, "c": "ok"}
+    }
+    assert json.loads(custom_serializer.encode({"m": ChainMap({"a": 1}, {"b": 2})})) == {"m": {"a": 1, "b": 2}}
+
+    path_serializer = MsgspecSerializer(type_encoders={PurePath: lambda p: p.as_uri()})
+    assert json.loads(path_serializer.encode(Path("/tmp/x"))) == "file:///tmp/x"
+
+    calls = 0
+
+    def _failing_encoder(_value: CustomType) -> str:
+        nonlocal calls
+        calls += 1
+        msg = "boom"
+        raise TypeError(msg)
+
+    with pytest.raises(TypeError, match="boom"):
+        MsgspecSerializer(type_encoders={CustomType: _failing_encoder}).encode(CustomType("x"))
+    assert calls == 1
+
+
+@pytest.mark.skipif(not MSGSPEC_INSTALLED, reason="msgspec not installed")
+def test_msgspec_serializer_custom_mapping_keys_mixins_and_late_subclasses() -> None:
+    """Verify MsgspecSerializer handles custom dict keys, multiple-inheritance mixins, and late native subclasses."""
+
+    class KeyMixin:
+        pass
+
+    class TaggedStatus(KeyMixin, Enum):
+        READY = "ready"
+
+    class TaggedInt(KeyMixin, int):
+        pass
+
+    class LateBase:
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+    assert json.loads(
+        MsgspecSerializer(type_encoders={CustomType: lambda v: f"key:{v.value}"}).encode({CustomType("k"): 1})
+    ) == {"key:k": 1}
+    assert json.loads(MsgspecSerializer(type_encoders={Path: lambda v: v.as_posix()}).encode({Path("/tmp/a"): 1})) == {
+        "/tmp/a": 1
+    }
+    assert json.loads(MsgspecSerializer(type_encoders={Decimal: lambda v: f"dec:{v}"}).encode({Decimal("1.5"): 1})) == {
+        "dec:1.5": 1
+    }
+    assert json.loads(
+        MsgspecSerializer(type_encoders={KeyMixin: lambda v: f"enum:{v.value}"}).encode({"s": TaggedStatus.READY})
+    ) == {"s": "enum:ready"}
+    assert json.loads(
+        MsgspecSerializer(type_encoders={KeyMixin: lambda v: f"int:{int(v)}"}).encode({"n": TaggedInt(9)})
+    ) == {"n": "int:9"}
+
+    late_serializer = MsgspecSerializer(type_encoders={LateBase: lambda v: f"late:{v.value}"})
+
+    @dataclass
+    class LateDataclassChild(LateBase):
+        value: int
+
+    assert json.loads(late_serializer.encode({"late": LateDataclassChild(value=12)})) == {"late": "late:12"}
