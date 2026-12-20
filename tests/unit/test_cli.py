@@ -1781,3 +1781,11 @@ def test_shell_import_error_disposes_engine_and_exits_cleanly(cli_runner: CliRun
     result = cli_runner.invoke(cli, ["shell", "--import", "nonexistent_aa_shell_mod_xyz"], obj={"configs": [config]})
     assert result.exit_code != 0
     assert "No module named" in result.output or isinstance(result.exception, ModuleNotFoundError)
+
+
+@pytest.mark.parametrize("template_name", ["asyncio", "sync"])
+def test_alembic_env_templates_omit_deprecated_future_flag(template_name: str) -> None:
+    """Verify Alembic env.py templates do not pass removed/deprecated future=True."""
+    template_path = Path(__file__).parents[2] / "advanced_alchemy" / "alembic" / "templates" / template_name / "env.py"
+    contents = template_path.read_text(encoding="utf-8")
+    assert "future=True" not in contents

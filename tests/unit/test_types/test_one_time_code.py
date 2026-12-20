@@ -88,3 +88,29 @@ def test_attempt_lockout() -> None:
     assert otp.attempts == 2
     assert otp.is_locked is True
     assert otp.verify("123456") is False
+
+
+@pytest.mark.skipif(not ARGON2_INSTALLED, reason="argon2-cffi not installed")
+def test_one_time_code_static_cache_key() -> None:
+    from sqlalchemy.sql.cache_key import NO_CACHE
+
+    from advanced_alchemy.types import OneTimeCode
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+
+    class NoCacheOneTimeCode(OneTimeCode):
+        cache_ok = False
+
+    base = OneTimeCode(backend=Argon2Hasher(time_cost=1), ttl_seconds=600, max_attempts=3)
+    same = OneTimeCode(backend=Argon2Hasher(time_cost=1), ttl_seconds=600, max_attempts=3)
+    diff_ttl = OneTimeCode(backend=Argon2Hasher(time_cost=1), ttl_seconds=300, max_attempts=3)
+    diff_attempts = OneTimeCode(backend=Argon2Hasher(time_cost=1), ttl_seconds=600, max_attempts=5)
+    diff_backend = OneTimeCode(backend=Argon2Hasher(time_cost=2), ttl_seconds=600, max_attempts=3)
+
+    assert not callable(base._static_cache_key)
+    assert hash(base._static_cache_key) == hash(same._static_cache_key)
+    assert base._static_cache_key == same._static_cache_key
+    assert base._static_cache_key != diff_ttl._static_cache_key
+    assert base._static_cache_key != diff_attempts._static_cache_key
+    assert base._static_cache_key != diff_backend._static_cache_key
+    assert NoCacheOneTimeCode(backend=Argon2Hasher(time_cost=1))._static_cache_key is NO_CACHE
+    assert "_static_cache_key" not in base.__dict__

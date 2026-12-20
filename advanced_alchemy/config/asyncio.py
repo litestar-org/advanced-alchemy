@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
 
 import sqlalchemy.ext.asyncio
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker as sync_sessionmaker
 
 from advanced_alchemy.config.common import (
@@ -17,8 +18,6 @@ from advanced_alchemy.utils.dataclass import Empty
 
 if TYPE_CHECKING:
     from typing import Callable
-
-    from sqlalchemy.orm import Session
 
     from advanced_alchemy.config.routing import RoutingConfig
     from advanced_alchemy.utils.dataclass import EmptyType
@@ -50,7 +49,7 @@ def _create_async_engine(url: str, **kwargs: Any) -> AsyncEngine:
 class AsyncSessionConfig(GenericSessionConfig[AsyncConnection, AsyncEngine, AsyncSession]):
     """SQLAlchemy async session config."""
 
-    sync_session_class: "Optional[Union[type[Session], EmptyType]]" = Empty
+    sync_session_class: "Optional[Union[type[Session], Callable[..., Session], EmptyType]]" = Empty
     """A :class:`Session <sqlalchemy.orm.Session>` subclass or other callable which will be used to construct the
     :class:`Session <sqlalchemy.orm.Session>` which will be proxied. This parameter may be used to provide custom
     :class:`Session <sqlalchemy.orm.Session>` subclasses. Defaults to the
@@ -155,14 +154,7 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
         if self.session_maker:
             return self.session_maker
 
-        from sqlalchemy import event
-
-        from advanced_alchemy._listeners import (
-            AsyncCacheListener,
-            AsyncFileObjectListener,
-            touch_updated_timestamp,
-        )
-        from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSession
+        from advanced_alchemy.routing import RoutingAsyncSessionMaker
 
         if self.routing_config is not None:
             routing_maker = RoutingAsyncSessionMaker(
@@ -184,25 +176,15 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
                 self.session_maker,  # pyright: ignore[reportUnknownMemberType]
                 RoutingAsyncSessionMaker,
             )
-            sync_maker: sync_sessionmaker[Any] = (
-                sync_sessionmaker(class_=RoutingSyncSession) if is_routing_maker else sync_sessionmaker()
-            )
-            if self.enable_file_object_listener:
-                event.listen(sync_maker, "before_flush", AsyncFileObjectListener.before_flush)
-                event.listen(sync_maker, "after_commit", AsyncFileObjectListener.after_commit)
-                event.listen(sync_maker, "after_rollback", AsyncFileObjectListener.after_rollback)
-            if self.enable_touch_updated_timestamp_listener:
-                event.listen(sync_maker, "before_flush", touch_updated_timestamp)
-            event.listen(sync_maker, "after_commit", AsyncCacheListener.after_commit)
-            event.listen(sync_maker, "after_rollback", AsyncCacheListener.after_rollback)
+            sync_target = self._configure_sync_session_class(is_routing_maker=is_routing_maker)
             if isinstance(self.session_maker, RoutingAsyncSessionMaker):  # pyright: ignore[reportUnknownMemberType]
-                self.session_maker.configure(sync_session_class=sync_maker)
+                self.session_maker.configure(sync_session_class=sync_target)
             else:
                 session_maker = cast(
                     "async_sessionmaker[AsyncSession]",
                     self.session_maker,  # pyright: ignore[reportUnknownMemberType]
                 )
-                session_maker.configure(sync_session_class=sync_maker)
+                session_maker.configure(sync_session_class=sync_target)
 
         if self.session_maker is None:  # pyright: ignore
             msg = "Session maker was not initialized."  # type: ignore[unreachable]
@@ -221,3 +203,66 @@ class SQLAlchemyAsyncConfig(GenericSQLAlchemyConfig[AsyncEngine, AsyncSession, a
         session_maker = self.create_session_maker()
         async with session_maker() as session:
             yield session
+
+    def _configure_sync_session_class(self, *, is_routing_maker: bool) -> Any:
+        from sqlalchemy import event
+
+        from advanced_alchemy._listeners import (
+            AsyncCacheListener,
+            AsyncFileObjectListener,
+            touch_updated_timestamp,
+        )
+        from advanced_alchemy.routing import RoutingSyncSession
+
+        listeners: list[tuple[str, Callable[..., Any]]] = []
+        if self.enable_file_object_listener:
+            listeners.extend(
+                [
+                    ("before_flush", AsyncFileObjectListener.before_flush),
+                    ("after_commit", AsyncFileObjectListener.after_commit),
+                    ("after_rollback", AsyncFileObjectListener.after_rollback),
+                ]
+            )
+        if self.enable_touch_updated_timestamp_listener:
+            listeners.append(("before_flush", touch_updated_timestamp))
+        listeners.extend(
+            [
+                ("after_commit", AsyncCacheListener.after_commit),
+                ("after_rollback", AsyncCacheListener.after_rollback),
+            ]
+        )
+
+        custom_sync_class = self.session_config.sync_session_class
+        sync_target: sync_sessionmaker[Any]
+        if is_routing_maker:
+            if custom_sync_class is not Empty and custom_sync_class is not None:
+                msg = "'sync_session_class' cannot be combined with 'routing_config'."
+                raise ImproperConfigurationError(msg)
+            sync_target = sync_sessionmaker(class_=RoutingSyncSession)
+        elif custom_sync_class is Empty or custom_sync_class is None:
+            sync_target = sync_sessionmaker()
+        elif isinstance(custom_sync_class, type) and issubclass(custom_sync_class, Session):
+            sync_target = sync_sessionmaker(class_=custom_sync_class)
+        else:
+            return self._wrap_sync_session_factory(cast("Callable[..., Session]", custom_sync_class), listeners)
+
+        for event_name, listener in listeners:
+            event.listen(sync_target, event_name, listener)
+        return sync_target
+
+    @staticmethod
+    def _wrap_sync_session_factory(
+        factory: "Callable[..., Session]",
+        listeners: "list[tuple[str, Callable[..., Any]]]",
+    ) -> "Callable[..., Session]":
+        """Wrap a caller-owned session factory so listeners attach per session without mutating it."""
+        from sqlalchemy import event
+
+        def _wrapped_factory(*args: Any, **kwargs: Any) -> Session:
+            session = factory(*args, **kwargs)
+            for event_name, listener in listeners:
+                if not event.contains(session, event_name, listener):
+                    event.listen(session, event_name, listener)
+            return session
+
+        return _wrapped_factory

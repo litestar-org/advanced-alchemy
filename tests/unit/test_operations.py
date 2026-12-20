@@ -1,16 +1,20 @@
 """Tests for advanced_alchemy.operations module."""
 
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from sqlalchemy import Column, Index, Integer, MetaData, String, Table, UniqueConstraint, func, text
-from sqlalchemy.dialects import mssql, postgresql, sqlite
+from sqlalchemy.dialects import mssql, oracle, postgresql, sqlite
 from sqlalchemy.engine.default import DefaultDialect
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from advanced_alchemy.operations import (
     MergeStatement,
     OnConflictUpsert,
     UpsertStrategy,
+    _MergeMatchCondition,
+    _MergeSourceColumn,
     resolve_upsert_strategy,
     validate_identifier,
 )
@@ -216,6 +220,59 @@ class TestMergeStatement:
 
         with pytest.raises(NotImplementedError, match="MERGE statement not supported for dialect 'unsupported'"):
             compile_merge_default(merge_stmt, compiler)  # type: ignore[arg-type]  # pyright: ignore
+
+    def test_merge_statement_dml_and_cache_flags(self, sample_table: Table) -> None:
+        assert MergeStatement.is_dml is True
+        assert MergeStatement.inherit_cache is False
+        stmt = MergeStatement(table=sample_table, source="SELECT 1", on_condition=text("1 = 1"))
+        assert stmt._returning == ()
+        assert stmt._return_defaults is False
+        assert stmt._all_selected_columns == ()
+        routed = stmt.execution_options(bind_group="writer_b")
+        assert isinstance(routed, MergeStatement)
+        assert routed is not stmt
+        assert routed.get_execution_options().get("bind_group") == "writer_b"
+        assert stmt.get_execution_options().get("bind_group") is None
+
+    @pytest.mark.parametrize("dialect_module", [postgresql, oracle, mssql])
+    def test_merge_statement_effective_returning_is_empty(self, sample_table: Table, dialect_module: Any) -> None:
+        stmt = MergeStatement(
+            table=sample_table,
+            source="SELECT 1 AS id, 'k' AS key",
+            on_condition=text("target.id = src.id"),
+        )
+        compiled = stmt.compile(dialect=dialect_module.dialect())
+        assert isinstance(compiled, SQLCompiler)
+        assert compiled.effective_returning == []
+
+    def test_merge_helper_elements_traverse_and_clone(self) -> None:
+        source_col = _MergeSourceColumn("display_name", String(50))
+        match_cond = _MergeMatchCondition(["key", "namespace"])
+
+        visited: list[Any] = []
+        visitors.traverse(source_col, {}, {})
+        visitors.traverse(match_cond, {}, {})
+
+        def _record(element: Any, **kw: Any) -> Optional[Any]:
+            _ = kw
+            visited.append(element)
+            return None
+
+        cloned_col = visitors.replacement_traverse(source_col, {}, _record)
+        cloned_cond = visitors.replacement_traverse(match_cond, {}, _record)
+
+        assert isinstance(cloned_col, _MergeSourceColumn)
+        assert cloned_col.column_name == "display_name"
+        assert isinstance(cloned_col.type, String)
+        assert cloned_col.type.length == 50
+        assert isinstance(cloned_cond, _MergeMatchCondition)
+        assert cloned_cond.match_columns == ("key", "namespace")
+        assert source_col in visited
+        assert match_cond in visited
+        assert source_col._generate_cache_key() is not None
+        assert match_cond._generate_cache_key() is not None
+        assert source_col._generate_cache_key() != _MergeSourceColumn("other_name", String(50))._generate_cache_key()
+        assert match_cond._generate_cache_key() != _MergeMatchCondition(["key"])._generate_cache_key()
 
 
 class TestMSSQLMergeCompile:

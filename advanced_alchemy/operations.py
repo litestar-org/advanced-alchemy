@@ -19,14 +19,16 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, cas
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import Boolean, Insert, Select, Table, UniqueConstraint, bindparam, insert, select, text
+from sqlalchemy import Boolean, Insert, Select, Table, UniqueConstraint, bindparam, insert, select, text, util
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import ClauseElement
+from sqlalchemy.sql.base import Generative
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import Executable
+from sqlalchemy.sql.visitors import InternalTraversal
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Iterable, Sequence
@@ -92,14 +94,17 @@ def validate_identifier(name: str, identifier_type: str = "identifier") -> str:
     return name
 
 
-class MergeStatement(Executable, ClauseElement):
+class MergeStatement(Executable, Generative, ClauseElement):
     """A MERGE statement for Oracle and PostgreSQL 15+.
 
     This provides a high-level interface for MERGE operations that
     can handle both matched and unmatched conditions.
     """
 
-    inherit_cache = True
+    is_dml = True
+    inherit_cache = False
+    _returning: tuple[ColumnElement[Any], ...] = ()
+    _return_defaults: bool = False
 
     def __init__(
         self,
@@ -124,11 +129,20 @@ class MergeStatement(Executable, ClauseElement):
         self.when_matched_update = when_matched_update or {}
         self.when_not_matched_insert = when_not_matched_insert or {}
 
+    @util.ro_non_memoized_property
+    def _all_selected_columns(self) -> tuple[ColumnElement[Any], ...]:
+        """Return an empty returning-column tuple for non-returning MERGE statements."""
+        return self._returning
+
 
 class _MergeSourceColumn(ColumnElement[Any]):
     """Dialect-quoted reference to a column on the MERGE ``src`` alias."""
 
     inherit_cache = True
+    _traverse_internals = [
+        ("column_name", InternalTraversal.dp_string),
+        ("type", InternalTraversal.dp_type),
+    ]
 
     def __init__(self, column_name: str, column_type: Any) -> None:
         self.column_name = column_name
@@ -148,6 +162,9 @@ class _MergeMatchCondition(ColumnElement[bool]):
 
     inherit_cache = True
     type = Boolean()
+    _traverse_internals = [
+        ("match_columns", InternalTraversal.dp_plain_obj),
+    ]
 
     def __init__(self, match_columns: "Sequence[str]") -> None:
         self.match_columns = tuple(match_columns)

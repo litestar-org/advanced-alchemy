@@ -7,11 +7,12 @@ from collections.abc import Iterator
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import Delete, Engine, Insert, String, Update, select
+from sqlalchemy import Column, Delete, Engine, Insert, Integer, MetaData, String, Table, Update, select, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from advanced_alchemy.base import UUIDAuditBase
 from advanced_alchemy.config.routing import RoutingConfig
+from advanced_alchemy.operations import MergeStatement
 from advanced_alchemy.repository import SQLAlchemySyncRepository
 from advanced_alchemy.routing import RoutingSyncSessionMaker
 from advanced_alchemy.routing.context import (
@@ -538,3 +539,32 @@ def test_get_bind_execution_options_non_mapping_falls_back_to_routing(
 ) -> None:
     """When neither get_execution_options() nor _execution_options yields a Mapping, normal routing runs."""
     assert routing_session.get_bind(clause=_NonMappingExecutionOptionsClause()) in mock_replica_engines
+
+
+def test_get_bind_routes_merge_statement_to_primary_and_sets_sticky(
+    routing_session: RoutingSyncSession,
+    mock_primary_engine: Engine,
+) -> None:
+    """MergeStatement routes to the default writer engine and activates sticky primary."""
+    table = Table("merge_route_items", MetaData(), Column("id", Integer, primary_key=True))
+    stmt = MergeStatement(table=table, source="SELECT 1 AS id", on_condition=text("1 = 1"))
+
+    engine = routing_session.get_bind(clause=stmt)
+
+    assert engine is mock_primary_engine
+    assert stick_to_primary_var.get() is True
+
+
+def test_get_bind_ignores_truthy_mock_is_dml_attribute(
+    routing_session: RoutingSyncSession,
+    mock_replica_engines: list[Engine],
+) -> None:
+    """A plain MagicMock clause whose is_dml attribute is a truthy mock is not routed as DML."""
+    clause = MagicMock()
+    clause._execution_options = {}
+    clause._for_update_arg = None
+
+    engine = routing_session.get_bind(clause=clause)
+
+    assert engine in mock_replica_engines
+    assert stick_to_primary_var.get() is False

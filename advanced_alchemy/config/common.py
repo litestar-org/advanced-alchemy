@@ -120,6 +120,9 @@ class GenericSessionConfig(Generic[ConnectionT, EngineT, SessionT]):
     :attr:`TwoPhaseTransaction.prepare() <sqlalchemy.engine.TwoPhaseTransaction.prepare>` method on each database`s
     :class:`TwoPhaseTransaction <sqlalchemy.engine.TwoPhaseTransaction>` will be called. This allows each database to
     roll back the entire transaction, before each transaction is committed."""
+    close_resets_only: "Union[bool, EmptyType]" = Empty
+    """When ``True``, :meth:`Session.close() <sqlalchemy.orm.Session.close>` resets session state so the session
+    instance can be reused; when ``False``, closing prevents further transactions on that instance."""
 
 
 @dataclass(repr=False)
