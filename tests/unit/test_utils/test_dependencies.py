@@ -526,11 +526,26 @@ def test_build_field_filter_string_prefix_suffix_and_decorator_types(
     assert isinstance(built, ComparisonFilter)
     assert built.operator == expected_op
     assert built.value == "pre"
+    assert built.escape_wildcards is False
     label_spec = next(spec for spec in specs if spec.field_path == "label")
     assert label_spec.value_type is str
 
     with pytest.raises(ImproperConfigurationError, match="Expected a SQLAlchemy mapped model"):
         resolve_filter_fields(["name"], dict)
+
+
+@pytest.mark.parametrize("operator", ["startswith", "endswith"])
+@pytest.mark.parametrize("ignore_case", [True, False])
+@pytest.mark.parametrize("escape_wildcards", [True, False])
+def test_build_field_filter_prefix_suffix_honors_escape_wildcards(
+    operator: Any,
+    ignore_case: bool,
+    escape_wildcards: bool,
+) -> None:
+    (spec,) = resolve_filter_fields({"slug": {operator}}, _WrappedGridModel)
+    built = build_field_filter(spec, "50%", ignore_case=ignore_case, escape_wildcards=escape_wildcards)
+    assert isinstance(built, ComparisonFilter)
+    assert built.escape_wildcards is escape_wildcards
 
 
 @pytest.mark.parametrize(
