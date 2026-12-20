@@ -166,14 +166,15 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         """
         self._validate_config()
 
+        namespace = signature_namespace_values.copy()
         with contextlib.suppress(ImportError):
             from asyncpg.pgproto import pgproto  # pyright: ignore[reportMissingImports]
 
-            signature_namespace_values.update({"pgproto.UUID": pgproto.UUID})
+            namespace["pgproto.UUID"] = pgproto.UUID
         with contextlib.suppress(ImportError):
             import uuid_utils  # pyright: ignore[reportMissingImports]
 
-            signature_namespace_values.update({"uuid_utils.UUID": uuid_utils.UUID})  # pyright: ignore[reportUnknownMemberType]
+            namespace["uuid_utils.UUID"] = uuid_utils.UUID  # pyright: ignore[reportUnknownMemberType]
         from advanced_alchemy.extensions.litestar.plugins.serialization import merge_aa_litestar_type_encoders
 
         merge_aa_litestar_type_encoders(app_config, include_default_encoders=False)
@@ -181,7 +182,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         for config in self.config:
             if config.set_default_exception_handler:
                 configure_exception_handler = True
-            signature_namespace_values.update(config.signature_namespace)
+            namespace.update(config.signature_namespace)
             app_config.lifespan.append(config.lifespan)  # pyright: ignore[reportUnknownMemberType]
 
             app_config.dependencies.update(
@@ -191,7 +192,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
                 },
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
-        app_config.signature_namespace.update(signature_namespace_values)
+        app_config.signature_namespace.update(namespace)
         if configure_exception_handler and not any(
             isinstance(exc, type) and issubclass(exc, RepositoryError)
             for exc in app_config.exception_handlers  # pyright: ignore[reportUnknownMemberType]

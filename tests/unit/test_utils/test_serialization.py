@@ -8,6 +8,8 @@ import json
 import threading
 import time
 import warnings
+from collections import OrderedDict
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Address, IPv6Interface, IPv6Network
@@ -1211,3 +1213,76 @@ def test_is_msgspec_struct_narrows_instances_only() -> None:
     assert serialization.is_msgspec_struct({"name": "ok"}) is False
     assert serialization.is_msgspec_struct_with_field(instance, "name") is True
     assert serialization.is_msgspec_struct_without_field(instance, "missing") is True
+
+
+def test_is_dataclass_checks_class_and_avoids_instance_getattr() -> None:
+    """Verify is_dataclass checks the class rather than triggering instance __getattr__."""
+
+    @dataclass
+    class SampleDataclass:
+        value: int
+
+    accessed: list[str] = []
+
+    class TrackingProxy:
+        def __getattr__(self, name: str) -> Any:
+            accessed.append(name)
+            if name == "__dataclass_fields__":
+                return {"fake": object()}
+            raise AttributeError(name)
+
+    proxy = TrackingProxy()
+    assert serialization.is_dataclass(SampleDataclass) is True
+    assert serialization.is_dataclass(SampleDataclass(value=1)) is True
+    assert serialization.is_dataclass(proxy) is False
+    assert accessed == []
+
+
+def test_get_serializer_bounded_lru_eviction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify get_serializer bounds cache size, refreshes recency on hits, and bypasses unhashable encoders."""
+    monkeypatch.setattr(serialization, "_serializer_cache", OrderedDict())
+    max_size = serialization._SERIALIZER_CACHE_MAX_SIZE
+
+    encoders_list: list[TypeEncodersMap] = []
+    created_serializers: list[JSONSerializer] = []
+    for _ in range(max_size + 10):
+
+        class _DynamicType:
+            pass
+
+        def _encoder(val: Any) -> str:
+            return str(val)
+
+        encoders_list.append({_DynamicType: _encoder})
+        created_serializers.append(get_serializer(encoders_list[-1]))
+
+    assert len(serialization._serializer_cache) == max_size
+    assert get_serializer(encoders_list[0]) is not created_serializers[0]
+
+    oldest_retained_encoders = encoders_list[-max_size + 1]
+    next_oldest_encoders = encoders_list[-max_size + 2]
+    retained = get_serializer(oldest_retained_encoders)
+
+    class _ExtraType:
+        pass
+
+    get_serializer({_ExtraType: str})
+
+    assert len(serialization._serializer_cache) == max_size
+    assert get_serializer(oldest_retained_encoders) is retained
+    assert get_serializer(next_oldest_encoders) is not created_serializers[-max_size + 2]
+
+    class _UnhashableCallable:
+        __hash__ = None  # type: ignore[assignment]
+
+        def __call__(self, val: Any) -> str:
+            return f"custom:{val}"
+
+    class _TargetType:
+        pass
+
+    unhashable_encoders: TypeEncodersMap = {_TargetType: _UnhashableCallable()}
+    s1 = get_serializer(unhashable_encoders)
+    s2 = get_serializer(unhashable_encoders)
+    assert s1 is not s2
+    assert json.loads(s1.encode({"v": _TargetType()}))["v"].startswith("custom:")
