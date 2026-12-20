@@ -6,7 +6,7 @@ database configurations, preventing data leaks between database shards.
 
 import asyncio
 from collections.abc import Generator
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional
 
 import pytest
 from sqlalchemy import Engine, String, event
@@ -18,6 +18,7 @@ from advanced_alchemy.cache import setup_cache_listeners
 from advanced_alchemy.cache.config import CacheConfig
 from advanced_alchemy.cache.manager import DOGPILE_CACHE_INSTALLED, CacheManager
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
+from tests.integration.helpers import get_worker_id
 
 if TYPE_CHECKING:
     pass
@@ -71,14 +72,6 @@ def get_bind_group_author_model(engine_dialect_name: str, worker_id: str) -> typ
         _model_cache[cache_key] = BindGroupAuthor
 
     return _model_cache[cache_key]
-
-
-def get_worker_id(request: pytest.FixtureRequest) -> str:
-    """Get worker ID for pytest-xdist or 'master' for single process."""
-    workerinput = getattr(request.config, "workerinput", None)
-    if isinstance(workerinput, dict):
-        return cast("str", workerinput.get("workerid", "master"))
-    return "master"
 
 
 @pytest.fixture

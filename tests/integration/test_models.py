@@ -158,6 +158,8 @@ import pytest
 from sqlalchemy import ForeignKey, Integer, MetaData, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from tests.integration.helpers import get_worker_id
+
 if TYPE_CHECKING:
     from sqlalchemy import Engine
     from sqlalchemy.ext.asyncio import AsyncEngine
@@ -599,7 +601,7 @@ def test_models_sync(engine: Engine, request: pytest.FixtureRequest) -> dict[str
         # For mock engines, return empty models dict
         return {}
 
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
+    worker_id = get_worker_id(request)
     models = get_models_for_engine(engine, worker_id)
 
     # Create tables for these models
@@ -627,7 +629,7 @@ async def test_models_async(async_engine: AsyncEngine, request: pytest.FixtureRe
         # For mock engines, return empty models dict
         return {}
 
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
+    worker_id = get_worker_id(request)
     models = get_models_for_engine(async_engine, worker_id)
 
     # Create tables for these models

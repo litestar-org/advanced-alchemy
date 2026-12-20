@@ -37,8 +37,6 @@ def test_ap_sync(monkeypatch: MonkeyPatch, engine: Engine) -> None:
     class NewIdentityBase(mixins.IdentityPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
         registry = orm_registry
 
-    monkeypatch.setattr(base, "IdentityBase", NewIdentityBase)
-
     product_tag_table = Table(
         "product_tag_identity_sync",
         orm_registry.metadata,
@@ -121,8 +119,6 @@ async def test_ap_async(monkeypatch: MonkeyPatch, async_engine: AsyncEngine) -> 
 
     class NewIdentityBase(mixins.IdentityPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
         registry = orm_registry
-
-    monkeypatch.setattr(base, "IdentityBase", NewIdentityBase)
 
     product_tag_table = Table(
         "product_tag_identity_async",

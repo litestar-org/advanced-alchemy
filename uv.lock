@@ -291,7 +291,7 @@ dev = [
     { name = "pytest-click" },
     { name = "pytest-cov" },
     { name = "pytest-databases", version = "0.19.0", source = { registry = "https://pypi.org/simple" }, extra = ["bigquery", "cockroachdb", "oracle", "postgres", "spanner"], marker = "python_full_version < '3.11'" },
-    { name = "pytest-databases", version = "0.20.0b3", source = { registry = "https://pypi.org/simple" }, extra = ["embedded-postgres"], marker = "python_full_version >= '3.11'" },
+    { name = "pytest-databases", version = "0.22.0", source = { registry = "https://pypi.org/simple" }, extra = ["embedded-postgres"], marker = "python_full_version >= '3.11'" },
     { name = "pytest-lazy-fixtures" },
     { name = "pytest-mock", version = "3.15.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "pytest-mock", version = "3.17.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -585,7 +585,7 @@ test = [
     { name = "pytest-click" },
     { name = "pytest-cov" },
     { name = "pytest-databases", version = "0.19.0", source = { registry = "https://pypi.org/simple" }, extra = ["bigquery", "cockroachdb", "oracle", "postgres", "spanner"], marker = "python_full_version < '3.11'" },
-    { name = "pytest-databases", version = "0.20.0b3", source = { registry = "https://pypi.org/simple" }, extra = ["embedded-postgres"], marker = "python_full_version >= '3.11'" },
+    { name = "pytest-databases", version = "0.22.0", source = { registry = "https://pypi.org/simple" }, extra = ["embedded-postgres"], marker = "python_full_version >= '3.11'" },
     { name = "pytest-lazy-fixtures" },
     { name = "pytest-mock", version = "3.15.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "pytest-mock", version = "3.17.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -722,7 +722,7 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.23.8" },
     { name = "pytest-click" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
-    { name = "pytest-databases", extras = ["embedded-postgres"], marker = "python_full_version >= '3.11'", specifier = ">=0.20.0b3" },
+    { name = "pytest-databases", extras = ["embedded-postgres"], marker = "python_full_version >= '3.11'", specifier = ">=0.22.0" },
     { name = "pytest-databases", extras = ["postgres", "oracle", "cockroachdb", "bigquery", "spanner"], marker = "python_full_version < '3.11'", specifier = ">=0.19.0" },
     { name = "pytest-lazy-fixtures", specifier = ">=1.1.1" },
     { name = "pytest-mock", specifier = ">=3.14.0" },
@@ -897,7 +897,7 @@ test = [
     { name = "pytest-asyncio", specifier = ">=0.23.8" },
     { name = "pytest-click" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
-    { name = "pytest-databases", extras = ["embedded-postgres"], marker = "python_full_version >= '3.11'", specifier = ">=0.20.0b3" },
+    { name = "pytest-databases", extras = ["embedded-postgres"], marker = "python_full_version >= '3.11'", specifier = ">=0.22.0" },
     { name = "pytest-databases", extras = ["postgres", "oracle", "cockroachdb", "bigquery", "spanner"], marker = "python_full_version < '3.11'", specifier = ">=0.19.0" },
     { name = "pytest-lazy-fixtures", specifier = ">=1.1.1" },
     { name = "pytest-mock", specifier = ">=3.14.0" },
@@ -10877,7 +10877,7 @@ spanner = [
 
 [[package]]
 name = "pytest-databases"
-version = "0.20.0b3"
+version = "0.22.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -10891,9 +10891,9 @@ dependencies = [
     { name = "filelock", version = "4.2.10", source = { registry = "https://pypi.org/simple" } },
     { name = "pytest", version = "9.2.0", source = { registry = "https://pypi.org/simple" } },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2e/a7/58d0570b618b83d58cd8800d8aca7be7ef8b8f7e33adfabfc048d390d3da/pytest_databases-0.20.0b3.tar.gz", hash = "sha256:31be0433b904dd0b4c31e28ad63d7e0a56e95622a5f9d9ab167be804c4ffa6b7", size = 623733, upload-time = "2026-11-12T19:18:20.29Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3d/51/d6cd17e62afb6543890bf111501d1ad1032e0d1f8703a6716243c867ff87/pytest_databases-0.22.0.tar.gz", hash = "sha256:c8799bdac6990043024bc440f506bcf89d6165c0623b00570a31938245695846", size = 835570, upload-time = "2026-12-16T22:01:24.621Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/77/fca15e5e4f50b97a945cd15beef5ec0bfdc64d3966c429229fe2a56cf648/pytest_databases-0.20.0b3-py3-none-any.whl", hash = "sha256:567dcfc95d79d824131ccea5b9d86f7d226c1438bca2c4a1b7e17dc09bef3c1b", size = 201822, upload-time = "2026-11-12T19:18:18.782Z" },
+    { url = "https://files.pythonhosted.org/packages/db/10/c24a9eda0cfae7969bda9655093bb1ae7b44e495437ab130bbe0f684f8fd/pytest_databases-0.22.0-py3-none-any.whl", hash = "sha256:06b0e0edafb59f593063fe033b0c20c28b65fc4f977cae9c52c5020acace2196", size = 273017, upload-time = "2026-12-16T22:01:23.037Z" },
 ]
 
 [package.optional-dependencies]
