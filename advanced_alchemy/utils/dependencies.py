@@ -195,7 +195,7 @@ class FilterConfig(TypedDict):
     search_ignore_case: NotRequired[bool]
     """Whether search should be case-insensitive."""
     search_escape_wildcards: NotRequired[bool]
-    """Whether ``%`` and ``_`` in the search string match literally. Requires SQL ``ESCAPE`` support."""
+    """Whether ``%`` and ``_`` in search and ``startswith`` / ``endswith`` field filter values match literally. Requires SQL ``ESCAPE`` support."""
     created_at: NotRequired[bool]
     """Enable created-at range filtering."""
     updated_at: NotRequired[bool]
@@ -925,7 +925,12 @@ def build_field_filter(
             )
         elif spec.operator in {"startswith", "endswith"}:
             cmp_op = f"{'i' if ignore_case else ''}{spec.operator}"
-            built = ComparisonFilter(field_name=spec.leaf_field, operator=cmp_op, value=value)
+            built = ComparisonFilter(
+                field_name=spec.leaf_field,
+                operator=cmp_op,
+                value=value,
+                escape_wildcards=escape_wildcards,
+            )
         elif spec.operator == "in":
             built = InCollectionFilter(field_name=spec.leaf_field, values=value) if value else None
         else:

@@ -114,7 +114,7 @@ Built-In Filter Helpers
 
 .. tip::
 
-    Set ``escape_wildcards=True`` on ``SearchFilter`` when searching literal ``%`` or ``_`` characters on dialects that support SQL ``ESCAPE``. Collection filters (``InCollectionFilter`` / ``NotInCollectionFilter``) default to array predicates (``= ANY`` / ``!= ALL``) on PostgreSQL, CockroachDB, and DuckDB (override via ``prefer_any_dialects`` on your repository) and fall back to ``IN`` / ``NOT IN`` when values require column bind processing.
+    Set ``escape_wildcards=True`` on ``SearchFilter`` or ``ComparisonFilter`` to match ``%`` and ``_`` literally on dialects that support SQL ``ESCAPE``. For ``ComparisonFilter``, this applies only to the ``startswith``, ``istartswith``, ``endswith``, and ``iendswith`` operators. Collection filters (``InCollectionFilter`` / ``NotInCollectionFilter``) default to array predicates (``= ANY`` / ``!= ALL``) on PostgreSQL, CockroachDB, and DuckDB (override via ``prefer_any_dialects`` on your repository) and fall back to ``IN`` / ``NOT IN`` when values require column bind processing.
 
 Paginating Results
 ------------------
