@@ -10,6 +10,12 @@ Setting up the environment
 Code contributions
 ------------------
 
+.. important::
+   Pull request creation is limited to repository collaborators. Before contributing code as an outside contributor,
+   discuss your change with maintainers on `Discord <https://discord.gg/litestar>`_, in an issue, or in
+   `GitHub Discussions <https://github.com/litestar-org/advanced-alchemy/discussions>`_ so a maintainer can add a
+   temporary vouch for your GitHub account.
+
 Workflow
 ++++++++
 
@@ -21,10 +27,13 @@ Workflow
    automatically via pre-commit before each commit, or manually to apply formatting fixes.
 6. Commit your changes to git
 7. Push the changes to your fork
-8. Open a `pull request <https://docs.github.com/en/pull-requests>`_. Give the pull request a descriptive title
-   indicating what it changes. If it has a corresponding open issue, the issue number should be included in the title as
-   well. For example a pull request that fixes issue ``bug: Increased stack size making it impossible to find needle #100``
-   could be titled ``fix(#100): Make needles easier to find by applying fire to haystack``
+8. Open a `pull request <https://docs.github.com/en/pull-requests>`_. Collaborators can open a pull request directly on
+   GitHub. Vouched outside contributors can open a draft pull request from their fork by commenting
+   ``!open-pr <branch> <conventional title>`` on the relevant issue (any lines below the command become the pull request
+   description). Give the pull request a descriptive title indicating what it changes. If it has a corresponding open
+   issue, the issue number should be included in the title as well. For example a pull request that fixes issue
+   ``bug: Increased stack size making it impossible to find needle #100`` could be titled
+   ``fix(#100): Make needles easier to find by applying fire to haystack``
 
 .. tip:: Pull requests and commits all need to follow the
     `Conventional Commit format <https://www.conventionalcommits.org>`_
