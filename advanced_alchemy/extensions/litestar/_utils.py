@@ -5,13 +5,28 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 __all__ = (
+    "delete_aa_scope_state",
     "get_aa_scope_namespace",
     "get_aa_scope_state",
     "get_async_session_bind",
+    "get_closed_session_scope_key",
     "set_aa_scope_state",
 )
 
 _SCOPE_NAMESPACE = "_aa_connection_state"
+_CLOSED_SESSION_KEY_PREFIX = "__aa_closed__:"
+
+
+def get_closed_session_scope_key(session_scope_key: str) -> str:
+    """Return the internal scope-state key used to watch a closed session for post-header reuse.
+
+    Args:
+        session_scope_key: The active session scope key.
+
+    Returns:
+        The corresponding closed-session tracking key.
+    """
+    return f"{_CLOSED_SESSION_KEY_PREFIX}{session_scope_key}"
 
 
 def get_async_session_bind(session: "AsyncSession") -> "Optional[Union[AsyncEngine, AsyncConnection]]":
@@ -68,3 +83,15 @@ def set_aa_scope_state(scope: "Scope", key: str, value: Any) -> None:
         value: Value for key.
     """
     scope.setdefault(_SCOPE_NAMESPACE, {})[key] = value  # type: ignore[misc]
+
+
+def delete_aa_scope_state(scope: "Scope", key: str) -> None:
+    """Delete an internal value from connection scope state without creating missing state.
+
+    Args:
+        scope: The connection scope.
+        key: Key to delete from the internal namespace in scope state.
+    """
+    namespace = get_aa_scope_namespace(scope)
+    if namespace is not None:
+        namespace.pop(key, None)

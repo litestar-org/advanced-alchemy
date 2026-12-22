@@ -30,6 +30,7 @@ from advanced_alchemy.exceptions import (
 from advanced_alchemy.extensions.litestar._utils import (
     get_aa_scope_namespace,
     get_aa_scope_state,
+    get_closed_session_scope_key,
     set_aa_scope_state,
 )
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
@@ -477,16 +478,21 @@ async def test_autocommit_handler_commit_failure_propagates_and_closes(
 
 @pytest.mark.parametrize("handler", [default_before_send_handler, autocommit_before_send_handler])
 @pytest.mark.parametrize(
-    ("message_type", "closes"),
-    [("http.response.start", True), ("websocket.close", True), ("http.response.body", False)],
+    ("message_type", "closes", "tracks_closed"),
+    [
+        ("http.response.start", True, True),
+        ("websocket.close", True, False),
+        ("http.response.body", False, False),
+    ],
 )
 async def test_before_send_handler_closes_only_on_terminal_messages(
     create_scope: Callable[..., Scope],
     handler: Any,
     message_type: str,
     closes: bool,
+    tracks_closed: bool,
 ) -> None:
-    """Terminal messages close the session once and leave it in scope for the cleanup middleware."""
+    """Terminal messages close and remove the active key, tracking HTTP sessions for stream reuse."""
     mock_session = MagicMock(spec=AsyncSession)
     scope = create_scope()
     set_aa_scope_state(scope, SESSION_SCOPE_KEY, mock_session)
@@ -494,7 +500,10 @@ async def test_before_send_handler_closes_only_on_terminal_messages(
     await handler({"type": message_type, "status": 200}, scope)
 
     assert mock_session.close.call_count == int(closes)
-    assert get_aa_scope_state(scope, SESSION_SCOPE_KEY) is mock_session
+    assert get_aa_scope_state(scope, SESSION_SCOPE_KEY) is (None if closes else mock_session)
+    assert get_aa_scope_state(scope, get_closed_session_scope_key(SESSION_SCOPE_KEY)) is (
+        mock_session if tracks_closed else None
+    )
 
 
 @pytest.mark.parametrize("handler", [default_before_send_handler, autocommit_before_send_handler])

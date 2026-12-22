@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemyAsyncConfig
 from advanced_alchemy.extensions.litestar._utils import (
+    delete_aa_scope_state,
     get_aa_scope_state,
+    get_closed_session_scope_key,
     set_aa_scope_state,
 )
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import (
@@ -55,17 +57,23 @@ def default_handler_maker(
     Returns:
         The handler callable
     """
+    closed_scope_key = get_closed_session_scope_key(session_scope_key)
 
     async def handler(message: "Message", scope: "Scope") -> None:
-        """Handle commit/rollback, closing and cleaning up sessions before sending.
+        """Close the session before sending terminal ASGI messages.
 
         Args:
             message: ASGI-``Message``
             scope: An ASGI-``Scope``
         """
+        if message["type"] not in SESSION_TERMINUS_ASGI_EVENTS:
+            return
         session = cast("Optional[AsyncSession]", get_aa_scope_state(scope, session_scope_key))
-        if session and message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
+        if session:
             await session.close()
+            delete_aa_scope_state(scope, session_scope_key)
+            if message["type"] == HTTP_RESPONSE_START:
+                set_aa_scope_state(scope, closed_scope_key, session)
 
     return handler
 
@@ -103,11 +111,13 @@ def autocommit_handler_maker(
         raise ValueError(msg)
 
     commit_range = range(200, 400 if commit_on_redirect else 300)
+    closed_scope_key = get_closed_session_scope_key(session_scope_key)
 
     async def handler(message: "Message", scope: "Scope") -> None:
         """Handle commit/rollback and close the session before sending.
 
-        A cancelled commit leaves the session open so the plugin's cleanup middleware can roll it back.
+        A cancelled commit or close leaves the active key in scope so the plugin's
+        cleanup middleware can roll back or finish closing under a shielded scope.
 
         Args:
             message: ASGI-``litestar.types.Message``
@@ -126,8 +136,12 @@ def autocommit_handler_maker(
                 await finalize_async_session(session, should_commit=should_commit, logger=logger, close=False)
         except Exception:
             await _close_session(session)
+            delete_aa_scope_state(scope, session_scope_key)
             raise
         await _close_session(session)
+        delete_aa_scope_state(scope, session_scope_key)
+        if message["type"] == HTTP_RESPONSE_START:
+            set_aa_scope_state(scope, closed_scope_key, session)
 
     return handler
 

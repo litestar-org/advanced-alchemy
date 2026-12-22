@@ -14,7 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
 from sqlalchemy.orm import Session, scoped_session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, RepositoryError
-from advanced_alchemy.extensions.litestar._utils import get_aa_scope_namespace
+from advanced_alchemy.extensions.litestar._utils import (
+    get_aa_scope_namespace,
+    get_closed_session_scope_key,
+)
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
@@ -193,7 +196,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
 
         merge_aa_litestar_type_encoders(app_config, include_default_encoders=False)
         configure_exception_handler = False
-        session_configs: list[tuple[str, bool]] = []
+        session_configs: list[tuple[str, str, bool]] = []
         for config in self.config:
             if config.set_default_exception_handler:
                 configure_exception_handler = True
@@ -207,7 +210,13 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
                 },
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
-            session_configs.append((config.session_scope_key, isinstance(config, SQLAlchemyAsyncConfig)))
+            session_configs.append(
+                (
+                    config.session_scope_key,
+                    get_closed_session_scope_key(config.session_scope_key),
+                    isinstance(config, SQLAlchemyAsyncConfig),
+                ),
+            )
         if session_configs:
             app_config.middleware.insert(
                 0,
@@ -230,18 +239,19 @@ class SQLAlchemySessionCleanupMiddleware:
     """ASGI middleware that finalizes SQLAlchemy sessions left open on exit.
 
     The configured ``before_send`` hook handles transaction decisions on normal
-    responses. A session that still has a transaction when the call returns, raises,
-    or is cancelled is rolled back and closed under a shielded cancel scope so
-    ``after_rollback`` listeners run and pooled connections return to the pool. That
-    covers responses that never started and sessions used again in a stream body.
-    Synchronous sessions finalize via :func:`litestar.concurrency.sync_to_thread`
-    so the event loop is not blocked. An in-flight synchronous route handler
-    abandoned under asyncio cancellation cannot be joined by this middleware.
+    responses. Any session still active in scope when the call returns, raises, or
+    is cancelled is rolled back and closed under a shielded cancel scope so
+    ``after_rollback`` listeners run and pooled connections return to the pool. A
+    session already closed on ``http.response.start`` is also finalized if a stream
+    body opened a new transaction on it. Synchronous sessions finalize via
+    :func:`litestar.concurrency.sync_to_thread` so the event loop is not blocked.
+    An in-flight synchronous route handler abandoned under asyncio cancellation
+    cannot be joined by this middleware.
     """
 
     __slots__ = ("app", "session_configs")
 
-    def __init__(self, app: "ASGIApp", *, session_configs: tuple[tuple[str, bool], ...]) -> None:
+    def __init__(self, app: "ASGIApp", *, session_configs: tuple[tuple[str, str, bool], ...]) -> None:
         self.app = app
         self.session_configs = session_configs
 
@@ -255,11 +265,14 @@ class SQLAlchemySessionCleanupMiddleware:
                     await self._finalize_remaining_sessions(namespace)
 
     async def _finalize_remaining_sessions(self, namespace: dict[str, Any]) -> None:
-        pending = [
-            (session, is_async)
-            for key, is_async in self.session_configs
-            if (session := namespace.pop(key, None)) is not None and session.in_transaction()
-        ]
+        pending: list[tuple[Any, bool]] = []
+        for key, closed_key, is_async in self.session_configs:
+            session = namespace.pop(key, None)
+            closed_session = namespace.pop(closed_key, None)
+            if session is not None:
+                pending.append((session, is_async))
+            elif closed_session is not None and closed_session.in_transaction():
+                pending.append((closed_session, is_async))
         if not pending:
             return
         with CancelScope(shield=True):
