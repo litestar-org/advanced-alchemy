@@ -1,17 +1,26 @@
 import contextlib
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Union, cast
 
+from anyio import CancelScope
+from litestar.concurrency import sync_to_thread
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOData
+from litestar.middleware import DefineMiddleware
 from litestar.params import SkipValidation
 from litestar.plugins import CLIPlugin, InitPluginProtocol
 from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
 from sqlalchemy.orm import Session, scoped_session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, RepositoryError
+from advanced_alchemy.extensions.litestar._utils import (
+    get_aa_scope_namespace,
+    get_closed_session_scope_key,
+)
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
+from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
 from advanced_alchemy.filters import (
     BeforeAfterFilter,
     BooleanFilter,
@@ -51,16 +60,24 @@ from advanced_alchemy.service import (
     OffsetPagination,
     ServiceGroup,
 )
-from advanced_alchemy.utils.dependencies import CursorDefaults, resolve_cursor_defaults
+from advanced_alchemy.utils.dependencies import (
+    CursorDefaults,
+    finalize_async_session,
+    finalize_sync_session_async,
+    resolve_cursor_defaults,
+)
 
 if TYPE_CHECKING:
     from click import Group
     from litestar.config.app import AppConfig
-    from litestar.types import BeforeMessageSendHookHandler
+    from litestar.types import ASGIApp, BeforeMessageSendHookHandler, Receive, Scope, Send
 
-    from advanced_alchemy.extensions.litestar.plugins.init.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
+    from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 
 __all__ = ("SQLAlchemyInitPlugin",)
+
+logger = logging.getLogger("advanced_alchemy.extensions.litestar")
+_CLEANUP_SCOPE_TYPES: frozenset[str] = frozenset({"http", "websocket"})
 
 
 signature_namespace_values: dict[str, Any] = {
@@ -179,6 +196,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
 
         merge_aa_litestar_type_encoders(app_config, include_default_encoders=False)
         configure_exception_handler = False
+        session_configs: list[tuple[str, str, bool]] = []
         for config in self.config:
             if config.set_default_exception_handler:
                 configure_exception_handler = True
@@ -192,6 +210,21 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
                 },
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
+            session_configs.append(
+                (
+                    config.session_scope_key,
+                    get_closed_session_scope_key(config.session_scope_key),
+                    isinstance(config, SQLAlchemyAsyncConfig),
+                ),
+            )
+        if session_configs:
+            app_config.middleware.insert(
+                0,
+                DefineMiddleware(
+                    SQLAlchemySessionCleanupMiddleware,
+                    session_configs=tuple(session_configs),
+                ),
+            )
         app_config.signature_namespace.update(namespace)
         if configure_exception_handler and not any(
             isinstance(exc, type) and issubclass(exc, RepositoryError)
@@ -200,3 +233,59 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
             app_config.exception_handlers.update({RepositoryError: exception_to_http_response})  # pyright: ignore[reportUnknownMemberType]
 
         return app_config
+
+
+class SQLAlchemySessionCleanupMiddleware:
+    """ASGI middleware that finalizes SQLAlchemy sessions left open on exit.
+
+    The configured ``before_send`` hook handles transaction decisions on normal
+    responses. Any session still active in scope when the call returns, raises, or
+    is cancelled is rolled back and closed under a shielded cancel scope so
+    ``after_rollback`` listeners run and pooled connections return to the pool. A
+    session already closed on ``http.response.start`` is also finalized if a stream
+    body opened a new transaction on it. Synchronous sessions finalize via
+    :func:`litestar.concurrency.sync_to_thread` so the event loop is not blocked.
+    An in-flight synchronous route handler abandoned under asyncio cancellation
+    cannot be joined by this middleware.
+    """
+
+    __slots__ = ("app", "session_configs")
+
+    def __init__(self, app: "ASGIApp", *, session_configs: tuple[tuple[str, str, bool], ...]) -> None:
+        self.app = app
+        self.session_configs = session_configs
+
+    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            if scope["type"] in _CLEANUP_SCOPE_TYPES:
+                namespace = get_aa_scope_namespace(scope)
+                if namespace:
+                    await self._finalize_remaining_sessions(namespace)
+
+    async def _finalize_remaining_sessions(self, namespace: dict[str, Any]) -> None:
+        pending: list[tuple[Any, bool]] = []
+        for key, closed_key, is_async in self.session_configs:
+            session = namespace.pop(key, None)
+            closed_session = namespace.pop(closed_key, None)
+            if session is not None:
+                pending.append((session, is_async))
+            elif closed_session is not None and closed_session.in_transaction():
+                pending.append((closed_session, is_async))
+        if not pending:
+            return
+        with CancelScope(shield=True):
+            for session, is_async in pending:
+                if is_async:
+                    await finalize_async_session(session, should_commit=False, logger=logger)
+                else:
+                    try:
+                        await finalize_sync_session_async(
+                            session,
+                            should_commit=False,
+                            logger=logger,
+                            run_sync=sync_to_thread,
+                        )
+                    except Exception:
+                        logger.debug("Session close failed during cleanup", exc_info=True)

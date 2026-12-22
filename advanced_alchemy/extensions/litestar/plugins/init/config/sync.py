@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar._utils import (
-    delete_aa_scope_state,
     get_aa_scope_state,
+    get_closed_session_scope_key,
     set_aa_scope_state,
 )
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import (
@@ -53,9 +53,13 @@ def default_handler_maker(
     Returns:
         The handler callable
     """
+    closed_scope_key = get_closed_session_scope_key(session_scope_key)
 
     def handler(message: "Message", scope: "Scope") -> None:
-        """Handle commit/rollback, closing and cleaning up sessions before sending.
+        """Close the session before sending.
+
+        Litestar runs this in a worker thread that outlives a cancelled request, so the session is popped
+        from scope while in use to keep the plugin's cleanup middleware from touching it concurrently.
 
         Args:
             message: ASGI-``Message``
@@ -64,10 +68,13 @@ def default_handler_maker(
         Returns:
             None
         """
-        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key))
-        if session and message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
+        if message["type"] not in SESSION_TERMINUS_ASGI_EVENTS:
+            return
+        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key, pop=True))
+        if session:
             session.close()
-            delete_aa_scope_state(scope, session_scope_key)
+            if message["type"] == HTTP_RESPONSE_START:
+                set_aa_scope_state(scope, closed_scope_key, session)
 
     return handler
 
@@ -105,38 +112,35 @@ def autocommit_handler_maker(
         raise ValueError(msg)
 
     commit_range = range(200, 400 if commit_on_redirect else 300)
+    closed_scope_key = get_closed_session_scope_key(session_scope_key)
 
     def handler(message: "Message", scope: "Scope") -> None:
-        """Handle commit/rollback, closing and cleaning up sessions before sending.
+        """Handle commit/rollback and close the session before sending.
+
+        Litestar runs this in a worker thread that outlives a cancelled request, so the session is popped
+        from scope while in use to keep the plugin's cleanup middleware from touching it concurrently.
 
         Args:
             message: ASGI-``Message``
             scope: An ASGI-``Scope``
 
         """
-        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key))
+        if message["type"] not in SESSION_TERMINUS_ASGI_EVENTS:
+            return
+        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key, pop=True))
         if session is None:
             return
-        should_close = message["type"] in SESSION_TERMINUS_ASGI_EVENTS
-        try:
-            if message["type"] == HTTP_RESPONSE_START:
-                should_commit = (
-                    message["status"] in commit_range or message["status"] in extra_commit_statuses
-                ) and message["status"] not in extra_rollback_statuses
-                finalize_sync_session(
-                    session,
-                    should_commit=should_commit,
-                    logger=logger,
-                    close=should_close,
-                )
-            elif should_close:
-                try:
-                    session.close()
-                except Exception:
-                    logger.debug("Session close failed during cleanup", exc_info=True)
-        finally:
-            if should_close:
-                delete_aa_scope_state(scope, session_scope_key)
+        if message["type"] == HTTP_RESPONSE_START:
+            should_commit = (
+                message["status"] in commit_range or message["status"] in extra_commit_statuses
+            ) and message["status"] not in extra_rollback_statuses
+            finalize_sync_session(session, should_commit=should_commit, logger=logger)
+            set_aa_scope_state(scope, closed_scope_key, session)
+        else:
+            try:
+                session.close()
+            except Exception:
+                logger.debug("Session close failed during cleanup", exc_info=True)
 
     return handler
 
