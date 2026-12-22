@@ -1,15 +1,20 @@
 import contextlib
+import logging
 from collections.abc import Sequence
+from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, Union, cast
 
+from anyio import CancelScope
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOData
+from litestar.middleware import DefineMiddleware
 from litestar.params import SkipValidation
 from litestar.plugins import CLIPlugin, InitPluginProtocol
 from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
 from sqlalchemy.orm import Session, scoped_session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, RepositoryError
+from advanced_alchemy.extensions.litestar._utils import get_aa_scope_state
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.filters import (
@@ -56,11 +61,36 @@ from advanced_alchemy.utils.dependencies import CursorDefaults, resolve_cursor_d
 if TYPE_CHECKING:
     from click import Group
     from litestar.config.app import AppConfig
-    from litestar.types import BeforeMessageSendHookHandler
+    from litestar.types import ASGIApp, BeforeMessageSendHookHandler, Receive, Scope, Send
 
     from advanced_alchemy.extensions.litestar.plugins.init.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 
 __all__ = ("SQLAlchemyInitPlugin",)
+
+
+logger = logging.getLogger(__name__)
+
+
+def _session_cleanup_middleware(app: "ASGIApp", *, session_scope_keys: tuple[str, ...]) -> "ASGIApp":
+    async def cleanup_on_exit(scope: "Scope", receive: "Receive", send: "Send") -> None:
+        try:
+            await app(scope, receive, send)
+        finally:
+            if scope["type"] in {"http", "websocket"}:
+                with CancelScope(shield=True):
+                    for key in session_scope_keys:
+                        session = cast("Union[Session, AsyncSession, None]", get_aa_scope_state(scope, key, pop=True))
+                        if session is None:
+                            continue
+                        # The before-send hook owns transaction handling and usually closes the session.
+                        try:
+                            close_result = session.close()
+                            if isawaitable(close_result):
+                                await close_result
+                        except Exception:
+                            logger.debug("Session close failed during cleanup", exc_info=True)
+
+    return cleanup_on_exit
 
 
 signature_namespace_values: dict[str, Any] = {
@@ -192,6 +222,14 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
                 },
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
+        if self.config:
+            app_config.middleware.insert(
+                0,
+                DefineMiddleware(
+                    _session_cleanup_middleware,
+                    session_scope_keys=tuple(config.session_scope_key for config in self.config),
+                ),
+            )
         app_config.signature_namespace.update(namespace)
         if configure_exception_handler and not any(
             isinstance(exc, type) and issubclass(exc, RepositoryError)
