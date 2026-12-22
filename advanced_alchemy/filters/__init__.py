@@ -918,6 +918,9 @@ class ComparisonFilter(StatementFilter):
         field_name: Name of the model attribute to filter on
         operator: Comparison operator to use (must be one of: 'eq', 'ne', 'gt', 'ge', 'lt', 'le', 'in', 'notin', 'between', 'like', 'ilike', 'startswith', 'istartswith', 'endswith', 'iendswith', 'dateeq')
         value: Value to compare against
+        escape_wildcards: If True, ``startswith``, ``istartswith``, ``endswith`` and ``iendswith``
+            match wildcard characters literally using SQL ESCAPE. Defaults to False; not supported
+            by Spanner when enabled.
 
     Raises:
         ValueError: If an invalid operator is provided
@@ -929,6 +932,8 @@ class ComparisonFilter(StatementFilter):
     """Comparison operator to use (one of 'eq', 'ne', 'gt', 'ge', 'lt', 'le')."""
     value: Any
     """Value to compare against."""
+    escape_wildcards: bool = False
+    """Whether to treat ``%`` and ``_`` in :attr:`value` as literal characters for the prefix and suffix operators."""
 
     def append_to_statement(self, statement: StatementTypeT, model: type[ModelT]) -> StatementTypeT:
         """Apply a comparison operation to the statement.
@@ -950,7 +955,18 @@ class ComparisonFilter(StatementFilter):
             msg = f"Invalid operator '{self.operator}'. Must be one of: {', '.join(sorted(VALID_OPERATORS))}"
             raise ValueError(msg)
 
-        condition = operator_func(field, self.value)
+        condition: ColumnElement[bool]
+        if (
+            self.escape_wildcards
+            and isinstance(self.value, str)
+            and self.operator in {"startswith", "istartswith", "endswith", "iendswith"}
+        ):
+            escaped = escape_like_value(self.value)
+            pattern = f"{escaped}%" if self.operator.endswith("startswith") else f"%{escaped}"
+            like = field.ilike if self.operator.startswith("i") else field.like
+            condition = like(pattern, escape=LIKE_ESCAPE_CHAR)
+        else:
+            condition = operator_func(field, self.value)
         return cast("StatementTypeT", statement.where(condition))
 
 

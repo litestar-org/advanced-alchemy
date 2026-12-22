@@ -197,6 +197,16 @@ def test_comparison_filter_iendswith(unit_session: Session) -> None:
     assert unit_session.scalars(non_match).all() == []
 
 
+@pytest.mark.parametrize("operator", ["startswith", "endswith"])
+@pytest.mark.parametrize("value", [None, True, False])
+def test_comparison_filter_escape_wildcards_preserves_invalid_value_error(operator: str, value: Optional[bool]) -> None:
+    """Escaping wildcards preserves SQLAlchemy's error for non-string values."""
+    statement_filter = ComparisonFilter("title", operator, value, escape_wildcards=True)
+
+    with pytest.raises(ArgumentError):
+        statement_filter.append_to_statement(select(UnitPost), UnitPost)
+
+
 def test_collection_and_not_in_collection_relationship_parity(unit_session: Session) -> None:
     """InCollectionFilter and NotInCollectionFilter handle relationships symmetrically."""
     tag_py = unit_session.scalars(select(UnitTag).where(UnitTag.name == "python")).one()
