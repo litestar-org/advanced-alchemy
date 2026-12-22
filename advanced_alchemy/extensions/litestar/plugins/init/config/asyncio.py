@@ -133,7 +133,11 @@ def autocommit_handler_maker(
                     await session.close()
                 except Exception:
                     logger.debug("Session close failed during cleanup", exc_info=True)
-        finally:
+        except Exception:
+            if should_close:
+                delete_aa_scope_state(scope, session_scope_key)
+            raise
+        else:
             if should_close:
                 delete_aa_scope_state(scope, session_scope_key)
 

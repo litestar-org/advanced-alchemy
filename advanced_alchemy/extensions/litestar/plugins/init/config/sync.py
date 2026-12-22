@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar._utils import (
-    delete_aa_scope_state,
     get_aa_scope_state,
     set_aa_scope_state,
 )
@@ -64,10 +63,10 @@ def default_handler_maker(
         Returns:
             None
         """
-        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key))
-        if session and message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
-            session.close()
-            delete_aa_scope_state(scope, session_scope_key)
+        if message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
+            session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key, pop=True))
+            if session:
+                session.close()
 
     return handler
 
@@ -114,29 +113,25 @@ def autocommit_handler_maker(
             scope: An ASGI-``Scope``
 
         """
-        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key))
+        should_close = message["type"] in SESSION_TERMINUS_ASGI_EVENTS
+        session = cast("Optional[Session]", get_aa_scope_state(scope, session_scope_key, pop=should_close))
         if session is None:
             return
-        should_close = message["type"] in SESSION_TERMINUS_ASGI_EVENTS
-        try:
-            if message["type"] == HTTP_RESPONSE_START:
-                should_commit = (
-                    message["status"] in commit_range or message["status"] in extra_commit_statuses
-                ) and message["status"] not in extra_rollback_statuses
-                finalize_sync_session(
-                    session,
-                    should_commit=should_commit,
-                    logger=logger,
-                    close=should_close,
-                )
-            elif should_close:
-                try:
-                    session.close()
-                except Exception:
-                    logger.debug("Session close failed during cleanup", exc_info=True)
-        finally:
-            if should_close:
-                delete_aa_scope_state(scope, session_scope_key)
+        if message["type"] == HTTP_RESPONSE_START:
+            should_commit = (
+                message["status"] in commit_range or message["status"] in extra_commit_statuses
+            ) and message["status"] not in extra_rollback_statuses
+            finalize_sync_session(
+                session,
+                should_commit=should_commit,
+                logger=logger,
+                close=should_close,
+            )
+        elif should_close:
+            try:
+                session.close()
+            except Exception:
+                logger.debug("Session close failed during cleanup", exc_info=True)
 
     return handler
 
