@@ -956,8 +956,12 @@ class ComparisonFilter(StatementFilter):
             raise ValueError(msg)
 
         condition: ColumnElement[bool]
-        if self.escape_wildcards and self.operator in {"startswith", "istartswith", "endswith", "iendswith"}:
-            escaped = escape_like_value(str(self.value))
+        if (
+            self.escape_wildcards
+            and isinstance(self.value, str)
+            and self.operator in {"startswith", "istartswith", "endswith", "iendswith"}
+        ):
+            escaped = escape_like_value(self.value)
             pattern = f"{escaped}%" if self.operator.endswith("startswith") else f"%{escaped}"
             like = field.ilike if self.operator.startswith("i") else field.like
             condition = like(pattern, escape=LIKE_ESCAPE_CHAR)
