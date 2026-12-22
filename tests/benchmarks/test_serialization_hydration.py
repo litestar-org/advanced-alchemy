@@ -83,9 +83,16 @@ def test_bench_encode_decode_json_str(benchmark: BenchmarkFixture) -> None:
     assert len(result) == 50
 
 
-def test_bench_encode_json_as_bytes(benchmark: BenchmarkFixture) -> None:
+def test_bench_encode_json_as_bytes_repeated(benchmark: BenchmarkFixture) -> None:
+    """Encode repeatedly because one call is so short that runner cache differences dominate the result."""
     payload = {"id": 42, "name": "Advanced Alchemy", "items": list(range(100))}
-    result = benchmark(encode_json, payload, as_bytes=True)
+
+    def encode_repeatedly() -> bytes:
+        for _ in range(499):
+            encode_json(payload, as_bytes=True)
+        return encode_json(payload, as_bytes=True)
+
+    result = benchmark(encode_repeatedly)
     assert isinstance(result, bytes)
 
 
