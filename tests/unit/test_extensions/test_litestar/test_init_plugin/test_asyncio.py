@@ -27,13 +27,19 @@ from advanced_alchemy.exceptions import (
     NotFoundError,
     RepositoryError,
 )
-from advanced_alchemy.extensions.litestar._utils import set_aa_scope_state
+from advanced_alchemy.extensions.litestar._utils import (
+    get_aa_scope_namespace,
+    get_aa_scope_state,
+    set_aa_scope_state,
+)
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, SQLAlchemyInitPlugin
 from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import (
     autocommit_before_send_handler,
     autocommit_handler_maker,
+    default_before_send_handler,
 )
+from advanced_alchemy.extensions.litestar.plugins.init.config.common import SESSION_SCOPE_KEY
 
 if TYPE_CHECKING:
     from typing import Any, Callable
@@ -467,3 +473,56 @@ async def test_autocommit_handler_commit_failure_propagates_and_closes(
     mock_session.rollback.assert_awaited_once()
     mock_session.close.assert_awaited_once()
     assert any("Session commit failed" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize("handler", [default_before_send_handler, autocommit_before_send_handler])
+@pytest.mark.parametrize(
+    ("message_type", "closes"),
+    [("http.response.start", True), ("websocket.close", True), ("http.response.body", False)],
+)
+async def test_before_send_handler_closes_only_on_terminal_messages(
+    create_scope: Callable[..., Scope],
+    handler: Any,
+    message_type: str,
+    closes: bool,
+) -> None:
+    """Terminal messages close the session once and leave it in scope for the cleanup middleware."""
+    mock_session = MagicMock(spec=AsyncSession)
+    scope = create_scope()
+    set_aa_scope_state(scope, SESSION_SCOPE_KEY, mock_session)
+
+    await handler({"type": message_type, "status": 200}, scope)
+
+    assert mock_session.close.call_count == int(closes)
+    assert get_aa_scope_state(scope, SESSION_SCOPE_KEY) is mock_session
+
+
+@pytest.mark.parametrize("handler", [default_before_send_handler, autocommit_before_send_handler])
+async def test_before_send_handler_without_session_leaves_scope_untouched(
+    create_scope: Callable[..., Scope],
+    handler: Any,
+) -> None:
+    """A request that never opened a session gets no internal scope state."""
+    scope = create_scope()
+
+    await handler({"type": "http.response.start", "status": 200}, scope)
+
+    assert get_aa_scope_namespace(scope) is None
+
+
+async def test_autocommit_handler_logs_websocket_close_failure(
+    create_scope: Callable[..., Scope],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failing session close is logged so the websocket close message is still sent."""
+    mock_session = MagicMock(spec=AsyncSession)
+    mock_session.close.side_effect = RuntimeError("close failed")
+    scope = create_scope()
+    set_aa_scope_state(scope, SESSION_SCOPE_KEY, mock_session)
+
+    with caplog.at_level("DEBUG", logger="advanced_alchemy.extensions.litestar"):
+        await autocommit_before_send_handler({"type": "websocket.close", "code": 1000, "reason": ""}, scope)
+
+    mock_session.close.assert_awaited_once()
+    mock_session.commit.assert_not_called()
+    assert "Session close failed during cleanup" in caplog.text

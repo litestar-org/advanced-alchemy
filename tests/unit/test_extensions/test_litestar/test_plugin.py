@@ -317,30 +317,17 @@ async def test_compressed_stream_disconnect_preserves_manual_commit(
     tmp_path: Path,
     create_scope: Callable[..., Scope],
 ) -> None:
-    """Exit cleanup closes and pops the session without reverting an explicit manual commit."""
-    db_path = tmp_path / "compressed_stream_manual_commit.db"
+    """Exit cleanup ends a transaction opened after a manual commit and keeps the committed row."""
     stream_started = asyncio.Event()
-    rollback_threads: list[int] = []
-    close_completed = asyncio.Event()
-    config = SQLAlchemyAsyncConfig(
-        connection_string=f"sqlite+aiosqlite:///{db_path}",
-        before_send_handler=None,
-    )
+    rollbacks: list[Session] = []
+    config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{tmp_path / 'manual_commit.db'}")
 
     @get("/download")
     async def download(db_session: NamedDependency[AsyncSession]) -> Stream:
-        event.listen(
-            db_session.sync_session, "after_rollback", lambda _s: rollback_threads.append(threading.get_ident())
-        )
-        original_close = db_session.close
-
-        async def tracked_close() -> None:
-            await original_close()
-            close_completed.set()
-
-        db_session.close = tracked_close  # type: ignore[method-assign]
+        event.listen(db_session.sync_session, "after_rollback", rollbacks.append)
         await db_session.execute(text("INSERT INTO items (name) VALUES ('saved')"))
         await db_session.commit()
+        await db_session.execute(text("SELECT name FROM items"))
         return _blocking_stream(stream_started)
 
     app = Litestar(
@@ -357,13 +344,79 @@ async def test_compressed_stream_disconnect_preserves_manual_commit(
         sent = await _run_asgi(app, scope, disconnect_on=stream_started)
 
         assert sent == []
-        assert close_completed.is_set()
+        assert len(rollbacks) == 1
         assert get_aa_scope_state(scope, config.session_scope_key) is None
         assert config.get_engine().pool.checkedout() == 0
-        assert rollback_threads == []
         async with config.get_session() as check_session:
             count = (await check_session.execute(text("SELECT COUNT(*) FROM items"))).scalar_one()
         assert count == 1
+
+
+@pytest.mark.parametrize("before_send_handler", [None, "autocommit"])
+@pytest.mark.parametrize("is_async", [True, False])
+async def test_session_used_in_stream_body_is_closed_on_exit(
+    tmp_path: Path,
+    create_scope: Callable[..., Scope],
+    is_async: bool,
+    before_send_handler: Any,
+) -> None:
+    """A stream body that queries after the response started does not keep its connection."""
+    sessions: list[Any] = []
+    config: Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]
+
+    if is_async:
+        config = SQLAlchemyAsyncConfig(
+            connection_string=f"sqlite+aiosqlite:///{tmp_path / 'stream_body.db'}",
+            before_send_handler=before_send_handler,
+        )
+
+        @get("/download")
+        async def download(db_session: NamedDependency[AsyncSession]) -> Stream:
+            sessions.append(db_session)
+
+            async def body() -> AsyncIterator[bytes]:
+                await db_session.execute(text("SELECT 1"))
+                yield b"data"
+
+            return Stream(body())
+
+    else:
+        config = SQLAlchemySyncConfig(
+            connection_string=f"sqlite:///{tmp_path / 'stream_body.db'}",
+            before_send_handler=before_send_handler,
+        )
+
+        @get("/download")
+        async def download(db_session: NamedDependency[Session]) -> Stream:
+            sessions.append(db_session)
+
+            async def body() -> AsyncIterator[bytes]:
+                await sync_to_thread(db_session.execute, text("SELECT 1"))
+                yield b"data"
+
+            return Stream(body())
+
+    app = Litestar(route_handlers=[download], plugins=[SQLAlchemyPlugin(config=config)])
+    scope = _http_scope(create_scope, "/download")
+    body_sent = asyncio.Event()
+    chunks: list[bytes] = []
+
+    async def receive() -> ReceiveMessage:
+        await body_sent.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            chunks.append(message["body"])
+            if not message["more_body"]:
+                body_sent.set()
+
+    async with app.lifespan():
+        await asyncio.wait_for(app(scope, receive, send), timeout=5)  # type: ignore[arg-type]
+
+        assert b"".join(chunks) == b"data"
+        assert not sessions[0].in_transaction()
+        assert config.get_engine().pool.checkedout() == 0
 
 
 async def test_compressed_stream_error_before_first_chunk_closes_session(
@@ -495,57 +548,60 @@ async def test_cancelled_request_cleans_up_async_session(
         assert get_aa_scope_state(scope, config.session_scope_key) is None
 
 
-async def test_async_autocommit_cancel_during_commit_runs_shielded_cleanup(
+@pytest.mark.parametrize("cancel_mode", ["anyio", "asyncio"])
+async def test_async_autocommit_cancel_during_commit_rolls_back(
     tmp_path: Path,
     create_scope: Callable[..., Scope],
+    cancel_mode: str,
 ) -> None:
-    """Cancelling inside async autocommit leaves the session for shielded exit cleanup."""
-    db_path = tmp_path / "cancel_during_commit.db"
+    """Cancelling a request while autocommit is committing still fires ``after_rollback``."""
     cancel_scope = CancelScope()
-    rollback_threads: list[int] = []
-    close_completed = asyncio.Event()
+    request_tasks: list[asyncio.Task[None]] = []
+    rollbacks: list[Session] = []
     config = SQLAlchemyAsyncConfig(
-        connection_string=f"sqlite+aiosqlite:///{db_path}",
+        connection_string=f"sqlite+aiosqlite:///{tmp_path / 'cancel_during_commit.db'}",
         before_send_handler="autocommit",
     )
 
     @get("/save")
     async def save(db_session: NamedDependency[AsyncSession]) -> dict[str, str]:
-        event.listen(
-            db_session.sync_session, "after_rollback", lambda _s: rollback_threads.append(threading.get_ident())
-        )
+        event.listen(db_session.sync_session, "after_rollback", rollbacks.append)
         await db_session.execute(text("SELECT 1"))
-        original_close = db_session.close
+        original_commit = db_session.commit
 
-        async def cancelling_commit() -> None:
-            cancel_scope.cancel()
-            await checkpoint()
+        async def cancelled_commit() -> None:
+            if cancel_mode == "anyio":
+                cancel_scope.cancel()
+            else:
+                request_tasks[0].cancel()
+            await original_commit()
 
-        async def tracked_close() -> None:
-            await checkpoint()
-            await original_close()
-            close_completed.set()
-
-        db_session.commit = cancelling_commit  # type: ignore[method-assign]
-        db_session.close = tracked_close  # type: ignore[method-assign]
+        db_session.commit = cancelled_commit  # type: ignore[method-assign]
         return {"status": "ok"}
 
     app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)])
     scope = _http_scope(create_scope, "/save")
+    sent: list[Message] = []
 
     async def receive() -> ReceiveMessage:
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    async def send(_message: Message) -> None:
-        return None
+    async def send(message: Message) -> None:
+        sent.append(message)
 
-    async with app.lifespan():
-        with fail_after(5), cancel_scope:
+    async def request() -> None:
+        with cancel_scope:
             await app(scope, receive, send)  # type: ignore[arg-type]
 
-        assert cancel_scope.cancelled_caught
-        assert close_completed.is_set()
-        assert len(rollback_threads) == 1
+    async with app.lifespan():
+        request_tasks.append(asyncio.create_task(request()))
+        await asyncio.wait(request_tasks, timeout=5)
+
+        assert request_tasks[0].done()
+        assert cancel_scope.cancelled_caught is (cancel_mode == "anyio")
+        assert request_tasks[0].cancelled() is (cancel_mode == "asyncio")
+        assert sent == []
+        assert len(rollbacks) == 1
         assert get_aa_scope_state(scope, config.session_scope_key) is None
         assert config.get_engine().pool.checkedout() == 0
 
@@ -627,7 +683,6 @@ async def test_sync_before_send_cancel_does_not_double_close_session(
 
         assert thread_errors == []
         assert close_count == 1
-        assert get_aa_scope_state(scope, config.session_scope_key) is None
         assert config.get_engine().pool.checkedout() == 0
 
 

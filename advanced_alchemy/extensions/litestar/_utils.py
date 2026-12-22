@@ -5,7 +5,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 __all__ = (
-    "delete_aa_scope_state",
     "get_aa_scope_namespace",
     "get_aa_scope_state",
     "get_async_session_bind",
@@ -69,13 +68,3 @@ def set_aa_scope_state(scope: "Scope", key: str, value: Any) -> None:
         value: Value for key.
     """
     scope.setdefault(_SCOPE_NAMESPACE, {})[key] = value  # type: ignore[misc]
-
-
-def delete_aa_scope_state(scope: "Scope", key: str) -> None:
-    """Delete an internal value from connection scope state.
-
-    Args:
-        scope: The connection scope.
-        key: Key to set under internal namespace in scope state.
-    """
-    del scope.setdefault(_SCOPE_NAMESPACE, {})[key]  # type: ignore[misc]

@@ -227,12 +227,13 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
 
 
 class SQLAlchemySessionCleanupMiddleware:
-    """ASGI middleware that finalizes SQLAlchemy sessions left in scope on exit.
+    """ASGI middleware that finalizes SQLAlchemy sessions left open on exit.
 
     The configured ``before_send`` hook handles transaction decisions on normal
-    responses. Any session still in scope when the call returns, raises, or is
-    cancelled is rolled back and closed under a shielded cancel scope so
-    ``after_rollback`` listeners run and pooled connections return to the pool.
+    responses. A session that still has a transaction when the call returns, raises,
+    or is cancelled is rolled back and closed under a shielded cancel scope so
+    ``after_rollback`` listeners run and pooled connections return to the pool. That
+    covers responses that never started and sessions used again in a stream body.
     Synchronous sessions finalize via :func:`litestar.concurrency.sync_to_thread`
     so the event loop is not blocked. An in-flight synchronous route handler
     abandoned under asyncio cancellation cannot be joined by this middleware.
@@ -257,7 +258,7 @@ class SQLAlchemySessionCleanupMiddleware:
         pending = [
             (session, is_async)
             for key, is_async in self.session_configs
-            if (session := namespace.pop(key, None)) is not None
+            if (session := namespace.pop(key, None)) is not None and session.in_transaction()
         ]
         if not pending:
             return

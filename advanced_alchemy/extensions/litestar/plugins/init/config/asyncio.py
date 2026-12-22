@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from advanced_alchemy.base import metadata_registry
 from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemyAsyncConfig
 from advanced_alchemy.extensions.litestar._utils import (
-    delete_aa_scope_state,
     get_aa_scope_state,
     set_aa_scope_state,
 )
@@ -67,7 +66,6 @@ def default_handler_maker(
         session = cast("Optional[AsyncSession]", get_aa_scope_state(scope, session_scope_key))
         if session and message["type"] in SESSION_TERMINUS_ASGI_EVENTS:
             await session.close()
-            delete_aa_scope_state(scope, session_scope_key)
 
     return handler
 
@@ -107,39 +105,29 @@ def autocommit_handler_maker(
     commit_range = range(200, 400 if commit_on_redirect else 300)
 
     async def handler(message: "Message", scope: "Scope") -> None:
-        """Handle commit/rollback, closing and cleaning up sessions before sending.
+        """Handle commit/rollback and close the session before sending.
+
+        A cancelled commit leaves the session open so the plugin's cleanup middleware can roll it back.
 
         Args:
             message: ASGI-``litestar.types.Message``
             scope: An ASGI-``litestar.types.Scope``
         """
+        if message["type"] not in SESSION_TERMINUS_ASGI_EVENTS:
+            return
         session = cast("Optional[AsyncSession]", get_aa_scope_state(scope, session_scope_key))
         if session is None:
             return
-        should_close = message["type"] in SESSION_TERMINUS_ASGI_EVENTS
         try:
             if message["type"] == HTTP_RESPONSE_START:
                 should_commit = (
                     message["status"] in commit_range or message["status"] in extra_commit_statuses
                 ) and message["status"] not in extra_rollback_statuses
-                await finalize_async_session(
-                    session,
-                    should_commit=should_commit,
-                    logger=logger,
-                    close=should_close,
-                )
-            elif should_close:
-                try:
-                    await session.close()
-                except Exception:
-                    logger.debug("Session close failed during cleanup", exc_info=True)
+                await finalize_async_session(session, should_commit=should_commit, logger=logger, close=False)
         except Exception:
-            if should_close:
-                delete_aa_scope_state(scope, session_scope_key)
+            await _close_session(session)
             raise
-        else:
-            if should_close:
-                delete_aa_scope_state(scope, session_scope_key)
+        await _close_session(session)
 
     return handler
 
@@ -310,3 +298,11 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             app: The ``Litestar`` instance.
         """
         app.state.update(self.create_app_state_items())
+
+
+async def _close_session(session: "AsyncSession") -> None:
+    """Close ``session``, logging failures so they do not mask the response or an earlier error."""
+    try:
+        await session.close()
+    except Exception:
+        logger.debug("Session close failed during cleanup", exc_info=True)
