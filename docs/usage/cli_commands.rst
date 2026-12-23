@@ -59,6 +59,12 @@ Everyday Migration Flow
 
    Both :class:`~advanced_alchemy.alembic.commands.AlembicCommandConfig` and the generated ``env.py`` load ``alembic_postgresql_enum`` inside ``contextlib.suppress(ModuleNotFoundError)`` when the target dialect is PostgreSQL, so no manual configuration is required.
 
+.. note:: **Transactional migrations and autocommit blocks**
+
+   Generated migration scripts run inside Alembic's transaction context so schema changes roll back atomically on databases that support transactional DDL (such as PostgreSQL and SQL Server), and data changes in ``data_upgrades()`` / ``data_downgrades()`` roll back on failure across transactional backends.
+
+   When a specific statement cannot run inside a transaction block (for example, PostgreSQL ``CREATE INDEX CONCURRENTLY`` or ``DROP INDEX CONCURRENTLY``), wrap only that statement locally with ``with op.get_context().autocommit_block():`` inside the revision file. Projects initialized with older versions of Advanced Alchemy can remove the top-level ``with op.get_context().autocommit_block():`` wrapper from ``migrations/script.py.mako`` to enable transactional rollback for newly generated revisions.
+
 Checking Configs and Schema Drift in CI
 ---------------------------------------
 
