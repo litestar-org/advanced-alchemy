@@ -12,13 +12,16 @@ from typing import TYPE_CHECKING, cast
 
 from alembic.autogenerate import rewriter
 from sqlalchemy import pool
-from sqlalchemy.ext.asyncio import AsyncEngine, async_engine_from_config
+from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from advanced_alchemy.base import metadata_registry
 from alembic import context
 
 if TYPE_CHECKING:
+    from typing import Optional
+
     from sqlalchemy.engine import Connection
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from advanced_alchemy.alembic.commands import AlembicCommandConfig
 
@@ -80,26 +83,39 @@ def do_run_migrations(connection: "Connection") -> None:
         context.run_migrations()
 
 
+def _detach_connection(connection: "Connection") -> None:
+    """Detach a pooled migration connection so it closes inside this event loop."""
+    connection.detach()
+
+
 async def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
-    In this scenario we need to create an Engine and associate a
-    connection with the context.
+    Reuses a shared connection from ``config.attributes["connection"]`` or a
+    caller-supplied ``config.engine`` without disposing it. For caller-supplied
+    engines using a pooling strategy other than ``NullPool`` or ``StaticPool``,
+    detaches the migration connection before exiting so it closes inside this
+    event loop instead of returning a loop-bound connection to the pool. When
+    ``config.engine`` is ``None``, creates a local ``NullPool`` engine and
+    disposes it in a ``finally`` block.
 
     Raises:
         RuntimeError: If the engine cannot be created from the config.
     """
+    existing_connection = cast("Optional[Connection]", config.attributes.get("connection"))
+    if existing_connection is not None:
+        do_run_migrations(connection=existing_connection)
+        return
+
     configuration = config.get_section(config.config_ini_section) or {}
     configuration["sqlalchemy.url"] = config.db_url
 
-    connectable = cast(
-        "AsyncEngine",
-        config.engine
-        or async_engine_from_config(
-            configuration,
-            prefix="sqlalchemy.",
-            poolclass=pool.NullPool,
-        ),
+    provided_engine = cast("Optional[AsyncEngine]", config.engine)
+    should_dispose = provided_engine is None
+    connectable = provided_engine or async_engine_from_config(
+        configuration,
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
     )
     if connectable is None:  # pyright: ignore[reportUnnecessaryComparison]
         msg = "Could not get engine from config.  Please ensure your `alembic.ini` according to the official Alembic documentation."
@@ -107,13 +123,31 @@ async def run_migrations_online() -> None:
             msg,
         )
 
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
-
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            try:
+                await connection.run_sync(do_run_migrations)
+            finally:
+                if (
+                    not should_dispose
+                    and not connection.closed
+                    and not connection.invalidated
+                    and not isinstance(
+                        connectable.sync_engine.pool,
+                        (pool.NullPool, pool.StaticPool),
+                    )
+                ):
+                    await connection.run_sync(_detach_connection)
+    finally:
+        if should_dispose:
+            await connectable.dispose()
 
 
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    asyncio.run(run_migrations_online())
+    _shared_connection = cast("Optional[Connection]", config.attributes.get("connection"))
+    if _shared_connection is not None:
+        do_run_migrations(connection=_shared_connection)
+    else:
+        asyncio.run(run_migrations_online())
