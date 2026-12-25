@@ -5011,7 +5011,7 @@ async def offset_async_repo() -> AsyncIterator[_AsyncOffsetItemRepository]:
 
 @pytest.mark.parametrize("use_window", [True, False], ids=["window", "basic"])
 @pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
-def test_sync_query_repository_count_ignores_pagination(
+def test_sync_repository_count_ignores_statement_pagination(
     offset_sync_repo: _SyncOffsetItemRepository,
     use_window: bool,
     limit: int,
@@ -5026,10 +5026,16 @@ def test_sync_query_repository_count_ignores_pagination(
     assert [item.id for item in items] == expected_ids
     assert total == 3
 
+    models, model_total = offset_sync_repo.get_many_and_count(
+        statement=statement, count_with_window_function=use_window
+    )
+    assert [model.id for model in models] == expected_ids
+    assert model_total == 3
+
 
 @pytest.mark.parametrize("use_window", [True, False], ids=["window", "basic"])
 @pytest.mark.parametrize(("limit", "offset", "expected_ids"), [(1, 1, [2]), (0, 0, []), (1, 5, [])])
-async def test_async_query_repository_count_ignores_pagination(
+async def test_async_repository_count_ignores_statement_pagination(
     offset_async_repo: _AsyncOffsetItemRepository,
     use_window: bool,
     limit: int,
@@ -5043,6 +5049,12 @@ async def test_async_query_repository_count_ignores_pagination(
     items, total = await repo.get_many_and_count(statement, count_with_window_function=use_window)
     assert [item.id for item in items] == expected_ids
     assert total == 3
+
+    models, model_total = await offset_async_repo.get_many_and_count(
+        statement=statement, count_with_window_function=use_window
+    )
+    assert [model.id for model in models] == expected_ids
+    assert model_total == 3
 
 
 async def test_async_offset_past_the_last_row_keeps_the_total(offset_async_repo: _AsyncOffsetItemRepository) -> None:
