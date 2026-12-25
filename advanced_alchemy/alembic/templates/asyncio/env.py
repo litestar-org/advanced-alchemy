@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from alembic.autogenerate import rewriter
 from sqlalchemy import pool
-from sqlalchemy.ext.asyncio import AsyncEngine, async_engine_from_config
+from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from advanced_alchemy.base import metadata_registry
 from alembic import context
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Optional
 
     from sqlalchemy.engine import Connection
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from advanced_alchemy.alembic.commands import AlembicCommandConfig
 
@@ -90,13 +91,18 @@ def _detach_connection(connection: "Connection") -> None:
 async def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
-    In this scenario we need to create an Engine and associate a
-    connection with the context.
+    Reuses a shared connection from ``config.attributes["connection"]`` or a
+    caller-supplied ``config.engine`` without disposing it. For caller-supplied
+    engines using a pooling strategy other than ``NullPool`` or ``StaticPool``,
+    detaches the migration connection before exiting so it closes inside this
+    event loop instead of returning a loop-bound connection to the pool. When
+    ``config.engine`` is ``None``, creates a local ``NullPool`` engine and
+    disposes it in a ``finally`` block.
 
     Raises:
         RuntimeError: If the engine cannot be created from the config.
     """
-    existing_connection = cast("Optional[Connection]", config.attributes.get("connection", None))
+    existing_connection = cast("Optional[Connection]", config.attributes.get("connection"))
     if existing_connection is not None:
         do_run_migrations(connection=existing_connection)
         return
@@ -140,7 +146,7 @@ async def run_migrations_online() -> None:
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    _shared_connection = cast("Optional[Connection]", config.attributes.get("connection", None))
+    _shared_connection = cast("Optional[Connection]", config.attributes.get("connection"))
     if _shared_connection is not None:
         do_run_migrations(connection=_shared_connection)
     else:

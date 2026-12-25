@@ -415,10 +415,27 @@ def test_alembic_postgres_async_pooled_engine_survives_across_event_loops(
         _add_create_table_to_revision(Path(rev1.path), table_names[0])
         migration_commands.upgrade(revision="head")
 
-        rev2 = migration_commands.revision(message="second pg table", rev_id="pg_pool_002")
+        rev2 = migration_commands.revision(message="failing pg migration", rev_id="pg_pool_002")
         assert rev2 is not None
         assert not isinstance(rev2, list)
-        _add_create_table_to_revision(Path(rev2.path), table_names[1])
+        rev2_path = Path(rev2.path)
+        rev2_original = rev2_path.read_text(encoding="utf-8")
+        rev2_path.write_text(
+            rev2_original.replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    raise RuntimeError("simulated pg migration failure")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="simulated pg migration failure"):
+            migration_commands.upgrade(revision="head")
+
+        # Fix rev2 and re-run on a new event loop: the failed run must also have detached cleanly.
+        rev2_path.write_text(rev2_original, encoding="utf-8")
+        _add_create_table_to_revision(rev2_path, table_names[1])
         migration_commands.upgrade(revision="head")
 
         assert engine.sync_engine.pool is pool_before
@@ -509,10 +526,12 @@ async def test_alembic_async_uses_shared_connection_attribute_in_running_loop(tm
         pytest.param(True, id="async", marks=[pytest.mark.aiosqlite, pytest.mark.integration]),
     ],
 )
+@pytest.mark.parametrize("should_fail", [False, True], ids=["success", "error"])
 def test_alembic_env_disposes_fallback_engine_when_config_engine_is_none(
     tmp_project_dir: Path,
     monkeypatch: MonkeyPatch,
     async_mode: bool,
+    should_fail: bool,
 ) -> None:
     """Templates must still dispose engines they create locally when ``config.engine`` is ``None``."""
     database = tmp_project_dir / "fallback_dispose.db"
@@ -528,7 +547,21 @@ def test_alembic_env_disposes_fallback_engine_when_config_engine_is_none(
     try:
         migration_commands = commands.AlembicCommands(sqlalchemy_config)
         migration_commands.init(directory="migrations")
-        migration_commands.revision(message="fallback engine", rev_id="fallback_001")
+        script = migration_commands.revision(message="fallback engine", rev_id="fallback_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        if should_fail:
+            rev_path = Path(script.path)
+            rev_path.write_text(
+                rev_path.read_text(encoding="utf-8").replace(
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                    (
+                        'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                        '    raise RuntimeError("fallback migration failed")'
+                    ),
+                ),
+                encoding="utf-8",
+            )
         migration_commands.config.engine = None  # type: ignore[assignment]
 
         created_engines: list[Engine | AsyncEngine] = []
@@ -568,12 +601,17 @@ def test_alembic_env_disposes_fallback_engine_when_config_engine_is_none(
             monkeypatch.setattr(sqlalchemy, "engine_from_config", _tracked_sync_factory)
             monkeypatch.setattr(Engine, "dispose", _tracked_sync_dispose)
 
-        migration_commands.upgrade(revision="head")
+        if should_fail:
+            with pytest.raises(RuntimeError, match="fallback migration failed"):
+                migration_commands.upgrade(revision="head")
+        else:
+            migration_commands.upgrade(revision="head")
 
         assert len(created_engines) == 1
         assert dispose_calls == 1
-        with sqlite3.connect(database) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("fallback_001",)]
+        if not should_fail:
+            with sqlite3.connect(database) as connection:
+                assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("fallback_001",)]
     finally:
         if isinstance(engine, AsyncEngine):
             asyncio.run(engine.dispose())

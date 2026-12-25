@@ -10,7 +10,7 @@ import importlib
 from typing import TYPE_CHECKING, cast
 
 from alembic.autogenerate import rewriter
-from sqlalchemy import Engine, engine_from_config, pool
+from sqlalchemy import engine_from_config, pool
 
 from advanced_alchemy.base import metadata_registry
 from alembic import context
@@ -18,7 +18,7 @@ from alembic import context
 if TYPE_CHECKING:
     from typing import Optional
 
-    from sqlalchemy.engine import Connection
+    from sqlalchemy.engine import Connection, Engine
 
     from advanced_alchemy.alembic.commands import AlembicCommandConfig
 
@@ -82,13 +82,15 @@ def do_run_migrations(connection: "Connection") -> None:
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
-    In this scenario we need to create an Engine and associate a
-    connection with the context.
+    Reuses a shared connection from ``config.attributes["connection"]`` or a
+    caller-supplied ``config.engine`` without disposing it. When neither is
+    provided, creates a local ``NullPool`` engine from configuration and
+    disposes it in a ``finally`` block.
 
     Raises:
         RuntimeError: If the engine cannot be created from the config.
     """
-    existing_connection = cast("Optional[Connection]", config.attributes.get("connection", None))
+    existing_connection = cast("Optional[Connection]", config.attributes.get("connection"))
     if existing_connection is not None:
         do_run_migrations(connection=existing_connection)
         return
