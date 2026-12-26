@@ -86,11 +86,18 @@ def run_migrations_online() -> None:
     Raises:
         RuntimeError: If the engine cannot be created from the config.
     """
+    provided_connection = config.attributes.get("connection")
+    if provided_connection is not None:
+        do_run_migrations(connection=provided_connection)
+        return
+
     configuration = config.get_section(config.config_ini_section) or {}
     configuration["sqlalchemy.url"] = config.db_url
+    provided_engine = config.engine
+    should_dispose = provided_engine is None
     connectable = cast(
         "Engine",
-        config.engine
+        provided_engine
         or engine_from_config(
             configuration,
             prefix="sqlalchemy.",
@@ -103,10 +110,12 @@ def run_migrations_online() -> None:
             msg,
         )
 
-    with connectable.connect() as connection:
-        do_run_migrations(connection=connection)
-
-    connectable.dispose()
+    try:
+        with connectable.connect() as connection:
+            do_run_migrations(connection=connection)
+    finally:
+        if should_dispose:
+            connectable.dispose()
 
 
 if context.is_offline_mode():

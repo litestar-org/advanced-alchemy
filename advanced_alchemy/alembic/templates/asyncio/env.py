@@ -89,12 +89,19 @@ async def run_migrations_online() -> None:
     Raises:
         RuntimeError: If the engine cannot be created from the config.
     """
+    provided_connection = config.attributes.get("connection")
+    if provided_connection is not None:
+        do_run_migrations(connection=provided_connection)
+        return
+
     configuration = config.get_section(config.config_ini_section) or {}
     configuration["sqlalchemy.url"] = config.db_url
 
+    provided_engine = config.engine
+    should_dispose = provided_engine is None
     connectable = cast(
         "AsyncEngine",
-        config.engine
+        provided_engine
         or async_engine_from_config(
             configuration,
             prefix="sqlalchemy.",
@@ -107,13 +114,23 @@ async def run_migrations_online() -> None:
             msg,
         )
 
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
-
-    await connectable.dispose()
+    try:
+        async with connectable.connect() as connection:
+            try:
+                await connection.run_sync(do_run_migrations)
+            finally:
+                if not should_dispose and not isinstance(connectable.pool, (pool.NullPool, pool.StaticPool)):
+                    await connection.run_sync(lambda sync_conn: sync_conn.detach())
+    finally:
+        if should_dispose:
+            await connectable.dispose()
 
 
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    asyncio.run(run_migrations_online())
+    provided_connection = config.attributes.get("connection")
+    if provided_connection is not None:
+        do_run_migrations(connection=provided_connection)
+    else:
+        asyncio.run(run_migrations_online())
