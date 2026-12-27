@@ -243,47 +243,54 @@ def test_alembic_sqlite_data_migration_rolls_back_on_failure(tmp_project_dir: Pa
     else:
         sqlalchemy_config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{database}")
 
-    migration_commands = commands.AlembicCommands(sqlalchemy_config)
-    migration_commands.init(directory="migrations")
+    engine = sqlalchemy_config.get_engine()
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
 
-    rev1 = migration_commands.revision(message="create items table", rev_id="dml_rev_001")
-    assert rev1 is not None
-    assert not isinstance(rev1, list)
-    rev1_path = Path(rev1.path)
-    rev1_path.write_text(
-        rev1_path.read_text(encoding="utf-8").replace(
-            'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
-            (
-                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
-                '    op.create_table("tx_dml_items", sa.Column("id", sa.Integer(), primary_key=True), sa.Column("name", sa.String(50), nullable=False))'
+        rev1 = migration_commands.revision(message="create items table", rev_id="dml_rev_001")
+        assert rev1 is not None
+        assert not isinstance(rev1, list)
+        rev1_path = Path(rev1.path)
+        rev1_path.write_text(
+            rev1_path.read_text(encoding="utf-8").replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    op.create_table("tx_dml_items", sa.Column("id", sa.Integer(), primary_key=True), sa.Column("name", sa.String(50), nullable=False))'
+                ),
             ),
-        ),
-        encoding="utf-8",
-    )
-    migration_commands.upgrade(revision="head")
-
-    rev2 = migration_commands.revision(message="failing data upgrade", rev_id="dml_rev_002")
-    assert rev2 is not None
-    assert not isinstance(rev2, list)
-    rev2_path = Path(rev2.path)
-    rev2_path.write_text(
-        rev2_path.read_text(encoding="utf-8").replace(
-            'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""',
-            (
-                'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""\n'
-                "    op.execute(\"INSERT INTO tx_dml_items (id, name) VALUES (1, 'should_rollback')\")\n"
-                '    raise RuntimeError("data upgrade failed")'
-            ),
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(RuntimeError, match="data upgrade failed"):
+            encoding="utf-8",
+        )
         migration_commands.upgrade(revision="head")
 
-    with sqlite3.connect(database) as connection:
-        assert connection.execute("SELECT id, name FROM tx_dml_items").fetchall() == []
-        assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("dml_rev_001",)]
+        rev2 = migration_commands.revision(message="failing data upgrade", rev_id="dml_rev_002")
+        assert rev2 is not None
+        assert not isinstance(rev2, list)
+        rev2_path = Path(rev2.path)
+        rev2_path.write_text(
+            rev2_path.read_text(encoding="utf-8").replace(
+                'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""',
+                (
+                    'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""\n'
+                    "    op.execute(\"INSERT INTO tx_dml_items (id, name) VALUES (1, 'should_rollback')\")\n"
+                    '    raise RuntimeError("data upgrade failed")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(RuntimeError, match="data upgrade failed"):
+            migration_commands.upgrade(revision="head")
+
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT id, name FROM tx_dml_items").fetchall() == []
+            assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("dml_rev_001",)]
+    finally:
+        if isinstance(engine, AsyncEngine):
+            asyncio.run(engine.dispose())
+        else:
+            engine.dispose()
 
 
 @pytest.mark.parametrize(
@@ -376,7 +383,6 @@ def test_alembic_postgres_ddl_rolls_back_on_failure(
         migration_commands = commands.AlembicCommands(sqlalchemy_config)
         migration_commands.init(directory="migrations")
 
-        # 1. Failing upgrade must roll back all preceding DDL and leave alembic_versions unchanged.
         rev_fail = migration_commands.revision(message="failing ddl upgrade", rev_id="pg_tx_fail_001")
         assert rev_fail is not None
         assert not isinstance(rev_fail, list)
@@ -403,8 +409,6 @@ def test_alembic_postgres_ddl_rolls_back_on_failure(
         assert "tx_pg_rollback_second" not in existing_tables
         assert versions == []
 
-        # 2. Fixing the migration should now succeed cleanly without half-applied tables blocking it,
-        #    and a failing downgrade must roll back the DROP TABLE and keep the version stamped.
         rev_fail_path.write_text(
             rev_fail_source.replace(
                 'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
