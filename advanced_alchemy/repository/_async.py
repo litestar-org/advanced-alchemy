@@ -79,6 +79,7 @@ from advanced_alchemy.repository._util import (
     pk_values_present,
     record_routing_instance_group,
     snapshot_and_detach_relationships,
+    statement_can_yield_empty_page,
     validate_routing_writer_group,
     was_attribute_set,
 )
@@ -2821,7 +2822,7 @@ class SQLAlchemyAsyncRepository(FilterableRepository[ModelT], SQLAlchemyAsyncRep
             rows = cast("Sequence[tuple[ModelT, int]]", result.all())
             if not rows:
                 count = 0
-                if has_offset_filter(filters):
+                if has_offset_filter(filters) or statement_can_yield_empty_page(statement):
                     count_result = await self.session.execute(
                         self._get_count_stmt(
                             statement,
@@ -3968,36 +3969,13 @@ class SQLAlchemyAsyncQueryRepository:
                 instances.append(cast("Row[Any]", row_values[0]))
                 if i == 0:
                     count = int(row_values[1])
-            if not instances and self._statement_can_yield_empty_page(statement):
+            if not instances and statement_can_yield_empty_page(statement):
                 count_result = await self.execute(
                     self._get_count_stmt(statement),
                     execution_options=execution_options,
                 )
                 count = int(count_result.scalar_one())
             return instances, count
-
-    @staticmethod
-    def _statement_can_yield_empty_page(statement: Select[Any]) -> bool:
-        """Return whether pagination clauses on ``statement`` can yield 0 rows for a non-empty result set."""
-        offset_clause = statement._offset_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        if offset_clause is not None:
-            offset_value = getattr(offset_clause, "_limit_offset_value", None)
-            if not isinstance(offset_value, int) or offset_value > 0:
-                return True
-        limit_clause = statement._limit_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        if limit_clause is not None:
-            limit_value = getattr(limit_clause, "_limit_offset_value", None)
-            if not isinstance(limit_value, int) or limit_value <= 0:
-                return True
-        fetch_clause = statement._fetch_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-        if fetch_clause is not None:
-            fetch_options = getattr(statement, "_fetch_clause_options", None)
-            if isinstance(fetch_options, Mapping) and cast("Mapping[str, Any]", fetch_options).get("percent"):
-                return True
-            fetch_value = getattr(fetch_clause, "_limit_offset_value", None)
-            if not isinstance(fetch_value, int) or fetch_value <= 0:
-                return True
-        return False
 
     @staticmethod
     def _get_count_stmt(statement: Select[Any]) -> Select[Any]:

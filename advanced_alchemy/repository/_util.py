@@ -1036,6 +1036,29 @@ def has_offset_filter(filters: Sequence[Union[StatementFilter, ColumnElement[boo
     )
 
 
+def statement_can_yield_empty_page(statement: Select[Any]) -> bool:
+    """Return whether pagination clauses on ``statement`` can yield 0 rows for a non-empty result set."""
+    offset_clause = statement._offset_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    if offset_clause is not None:
+        offset_value = getattr(offset_clause, "_limit_offset_value", None)
+        if not isinstance(offset_value, int) or offset_value > 0:
+            return True
+    limit_clause = statement._limit_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    if limit_clause is not None:
+        limit_value = getattr(limit_clause, "_limit_offset_value", None)
+        if not isinstance(limit_value, int) or limit_value <= 0:
+            return True
+    fetch_clause = statement._fetch_clause  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+    if fetch_clause is not None:
+        fetch_options = getattr(statement, "_fetch_clause_options", None)
+        if isinstance(fetch_options, Mapping) and cast("Mapping[str, Any]", fetch_options).get("percent"):
+            return True
+        fetch_value = getattr(fetch_clause, "_limit_offset_value", None)
+        if not isinstance(fetch_value, int) or fetch_value <= 0:
+            return True
+    return False
+
+
 def order_cursor_filter_last(
     filters: Sequence[Union[StatementFilter, ColumnElement[bool]]],
 ) -> list[Union[StatementFilter, ColumnElement[bool]]]:
