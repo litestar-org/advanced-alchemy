@@ -5,7 +5,7 @@ replicas and write operations to the primary database with real sessions.
 """
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from uuid import uuid4
 
@@ -77,9 +77,9 @@ def sync_routing_engines(routing_test_db_paths: dict[str, Path]) -> Generator[di
 
 
 @pytest.fixture()
-def async_routing_engines(
+async def async_routing_engines(
     routing_test_db_paths: dict[str, Path],
-) -> Generator[dict[str, AsyncEngine], None, None]:
+) -> AsyncGenerator[dict[str, AsyncEngine], None]:
     """Create async engines for primary and replicas."""
     engines = {
         "primary": create_async_engine(f"sqlite+aiosqlite:///{routing_test_db_paths['primary']}"),
@@ -87,7 +87,11 @@ def async_routing_engines(
         "replica2": create_async_engine(f"sqlite+aiosqlite:///{routing_test_db_paths['replica2']}"),
     }
 
-    yield engines
+    try:
+        yield engines
+    finally:
+        for engine in engines.values():
+            await engine.dispose()
 
 
 @pytest.fixture()

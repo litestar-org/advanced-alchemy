@@ -15,18 +15,22 @@ See Also:
 """
 
 import re
+import threading
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, cast
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import Boolean, Insert, Select, Table, UniqueConstraint, bindparam, insert, select, text
+from sqlalchemy import Boolean, Insert, Select, Table, UniqueConstraint, bindparam, insert, select, text, util
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import ClauseElement
+from sqlalchemy.sql.base import Generative
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import Executable
+from sqlalchemy.sql.visitors import InternalTraversal
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Iterable, Sequence
@@ -34,6 +38,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.sql.compiler import SQLCompiler
 
 UpsertKind = Literal["on_conflict", "merge", "insert_or_update", "fallback"]
+_PG_MERGE_OUTER_ALIAS_RE = re.compile(r"\)\s+(AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s*$", re.IGNORECASE)
 
 __all__ = (
     "MergeStatement",
@@ -91,14 +96,17 @@ def validate_identifier(name: str, identifier_type: str = "identifier") -> str:
     return name
 
 
-class MergeStatement(Executable, ClauseElement):
+class MergeStatement(Executable, Generative, ClauseElement):
     """A MERGE statement for Oracle and PostgreSQL 15+.
 
     This provides a high-level interface for MERGE operations that
     can handle both matched and unmatched conditions.
     """
 
-    inherit_cache = True
+    is_dml = True
+    inherit_cache = False
+    _returning: tuple[ColumnElement[Any], ...] = ()
+    _return_defaults: bool = False
 
     def __init__(
         self,
@@ -123,11 +131,20 @@ class MergeStatement(Executable, ClauseElement):
         self.when_matched_update = when_matched_update or {}
         self.when_not_matched_insert = when_not_matched_insert or {}
 
+    @util.ro_non_memoized_property
+    def _all_selected_columns(self) -> tuple[ColumnElement[Any], ...]:
+        """Return an empty returning-column tuple for non-returning MERGE statements."""
+        return self._returning
+
 
 class _MergeSourceColumn(ColumnElement[Any]):
     """Dialect-quoted reference to a column on the MERGE ``src`` alias."""
 
     inherit_cache = True
+    _traverse_internals = [
+        ("column_name", InternalTraversal.dp_string),
+        ("type", InternalTraversal.dp_type),
+    ]
 
     def __init__(self, column_name: str, column_type: Any) -> None:
         self.column_name = column_name
@@ -147,6 +164,9 @@ class _MergeMatchCondition(ColumnElement[bool]):
 
     inherit_cache = True
     type = Boolean()
+    _traverse_internals = [
+        ("match_columns", InternalTraversal.dp_plain_obj),
+    ]
 
     def __init__(self, match_columns: "Sequence[str]") -> None:
         self.match_columns = tuple(match_columns)
@@ -247,9 +267,7 @@ def compile_merge_postgresql(element: MergeStatement, compiler: "SQLCompiler", *
         compiled_source = compiler.process(element.source, **kwargs)
         compiled_trim = compiled_source.strip()
         if compiled_trim.startswith("("):
-            has_outer_alias = (
-                re.search(r"\)\s+(AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*\s*$", compiled_trim, re.IGNORECASE) is not None
-            )
+            has_outer_alias = _PG_MERGE_OUTER_ALIAS_RE.search(compiled_trim) is not None
             source_clause = compiled_trim if has_outer_alias else f"{compiled_trim} AS src"
         else:
             source_clause = f"({compiled_trim}) AS src"
@@ -408,7 +426,17 @@ class OnConflictUpsert:
 
         update_columns = _resolve_update_columns(table, values, conflict_columns, update_columns)
 
-        if dialect_name in {"postgresql", "sqlite", "duckdb", "cockroachdb"}:
+        if dialect_name == "sqlite":
+            sqlite_insert_stmt = sqlite_insert(table).values(values)
+            index_elements = [table.c[col] for col in conflict_columns]
+            if not update_columns:
+                return sqlite_insert_stmt.on_conflict_do_nothing(index_elements=index_elements)
+            return sqlite_insert_stmt.on_conflict_do_update(
+                index_elements=index_elements,
+                set_={col: sqlite_insert_stmt.excluded[col] for col in update_columns},
+            )
+
+        if dialect_name in {"postgresql", "duckdb", "cockroachdb"}:
             pg_insert_stmt = pg_insert(table).values(values)
             index_elements = [table.c[col] for col in conflict_columns]
             if not update_columns:
@@ -425,7 +453,7 @@ class OnConflictUpsert:
                 if update_columns
                 else {conflict_columns[0]: mysql_insert_stmt.inserted[conflict_columns[0]]}
             )
-            return mysql_insert_stmt.on_duplicate_key_update(**mysql_updates)
+            return mysql_insert_stmt.on_duplicate_key_update(mysql_updates)
 
         msg = f"Native upsert not supported for dialect '{dialect_name}'"
         raise NotImplementedError(msg)
@@ -484,6 +512,10 @@ class OnConflictUpsert:
         Raises:
             ValueError: If validate_identifiers is True and invalid identifiers are found
         """
+        if dialect_name == "cockroachdb":
+            msg = "MERGE statement is not supported for dialect 'cockroachdb'; use OnConflictUpsert instead"
+            raise NotImplementedError(msg)
+
         if validate_identifiers:
             for col in conflict_columns:
                 validate_identifier(col, "conflict column")
@@ -498,6 +530,12 @@ class OnConflictUpsert:
         additional_params: dict[str, Any] = {}
         source: Union[ClauseElement, str]
         when_not_matched_insert: dict[str, Any]
+
+        if dialect_name == "mssql":
+            row = _apply_pk_defaults(table, [values])[0]
+            column_keys = list(row.keys())
+            mssql_source = _build_values_merge_source(table, [row], column_keys)
+            return _build_merge_statement(table, mssql_source, column_keys, conflict_columns, update_columns), {}
 
         if dialect_name == "oracle":
             labeled_columns: list[ColumnElement[Any]] = []
@@ -524,28 +562,23 @@ class OnConflictUpsert:
 
             source = select(*labeled_columns).select_from(text("DUAL")).subquery("src")
 
-        elif dialect_name in {"postgresql", "cockroachdb"}:
+        elif dialect_name in {"postgresql", None}:
             labeled_columns = []
+            param_prefix = "src_" if dialect_name == "postgresql" else ""
             for key, value in values.items():
                 column = table.c[key]
-                bp = bindparam(f"src_{key}", value=value, type_=column.type)
+                bp = bindparam(f"{param_prefix}{key}", value=value, type_=column.type)
                 labeled_columns.append(bp.label(column.name))
             source = select(*labeled_columns).subquery("src")
             when_not_matched_insert = {table.c[key].name: _merge_source_column(table, key) for key in values}
         else:
-            placeholders = ", ".join([f"%({key})s" for key in values])
-            col_names = ", ".join(_column_names(table, values))
-            source = f"(SELECT * FROM (VALUES ({placeholders})) AS src({col_names}))"  # noqa: S608
-            when_not_matched_insert = {table.c[key].name: bindparam(key) for key in values}
+            msg = f"MERGE statement is not supported for dialect '{dialect_name}'"
+            raise NotImplementedError(msg)
 
         on_condition = _MergeMatchCondition(_column_names(table, conflict_columns))
-
-        if dialect_name in {"postgresql", "cockroachdb", "oracle"}:
-            when_matched_update: dict[str, Any] = {
-                table.c[col].name: _merge_source_column(table, col) for col in update_columns if col in values
-            }
-        else:
-            when_matched_update = {table.c[col].name: bindparam(col) for col in update_columns if col in values}
+        when_matched_update: dict[str, Any] = {
+            table.c[col].name: _merge_source_column(table, col) for col in update_columns if col in values
+        }
 
         merge_stmt = MergeStatement(
             table=table,
@@ -601,7 +634,17 @@ class OnConflictUpsert:
         )
         insert_target: Union[Table, type[Any]] = model_type if model_type is not None else table
 
-        if dialect_name in {"postgresql", "sqlite", "duckdb", "cockroachdb"}:
+        if dialect_name == "sqlite":
+            sqlite_stmt = sqlite_insert(insert_target).values(list(rows))
+            index_elements = [table.c[col] for col in conflict_columns]
+            if not resolved_update_columns:
+                return sqlite_stmt.on_conflict_do_nothing(index_elements=index_elements)
+            return sqlite_stmt.on_conflict_do_update(
+                index_elements=index_elements,
+                set_={col: sqlite_stmt.excluded[col] for col in resolved_update_columns},
+            )
+
+        if dialect_name in {"postgresql", "duckdb", "cockroachdb"}:
             pg_stmt = pg_insert(insert_target).values(list(rows))
             index_elements = [table.c[col] for col in conflict_columns]
             if not resolved_update_columns:
@@ -618,7 +661,7 @@ class OnConflictUpsert:
                 if resolved_update_columns
                 else {conflict_columns[0]: mysql_stmt.inserted[conflict_columns[0]]}
             )
-            return mysql_stmt.on_duplicate_key_update(**mysql_updates)
+            return mysql_stmt.on_duplicate_key_update(mysql_updates)
 
         msg = f"Native bulk upsert not supported for dialect '{dialect_name}'"
         raise NotImplementedError(msg)
@@ -664,7 +707,7 @@ class OnConflictUpsert:
 
         if dialect_name == "oracle":
             source = _build_union_merge_source(table, prepared_rows, column_keys, use_dual=True)
-        elif dialect_name in {"postgresql", "cockroachdb"}:
+        elif dialect_name == "postgresql":
             source = _build_union_merge_source(table, prepared_rows, column_keys, use_dual=False)
         elif dialect_name == "mssql":
             source = _build_values_merge_source(table, prepared_rows, column_keys)
@@ -730,12 +773,12 @@ def _apply_pk_defaults(
     first_keys = set(rows[0].keys())
     pk_defaults: list[tuple[str, Any]] = []
     for pk_col in table.primary_key.columns:
-        if pk_col.name in first_keys:
+        if pk_col.key in first_keys:
             continue
         default = pk_col.default
         arg = getattr(default, "arg", None) if default is not None else None
         if callable(arg):
-            pk_defaults.append((pk_col.name, arg))
+            pk_defaults.append((pk_col.key, arg))
     if not pk_defaults:
         return list(rows)
     augmented: list[dict[str, Any]] = []
@@ -869,6 +912,7 @@ _DIALECTS_ON_CONFLICT_NO_RETURNING: frozenset[str] = frozenset({"mysql", "mariad
 _DIALECTS_MERGE: frozenset[str] = frozenset({"oracle", "mssql"})
 _DIALECTS_INSERT_OR_UPDATE: frozenset[str] = frozenset({"spanner", "spanner+spanner"})
 _UPSERT_STRATEGY_CACHE: "WeakKeyDictionary[Table, dict[tuple[Any, ...], UpsertStrategy]]" = WeakKeyDictionary()
+_UPSERT_STRATEGY_LOCK = threading.Lock()
 
 
 def _parse_dialect(dialect: Union[str, Dialect]) -> tuple[str, Optional[bool]]:
@@ -972,21 +1016,27 @@ def resolve_upsert_strategy(
         raise ValueError(msg)
     normalized = tuple(sorted(set(match_fields)))
     resolved_dialect_name, insert_returning = _parse_dialect(dialect)
-    table_columns = set(table.c.keys())
-    if any(column_name not in table_columns for column_name in normalized):
+    cache_key = (normalized, resolved_dialect_name, insert_returning)
+    table_cache = _UPSERT_STRATEGY_CACHE.get(table)
+    if table_cache is not None and (strategy := table_cache.get(cache_key)) is not None:
+        return strategy
+    if any(column_name not in table.c for column_name in normalized):
         return UpsertStrategy(
             kind="fallback",
             supports_returning=False,
             conflict_columns=normalized,
             dialect_name=resolved_dialect_name,
         )
-    table_cache = _UPSERT_STRATEGY_CACHE.setdefault(table, {})
-    cache_key = (normalized, resolved_dialect_name, insert_returning)
-    strategy = table_cache.get(cache_key)
-    if strategy is None:
+    with _UPSERT_STRATEGY_LOCK:
+        table_cache = _UPSERT_STRATEGY_CACHE.get(table)
+        if table_cache is not None and (strategy := table_cache.get(cache_key)) is not None:
+            return strategy
         strategy = _resolve_upsert_strategy(table, normalized, resolved_dialect_name, insert_returning)
+        if table_cache is None:
+            table_cache = {}
+            _UPSERT_STRATEGY_CACHE[table] = table_cache
         table_cache[cache_key] = strategy
-    return strategy
+        return strategy
 
 
 def _resolve_upsert_strategy(

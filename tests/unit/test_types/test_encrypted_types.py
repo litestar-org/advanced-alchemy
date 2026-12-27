@@ -1,5 +1,7 @@
 """Unit tests for the encrypted column types and their optional-dependency facade."""
 
+import hashlib
+import hmac
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Union
 
@@ -22,6 +24,7 @@ from advanced_alchemy.types import (
 @pytest.fixture(autouse=True)
 def _clear_encryption_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    monkeypatch.delenv("SECRET_KEY", raising=False)
 
 
 def test_cryptography_installed_flag_is_bool() -> None:
@@ -208,6 +211,7 @@ def test_config_repr_redacts_connection_string_passwords() -> None:
 
 def test_empty_or_missing_env_var_raises_without_random_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "")
+    monkeypatch.setenv("SECRET_KEY", "fallback-must-not-be-used")
     with pytest.raises(ImproperConfigurationError, match=DEFAULT_ENCRYPTION_KEY_ENV):
         EncryptedString().mount_vault()
 
@@ -218,6 +222,31 @@ def test_empty_or_missing_env_var_raises_without_random_fallback(monkeypatch: py
     monkeypatch.setenv("CUSTOM_MISSING_ENC_KEY", "")
     with pytest.raises(ImproperConfigurationError, match="CUSTOM_MISSING_ENC_KEY"):
         EncryptedString(key_env="CUSTOM_MISSING_ENC_KEY").mount_vault()
+
+
+def test_secret_key_env_fallback_and_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialect = sqlite.dialect()
+    monkeypatch.setenv("SECRET_KEY", "app-secret-fallback")
+    enc_fallback = EncryptedString()
+    token = enc_fallback.process_bind_param("payload", dialect)
+    assert token is not None
+    expected_derived = hmac.new(
+        b"app-secret-fallback", b"advanced-alchemy-encrypted-string-enc-v1", hashlib.sha256
+    ).digest()
+    assert EncryptedString(key=expected_derived).process_result_value(token, dialect) == "payload"
+    with pytest.raises(Exception):
+        EncryptedString(key="app-secret-fallback").process_result_value(token, dialect)
+
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "primary-enc-key")
+    enc_primary = EncryptedString()
+    token_primary = enc_primary.process_bind_param("payload-2", dialect)
+    assert token_primary is not None
+    assert EncryptedString(key="primary-enc-key").process_result_value(token_primary, dialect) == "payload-2"
+
+    monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    monkeypatch.setenv("SECRET_KEY", "")
+    with pytest.warns(DeprecationWarning, match="key"):
+        EncryptedString().mount_vault()
 
 
 def test_pgcrypto_resolves_passphrase_per_execution_and_engine() -> None:
@@ -625,3 +654,40 @@ def test_encrypted_string_multi_engine_dialect_key_isolation() -> None:
     finally:
         engine_a.dispose()
         engine_b.dispose()
+
+
+def test_encrypted_string_distinct_keys_do_not_collide_or_mutate_dict() -> None:
+    """EncryptedString must keep distinct keys separate and never write _static_cache_key into __dict__."""
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import StaticPool
+
+    enc_a = EncryptedString(key="secret-key-alpha")
+    enc_b = EncryptedString(key="secret-key-beta")
+
+    key_a = enc_a._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    key_b = enc_b._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert key_a is not NO_CACHE
+    assert key_b is not NO_CACHE
+    assert key_a != key_b
+    assert "secret-key-alpha" not in repr(key_a)
+    assert "secret-key-beta" not in repr(key_b)
+    assert "_static_cache_key" not in enc_a.__dict__
+    assert "_static_cache_key" not in enc_b.__dict__
+
+    metadata = MetaData()
+    tbl = Table(
+        "enc_two_keys",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("col_a", enc_a),
+        Column("col_b", enc_b),
+    )
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(insert(tbl).values(id=1, col_a="val-a", col_b="val-b"))
+            row = conn.execute(select(tbl.c.col_a, tbl.c.col_b)).one()
+            assert row == ("val-a", "val-b")
+    finally:
+        engine.dispose()

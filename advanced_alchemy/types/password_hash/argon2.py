@@ -1,9 +1,16 @@
 """Argon2 Hashing Backend using argon2-cffi."""
 
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
+
+from sqlalchemy.sql.cache_key import NO_CACHE
 
 from advanced_alchemy.exceptions import MissingDependencyError
-from advanced_alchemy.types.password_hash.base import HashingBackend
+from advanced_alchemy.types.password_hash.base import (
+    _UNHASHABLE,  # pyright: ignore[reportPrivateUsage]
+    HashingBackend,
+    _extract_attr_key,  # pyright: ignore[reportPrivateUsage]
+    _has_extra_instance_state,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.typing import ARGON2_INSTALLED
 
 if TYPE_CHECKING:
@@ -11,9 +18,14 @@ if TYPE_CHECKING:
 
 __all__ = ("Argon2Hasher",)
 
+_ARGON2_CACHE_ATTRS = ("time_cost", "memory_cost", "parallelism", "hash_len", "salt_len", "encoding", "type")
+_ARGON2_OWN_ATTRS = frozenset({"hasher", "_cached_cache_key"})
+
 
 class Argon2Hasher(HashingBackend):
     """Hashing backend using Argon2 via the argon2-cffi library."""
+
+    _cached_cache_key: Optional[tuple[Any, ...]] = None
 
     def __init__(self, **kwargs: Any) -> None:
         """Initialize Argon2Backend.
@@ -31,6 +43,19 @@ class Argon2Hasher(HashingBackend):
         from argon2 import PasswordHasher
 
         self.hasher = PasswordHasher(**kwargs)
+        self._cached_cache_key: Optional[tuple[Any, ...]] = None
+
+    def _cache_key(self) -> Any:
+        if type(self) is not Argon2Hasher and _has_extra_instance_state(self, Argon2Hasher, _ARGON2_OWN_ATTRS):
+            return NO_CACHE
+        cached = self._cached_cache_key
+        if cached is None:
+            items = _extract_attr_key(self.hasher, _ARGON2_CACHE_ATTRS)
+            if items is _UNHASHABLE:
+                return NO_CACHE
+            cached = (type(self), *items)
+            self._cached_cache_key = cached
+        return cached
 
     def hash(self, value: "Union[str, bytes]") -> str:
         """Hash the password using Argon2.

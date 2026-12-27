@@ -127,10 +127,11 @@ def simple_asdict(
     ret: dict[str, Any] = {}
     for field in extract_dataclass_fields(obj, exclude_none, exclude_empty, exclude=exclude):
         value = getattr(obj, field.name)
-        if is_dataclass_instance(value) and convert_nested:
-            ret[field.name] = simple_asdict(value, exclude_none, exclude_empty)
-        else:
-            ret[field.name] = getattr(obj, field.name)
+        ret[field.name] = (
+            simple_asdict(value, exclude_none, exclude_empty)
+            if convert_nested and is_dataclass_instance(value)
+            else value
+        )
     return ret
 
 

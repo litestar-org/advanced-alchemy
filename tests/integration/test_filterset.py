@@ -28,6 +28,8 @@ def definition(model: type[Any]) -> type[FilterSet[Any]]:
 async def test_filterset_database_async(seeded_test_session_async: tuple[AsyncSession, dict[str, type]]) -> None:
     """Native async drivers retain relationship filtering and unpaginated totals."""
     session, models = seeded_test_session_async
+    if getattr(session.bind.dialect, "name", "").startswith("spanner"):
+        pytest.skip("Spanner Emulator is not supported for FilterSet database tests")
     repo = create_repository(session, models["author"])
     authors = await maybe_async(repo.get_many())
     target = authors[0]
@@ -46,6 +48,8 @@ async def test_filterset_database_async(seeded_test_session_async: tuple[AsyncSe
 def test_filterset_database_sync(seeded_test_session_sync: tuple[Session, dict[str, type]]) -> None:
     """Native sync drivers execute the same declaration and loading plan."""
     session, models = seeded_test_session_sync
+    if getattr(session.bind.dialect, "name", "").startswith("spanner"):
+        pytest.skip("Spanner Emulator is not supported for FilterSet database tests")
     repo = create_repository(session, models["author"])
     authors = repo.get_many()
     target = authors[0]

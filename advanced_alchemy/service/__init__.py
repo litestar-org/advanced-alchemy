@@ -1,3 +1,6 @@
+import importlib
+from typing import TYPE_CHECKING, Any
+
 from advanced_alchemy.repository import (
     DEFAULT_ERROR_MESSAGE_TEMPLATES,
     Empty,
@@ -24,14 +27,12 @@ from advanced_alchemy.service._util import ResultConverter, find_filter
 from advanced_alchemy.service.pagination import CursorPagination, OffsetPagination, Pagination
 from advanced_alchemy.typing import ATTRS_INSTALLED
 from advanced_alchemy.utils.serialization import (
-    AttrsInstance,
     FilterTypeT,
     ModelDictListT,
     ModelDictT,
     ModelDTOT,
     SchemaDumpConfig,
     SupportedSchemaModel,
-    fields,
     is_attrs_instance,
     is_attrs_instance_with_field,
     is_attrs_instance_without_field,
@@ -55,6 +56,9 @@ from advanced_alchemy.utils.serialization import (
     is_sqlmodel_table_model,
     schema_dump,
 )
+
+if TYPE_CHECKING:
+    from advanced_alchemy.utils.serialization import AttrsInstance, fields
 
 __all__ = (
     "ATTRS_INSTALLED",
@@ -110,3 +114,24 @@ __all__ = (
     "model_from_dict",
     "schema_dump",
 )
+
+_LAZY_ATTRS: "dict[str, str]" = {
+    "AttrsInstance": "advanced_alchemy.utils.serialization",
+    "fields": "advanced_alchemy.utils.serialization",
+}
+
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        module_path = _LAZY_ATTRS.get(name)
+        if module_path is not None:
+            module = importlib.import_module(module_path)
+            value = getattr(module, name)
+            globals()[name] = value
+            return value
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
+
+
+def __dir__() -> "list[str]":
+    return sorted(set(globals()) | set(__all__))

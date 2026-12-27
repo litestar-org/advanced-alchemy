@@ -17,6 +17,7 @@ from advanced_alchemy.extensions.litestar import SQLAlchemyInitPlugin
 from advanced_alchemy.extensions.litestar._utils import _SCOPE_NAMESPACE  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
+from advanced_alchemy.extensions.litestar.plugins.init import plugin as init_plugin_module
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import SESSION_SCOPE_KEY
 
 if TYPE_CHECKING:
@@ -193,3 +194,23 @@ def test_init_plugin_registers_repository_error_handler_with_int_status_handler(
     )
     assert RepositoryError not in app_with_custom_repo_exc.exception_handlers
     assert app_with_custom_repo_exc.exception_handlers[NotFoundError] is custom_not_found_handler
+
+
+def test_init_plugin_does_not_mutate_module_signature_namespace() -> None:
+    """Verify SQLAlchemyInitPlugin.on_app_init copies signature_namespace_values instead of mutating it."""
+
+    class CustomSentinel:
+        pass
+
+    class _CustomSyncConfig(SQLAlchemySyncConfig):
+        @property
+        def signature_namespace(self) -> dict[str, Any]:
+            return {**super().signature_namespace, "CustomSentinel": CustomSentinel}
+
+    before_keys = set(init_plugin_module.signature_namespace_values.keys())
+    config = _CustomSyncConfig(connection_string="sqlite://")
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=config)])
+
+    assert app.signature_namespace["CustomSentinel"] is CustomSentinel
+    assert "CustomSentinel" not in init_plugin_module.signature_namespace_values
+    assert set(init_plugin_module.signature_namespace_values.keys()) == before_keys

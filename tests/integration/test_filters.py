@@ -2044,6 +2044,46 @@ def test_search_filter_attribute_and_iendswith_sync(
     assert [m.title for m in session.execute(ends_stmt).scalars().all()] == ["Shawshank Redemption"]
 
 
+@pytest.mark.parametrize(
+    ("operator", "value", "literal_title", "wildcard_title", "other_title"),
+    [
+        ("startswith", "The_", "The_Matrix", "The Matrix", "After The_Matrix"),
+        ("istartswith", "the_", "The_Matrix", "The Matrix", "After The_Matrix"),
+        ("endswith", "_atrix", "The M_atrix", "The Matrix", "The M_atrix Reloaded"),
+        ("iendswith", "PATH/%_END", "A path/%_end", "A path/XYend", "A path/%_end extra"),
+        ("startswith", "%Matrix", "%Matrix Reloaded", "The Matrix", "The Hangover"),
+    ],
+)
+def test_comparison_filter_escapes_wildcards(
+    session: Session,
+    movie_model_sync: type[DeclarativeBase],
+    operator: str,
+    value: str,
+    literal_title: str,
+    wildcard_title: str,
+    other_title: str,
+) -> None:
+    """Wildcard escaping is opt-in for the prefix and suffix operators, as it is for `SearchFilter`."""
+    Movie = movie_model_sync
+    if getattr(session.bind.dialect, "name", "") == "mock":
+        pytest.skip("Mock engines not supported for filter tests")
+
+    session.execute(Movie.__table__.delete())
+    session.add_all(
+        Movie(title=title, release_date=datetime(2020, 1, 1, tzinfo=timezone.utc), genre="Drama")
+        for title in (literal_title, wildcard_title, other_title)
+    )
+    session.flush()
+
+    escaped = ComparisonFilter("title", operator, value, escape_wildcards=True)
+    results = session.execute(escaped.append_to_statement(select(Movie), Movie)).scalars().all()
+    assert [movie.title for movie in results] == [literal_title]
+
+    unescaped = ComparisonFilter("title", operator, value)
+    results = session.execute(unescaped.append_to_statement(select(Movie), Movie)).scalars().all()
+    assert {movie.title for movie in results} == {literal_title, wildcard_title}
+
+
 def test_order_by_dotted_relationship_sync(
     relationship_models_sync: dict[str, Any],
     session: Session,

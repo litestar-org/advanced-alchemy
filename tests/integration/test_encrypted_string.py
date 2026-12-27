@@ -4,9 +4,9 @@ from typing import Any, Optional, cast
 
 import pytest
 from sqlalchemy import Engine, String, text
-from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from advanced_alchemy.base import BigIntBase
+from advanced_alchemy import base, mixins
 from advanced_alchemy.types import EncryptedString
 from advanced_alchemy.types.encrypted_string import FernetBackend, PGCryptoBackend
 from advanced_alchemy.typing import PYOTP_INSTALLED
@@ -15,8 +15,14 @@ pytestmark = [
     pytest.mark.integration,
 ]
 
+_encrypted_registry = base.create_registry()
 
-class FernetModel(BigIntBase):
+
+class _EncryptedBigIntBase(mixins.BigIntPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
+    registry = _encrypted_registry
+
+
+class FernetModel(_EncryptedBigIntBase):
     __tablename__ = "test_encrypted_fernet"
     name: Mapped[str] = mapped_column(String(50))
     secret: Mapped[Optional[str]] = mapped_column(
@@ -26,7 +32,7 @@ class FernetModel(BigIntBase):
     __table_args__ = {"info": {"allow_eager": True}}
 
 
-class PGCryptoModel(BigIntBase):
+class PGCryptoModel(_EncryptedBigIntBase):
     __tablename__ = "test_encrypted_pgcrypto"
     name: Mapped[str] = mapped_column(String(50))
     secret: Mapped[Optional[str]] = mapped_column(
@@ -39,7 +45,7 @@ class PGCryptoModel(BigIntBase):
 if PYOTP_INSTALLED:
     from advanced_alchemy.types import TOTPSecret
 
-    class TOTPModel(BigIntBase):
+    class TOTPModel(_EncryptedBigIntBase):
         __tablename__ = "test_encrypted_totp"
         name: Mapped[str] = mapped_column(String(50))
         seed: Mapped[Optional[str]] = mapped_column(  # type: ignore[assignment]
@@ -107,7 +113,9 @@ def test_pgcrypto_round_trip(engine: Engine, encrypted_test_tables: None) -> Non
 
 
 @pytest.mark.parametrize("model", [FernetModel, PGCryptoModel])
-def test_backends_are_interchangeable(engine: Engine, model: "type[BigIntBase]", encrypted_test_tables: None) -> None:
+def test_backends_are_interchangeable(
+    engine: Engine, model: "type[_EncryptedBigIntBase]", encrypted_test_tables: None
+) -> None:
     """Fernet and PGCrypto must be drop-in interchangeable: same API, same external behavior.
 
     Run on PostgreSQL where both backends work (pgcrypto is PostgreSQL-only) so the two are

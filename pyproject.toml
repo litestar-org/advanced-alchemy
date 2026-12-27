@@ -47,7 +47,7 @@ maintainers = [
 name = "advanced_alchemy"
 readme = "docs/PYPI_README.md"
 requires-python = ">=3.9"
-version = "1.13.0b5"
+version = "1.13.0rc1"
 
 [project.urls]
 Changelog = "https://advanced-alchemy.litestar.dev/latest/changelog"
@@ -77,6 +77,7 @@ fastapi = ["fastapi>=0.115.3"]
 flask = ["flask-sqlalchemy>=3.1.1", "flask[async]"]
 fsspec = ["fsspec"]
 litestar = ["litestar[cli]>=2.23.0"]
+mssql-python = ["mssql-python ; python_version >= '3.10'"]
 nanoid = ["fastnanoid>=0.4.1"]
 obstore = ["obstore"]
 oracledb = ["oracledb>=2.4.1"]
@@ -89,7 +90,7 @@ pyodbc = ["pyodbc>=5.2.0"]
 pyotp = ["pyotp"]
 sanic = ["sanic", "sanic[ext]>=24.6.0"]
 shell = ["ipython", "rich-click"]
-spanner = ["sqlalchemy-spanner>=1.7.0"]
+spanner = ["sqlalchemy-spanner>=1.11.0"]
 starlette = ["starlette"]
 uuid = ["uuid-utils>=0.6.1"]
 
@@ -101,10 +102,12 @@ aioodbc = ["aioodbc>=0.5.0"]
 aiosqlite = ["aiosqlite>=0.20.0"]
 asyncmy = ["asyncmy>=0.2.9"]
 asyncpg = ["asyncpg>=0.29.0", "alembic-postgresql-enum>=1.10.0"]
+benchmark = ["pytest-codspeed>=5.0.3"]
 build = ["bump-my-version"]
 cockroachdb-asyncpg = ["asyncpg>=0.29.0", "sqlalchemy-cockroachdb>=2.0.2"]
 cockroachdb-psycopg = ["psycopg[binary,pool]>=3.2.3", "sqlalchemy-cockroachdb>=2.0.2"]
 dev = [
+  { include-group = "benchmark" },
   { include-group = "build" },
   { include-group = "doc" },
   { include-group = "extras" },
@@ -139,6 +142,7 @@ extras = [
   { include-group = "fastapi" },
   { include-group = "flask" },
   { include-group = "litestar" },
+  { include-group = "mssql-python" },
   { include-group = "oracledb" },
   { include-group = "psycopg" },
   { include-group = "psycopg2" },
@@ -171,13 +175,14 @@ lint = [
   "types-passlib",
 ]
 litestar = ["litestar[cli]>=2.23.0"]
+mssql-python = ["mssql-python ; python_version >= '3.10'"]
 oracledb = ["oracledb>=2.4.1"]
 psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]
 psycopg2 = ["psycopg2-binary>=2.9.10", "alembic-postgresql-enum>=1.10.0"]
 pyodbc = ["pyodbc>=5.2.0"]
 sanic = ["sanic", "sanic-testing>=24.6.0", "sanic[ext]>=24.6.0"]
 shell = ["ipython", "rich-click"]
-spanner = ["sqlalchemy-spanner>=1.7.0"]
+spanner = ["sqlalchemy-spanner>=1.11.0"]
 test = [
   "attrs",
   "cattrs",
@@ -196,7 +201,7 @@ test = [
   "pytest-asyncio>=0.23.8",
   "pytest-cov>=5.0.0",
   "pytest-databases[postgres,oracle,cockroachdb,bigquery,spanner]>=0.19.0 ; python_version < \"3.11\"",
-  "pytest-databases[embedded-postgres]>=0.20.0b3 ; python_version >= \"3.11\"",
+  "pytest-databases[embedded-postgres]>=0.22.0 ; python_version >= \"3.11\"",
   "pytest-lazy-fixtures>=1.1.1",
   "pytest-rerunfailures",
   "pytest-mock>=3.14.0",
@@ -235,7 +240,7 @@ sqlite = [{ include-group = "aiosqlite" }]
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "1.13.0b5"
+current_version = "1.13.0rc1"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to v{new_version}"
@@ -317,6 +322,7 @@ markers = [
   "cockroachdb_sync: SQLAlchemy CockroachDB (psycopg2) Tests",
   "cockroachdb_async: SQLAlchemy CockroachDB (asyncpg) Tests",
   "rustfs: S3-compatible RustFS object storage integration tests",
+  "benchmark: CodSpeed benchmark (see tests/benchmarks)",
 ]
 testpaths = ["tests", "docs"]
 
@@ -525,7 +531,6 @@ module = [
   "argon2",
   "argon2.*",
   "pgvector.*",
-  "pytest_databases.embedded.*",
 ]
 
 [[tool.mypy.overrides]]

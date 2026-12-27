@@ -8,11 +8,12 @@ from sqlalchemy.ext.mutable import MutableList
 from typing_extensions import TypeAlias
 
 from advanced_alchemy.exceptions import MissingDependencyError
-from advanced_alchemy.types.file_object._typing import PYDANTIC_INSTALLED, GetCoreSchemaHandler, core_schema
+from advanced_alchemy.types.file_object._typing import PYDANTIC_INSTALLED
 from advanced_alchemy.types.file_object.base import AsyncDataLike, DataLike, StorageBackend
 from advanced_alchemy.types.file_object.registry import storages
 
 if TYPE_CHECKING:
+    from advanced_alchemy.types.file_object._typing import GetCoreSchemaHandler, core_schema
     from advanced_alchemy.types.file_object.base import PathLike
 
 
@@ -430,6 +431,10 @@ class FileObject:
         """
         if not PYDANTIC_INSTALLED:
             raise MissingDependencyError(package="pydantic")
+        try:
+            from pydantic_core import core_schema  # pyright: ignore[reportMissingImports]
+        except ImportError as exc:
+            raise MissingDependencyError(package="pydantic") from exc
 
         def validate_from_dict(data: dict[str, Any]) -> "FileObject":
             backend_input = data.get("backend")

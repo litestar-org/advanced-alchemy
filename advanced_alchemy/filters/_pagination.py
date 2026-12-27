@@ -1,6 +1,7 @@
 """Pagination filters: limit/offset and keyset (cursor)."""
 
 import functools
+import threading
 from abc import ABC
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import ColumnElement, Integer, Select, and_, false, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
@@ -314,14 +316,15 @@ class CursorFilter(PaginationFilter):
         resolved = self._resolve(model)
         self._bound_model = model
         terms: list[ColumnElement[Any]] = []
-        effective: list[tuple[_ResolvedKey, bool, _NullsOrder]] = []
+        effective: list[tuple[_ResolvedKey, Any, bool, _NullsOrder]] = []
         for key in resolved:
             ascending = (key.sort_order == "asc") != self._backward
             nulls = key.nulls
             if self._backward and nulls is not None:
                 nulls = "last" if nulls == "first" else "first"
-            terms.append(ordering_term(key.column, descending=not ascending, nulls=nulls))
-            effective.append((key, ascending, nulls))
+            column = getattr(model, key.attr_key)
+            terms.append(ordering_term(column, descending=not ascending, nulls=nulls))
+            effective.append((key, column, ascending, nulls))
         select_stmt: Select[Any] = statement.order_by(None).order_by(*terms).limit(self.limit + 1).offset(None)
         if self._values is not None:
             predicate = self._keyset_predicate(effective, self._coerce_values(resolved))
@@ -358,7 +361,8 @@ class CursorFilter(PaginationFilter):
                 nulls = "last" if nulls == "first" else "first"
             effective.append((key.attr_key, ascending, nulls if nulls is not None else "first"))
         processors: list[Optional[Callable[[Any], Any]]] = [
-            key.column.type.bind_processor(_STORAGE_DIALECT) if key.enum_class is not None else None for key in resolved
+            getattr(model, key.attr_key).type.bind_processor(_STORAGE_DIALECT) if key.enum_class is not None else None
+            for key in resolved
         ]
 
         def compare(left: "Sequence[Any]", right: "Sequence[Any]") -> int:
@@ -484,12 +488,11 @@ class CursorFilter(PaginationFilter):
 
     @staticmethod
     def _keyset_predicate(
-        effective: "list[tuple[_ResolvedKey, bool, _NullsOrder]]", values: "tuple[Any, ...]"
+        effective: "list[tuple[_ResolvedKey, Any, bool, _NullsOrder]]", values: "tuple[Any, ...]"
     ) -> _KeysetTerm:
         """Build ``aoe(k1) AND (after(k1) OR (aoe(k2) AND (after(k2) OR ...)))`` for the effective order."""
         parts: list[tuple[_KeysetTerm, _KeysetTerm]] = []
-        for (key, ascending, nulls), value in zip(effective, values):
-            column = key.column
+        for (key, column, ascending, nulls), value in zip(effective, values):
             after: _KeysetTerm
             at_or_after: _KeysetTerm
             if value is None:
@@ -545,7 +548,6 @@ class CursorFilter(PaginationFilter):
 
 @dataclass(frozen=True)
 class _ResolvedKey:
-    column: Any
     attr_key: str
     sort_order: _SortOrder
     nulls: _NullsOrder
@@ -560,11 +562,13 @@ def _cursor_fingerprint(identities: "tuple[tuple[str, _SortOrder, _NullsOrder], 
     return order_fingerprint(identities)
 
 
-@functools.lru_cache(maxsize=512)
-def _resolve_cursor_keys(
+_CURSOR_KEYS_CACHE: "WeakKeyDictionary[Any, dict[tuple[tuple[str, _SortOrder, _NullsOrder], ...], tuple[_ResolvedKey, ...]]]" = WeakKeyDictionary()
+_CURSOR_KEYS_LOCK = threading.Lock()
+
+
+def _compute_cursor_keys(
     model: Any, identities: "tuple[tuple[str, _SortOrder, _NullsOrder], ...]"
 ) -> "tuple[_ResolvedKey, ...]":
-    """Resolve declared keys plus the primary-key tiebreaker once per model and ordering."""
     mapper = inspect(model).mapper
     resolved: list[_ResolvedKey] = []
     for name, sort_order, nulls in identities:
@@ -572,17 +576,42 @@ def _resolve_cursor_keys(
         if prop is None:
             msg = f"Cursor key {name!r} is not a column attribute of {mapper.class_.__name__}"
             raise ImproperConfigurationError(msg)
-        resolved.append(_resolved_key(model, prop, sort_order, nulls))
+        resolved.append(_resolved_key(prop, sort_order, nulls))
     declared = {key.attr_key for key in resolved}
     tiebreak_order: _SortOrder = identities[-1][1] if identities else "asc"
     for pk_column in mapper.primary_key:
         prop = mapper.get_property_by_column(pk_column)
         if prop.key not in declared:
-            resolved.append(_resolved_key(model, prop, tiebreak_order, None))
+            resolved.append(_resolved_key(prop, tiebreak_order, None))
     return tuple(resolved)
 
 
-def _resolved_key(model: Any, prop: Any, sort_order: _SortOrder, nulls: _NullsOrder) -> _ResolvedKey:
+def _resolve_cursor_keys(
+    model: Any, identities: "tuple[tuple[str, _SortOrder, _NullsOrder], ...]"
+) -> "tuple[_ResolvedKey, ...]":
+    """Resolve declared keys plus the primary-key tiebreaker once per model and ordering."""
+    try:
+        model_cache = _CURSOR_KEYS_CACHE.get(model)
+    except TypeError:
+        model_cache = None
+        can_cache = False
+    else:
+        can_cache = True
+        if model_cache is not None and (cached := model_cache.get(identities)) is not None:
+            return cached
+
+    resolved = _compute_cursor_keys(model, identities)
+    if can_cache:
+        with _CURSOR_KEYS_LOCK:
+            model_cache = _CURSOR_KEYS_CACHE.get(model)
+            if model_cache is None:
+                model_cache = {}
+                _CURSOR_KEYS_CACHE[model] = model_cache
+            model_cache[identities] = resolved
+    return resolved
+
+
+def _resolved_key(prop: Any, sort_order: _SortOrder, nulls: _NullsOrder) -> _ResolvedKey:
     column_obj = prop.columns[0]
     nullable = bool(getattr(column_obj, "nullable", True))
     column_type = getattr(column_obj, "type", None)
@@ -591,7 +620,6 @@ def _resolved_key(model: Any, prop: Any, sort_order: _SortOrder, nulls: _NullsOr
     if enum_class is None and python_type is not None and issubclass(python_type, Enum):
         enum_class = python_type
     return _ResolvedKey(
-        column=getattr(model, prop.key),
         attr_key=prop.key,
         sort_order=sort_order,
         nulls=(nulls or "last") if nullable else None,

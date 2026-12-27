@@ -1009,7 +1009,7 @@ def test_file_object_inspector_inspect_instance_no_state() -> None:
     instance = MagicMock()
     tracker = MagicMock()
     # Mock inspect to return None
-    with patch("advanced_alchemy._listeners.inspect", return_value=None):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=None):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should return early, no exception
 
@@ -1023,7 +1023,7 @@ def test_file_object_inspector_inspect_instance_no_mapper() -> None:
     mock_state = MagicMock()
     mock_state.mapper = None
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should return early
 
@@ -1045,7 +1045,7 @@ def test_file_object_inspector_inspect_instance_key_error() -> None:
     mock_mapper.column_attrs = {"file_col": mock_attr}
     mock_state.attrs = {}  # Empty attrs, will trigger KeyError
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
         # Should handle KeyError gracefully
 
@@ -1437,7 +1437,7 @@ def test_touch_updated_timestamp() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1636,7 +1636,7 @@ def test_file_object_inspector_skips_non_stored_object() -> None:
     non_stored_attr.expression.type = MagicMock()  # Not a StoredObject
     mock_mapper.column_attrs = {"name": non_stored_attr}
 
-    with patch("advanced_alchemy._listeners.inspect", return_value=mock_state):
+    with patch("advanced_alchemy._listeners._get_instance_state", return_value=mock_state):
         FileObjectInspector.inspect_instance(instance, tracker)
 
     # tracker should not have been called since no StoredObject columns
@@ -1694,7 +1694,7 @@ def test_before_flush_processes_new_dirty_deleted() -> None:
     with (
         patch("advanced_alchemy._listeners.get_file_tracker") as mock_get_tracker,
         patch.object(FileObjectInspector, "inspect_instance") as mock_inspect,
-        patch("advanced_alchemy._listeners.inspect", return_value=deleted_state),
+        patch("advanced_alchemy._listeners._get_instance_state", return_value=deleted_state),
     ):
         mock_tracker = MagicMock()
         mock_get_tracker.return_value = mock_tracker
@@ -1762,7 +1762,7 @@ def test_touch_updated_timestamp_with_column_changes() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1798,7 +1798,7 @@ def test_touch_updated_timestamp_skips_when_no_changes() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -1834,7 +1834,7 @@ def test_touch_updated_timestamp_skips_explicit_user_assignment() -> None:
     session.dirty = [instance]
     session.new = []
 
-    with patch("advanced_alchemy._listeners.inspect") as mock_inspect:
+    with patch("advanced_alchemy._listeners._get_instance_state") as mock_inspect:
         state = MagicMock()
         state.mapper.class_ = MagicMock()
         state.mapper.class_.updated_at = "exists"
@@ -2054,3 +2054,135 @@ async def test_obstore_backend_sign_narrows_store_and_coerces_sequence_to_list()
         signed_async = await s3_backend.sign_async(["a.txt", "b.txt"])
     assert signed_async == ["https://example.com/a", "https://example.com/b"]
     assert isinstance(signed_async, list)
+
+
+def test_listeners_avoid_option_engine_and_respect_engine_execution_options() -> None:
+    """Plain model commits must allocate zero OptionEngines and honor engine.execution_options."""
+    from sqlalchemy import Integer, String
+    from sqlalchemy.engine.base import OptionEngine
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    from advanced_alchemy._listeners import _FILE_TRACKER_KEY, SyncCacheListener, SyncFileObjectListener
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Plain(_Base):
+        __tablename__ = "plain_listener_item"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    engine = config.get_engine()
+    _Base.metadata.create_all(engine)
+
+    option_engine_inits = 0
+    orig_option_init = OptionEngine.__init__
+
+    def spy_option_init(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal option_engine_inits
+        option_engine_inits += 1
+        return orig_option_init(self, *args, **kwargs)
+
+    try:
+        with patch.object(OptionEngine, "__init__", spy_option_init):
+            with config.get_session() as session:
+                session.add(_Plain(id=1, name="alpha"))
+                session.commit()
+                assert _FILE_TRACKER_KEY not in session.info
+        assert option_engine_inits == 0
+
+        disabled_engine = engine.execution_options(enable_file_object_listener=False, enable_cache_listener=False)
+        with Session(disabled_engine) as session:
+            assert SyncFileObjectListener._is_listener_enabled(session) is False  # pyright: ignore[reportPrivateUsage]
+            assert SyncCacheListener._is_listener_enabled(session) is False  # pyright: ignore[reportPrivateUsage]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_async_listeners_allocate_zero_tasks_and_option_engines_on_plain_commit() -> None:
+    """Plain async model commits must not spawn idle asyncio tasks or allocate OptionEngines."""
+    from sqlalchemy import Integer, String
+    from sqlalchemy.engine.base import OptionEngine
+    from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+    from advanced_alchemy._listeners import (
+        _FILE_TRACKER_KEY,
+        _PENDING_ASYNC_TASKS_KEY,
+        _active_cache_operations,
+        _active_file_operations,
+    )
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Plain(_Base):
+        __tablename__ = "plain_async_listener_item"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    engine = config.get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(_Base.metadata.create_all)
+
+    option_engine_inits = 0
+    created_tasks = 0
+    orig_option_init = OptionEngine.__init__
+    orig_create_task = asyncio.create_task
+
+    def spy_option_init(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal option_engine_inits
+        option_engine_inits += 1
+        return orig_option_init(self, *args, **kwargs)
+
+    def spy_create_task(coro: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal created_tasks
+        created_tasks += 1
+        return orig_create_task(coro, *args, **kwargs)
+
+    try:
+        with (
+            patch.object(OptionEngine, "__init__", spy_option_init),
+            patch("advanced_alchemy._listeners.asyncio.create_task", side_effect=spy_create_task),
+        ):
+            async with config.get_session() as session:
+                session.add(_Plain(id=1, name="alpha"))
+                await session.commit()
+                assert _FILE_TRACKER_KEY not in session.info
+                assert _PENDING_ASYNC_TASKS_KEY not in session.info
+                assert created_tasks == 0
+
+                # Empty FileObjectSessionTracker must also skip task creation and pop synchronously
+                session.sync_session.info[_FILE_TRACKER_KEY] = FileObjectSessionTracker()
+                AsyncFileObjectListener.after_commit(session.sync_session)
+                assert _FILE_TRACKER_KEY not in session.sync_session.info
+                assert created_tasks == 0
+
+                session.sync_session.info[_FILE_TRACKER_KEY] = FileObjectSessionTracker()
+                AsyncFileObjectListener.after_rollback(session.sync_session)
+                assert _FILE_TRACKER_KEY not in session.sync_session.info
+                assert created_tasks == 0
+
+                # Non-empty tracker must pop _FILE_TRACKER_KEY synchronously before task runs
+                pending_tracker = FileObjectSessionTracker()
+                cast("Any", pending_tracker.pending_saves)["k"] = object()
+
+                async def _noop_commit() -> None:
+                    return None
+
+                with patch.object(pending_tracker, "commit_async", side_effect=_noop_commit):
+                    session.sync_session.info[_FILE_TRACKER_KEY] = pending_tracker
+                    AsyncFileObjectListener.after_commit(session.sync_session)
+                    assert _FILE_TRACKER_KEY not in session.sync_session.info
+                    assert created_tasks == 1
+                if _active_file_operations:
+                    await asyncio.gather(*list(_active_file_operations))
+        assert option_engine_inits == 0
+        assert len(_active_file_operations) == 0
+        assert len(_active_cache_operations) == 0
+    finally:
+        await engine.dispose()

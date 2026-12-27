@@ -1,4 +1,6 @@
-from typing import Any, TypeVar
+import threading
+import weakref
+from typing import Any, ClassVar, TypeVar, cast
 
 _T = TypeVar("_T")
 
@@ -6,8 +8,9 @@ _T = TypeVar("_T")
 class SingletonMeta(type):
     """Metaclass for singleton pattern."""
 
-    # We store instances keyed by the class type
     _instances: dict[type, object] = {}
+    _lock: ClassVar[threading.Lock] = threading.Lock()
+    _locks: ClassVar[weakref.WeakKeyDictionary[type, threading.RLock]] = weakref.WeakKeyDictionary()
 
     def __call__(cls: type[_T], *args: Any, **kwargs: Any) -> _T:
         """Call method for the singleton metaclass.
@@ -20,13 +23,21 @@ class SingletonMeta(type):
         Returns:
             The singleton instance of the class.
         """
-        # Use SingletonMeta._instances to access the class attribute
-        if cls not in SingletonMeta._instances:  # pyright: ignore[reportUnnecessaryContains]
-            # Create the instance using super().__call__ which calls the class's __new__ and __init__
-            instance = super().__call__(*args, **kwargs)  # type: ignore
-            SingletonMeta._instances[cls] = instance
+        cached = SingletonMeta._instances.get(cls)
+        if cached is not None:
+            return cast("_T", cached)
 
-        # Return the cached instance. We cast here because the dictionary stores `object`,
-        # but we know it's of type _T for the given cls key.
-        # Mypy might need an ignore here depending on configuration, but pyright should handle it.
-        return SingletonMeta._instances[cls]  # type: ignore[return-value]
+        with SingletonMeta._lock:
+            class_lock = SingletonMeta._locks.get(cls)
+            if class_lock is None:
+                class_lock = threading.RLock()
+                SingletonMeta._locks[cls] = class_lock
+
+        with class_lock:
+            instances = SingletonMeta._instances
+            cached = instances.get(cls)
+            if cached is not None:
+                return cast("_T", cached)
+            instance = super().__call__(*args, **kwargs)  # type: ignore[misc]
+            instances[cls] = instance
+            return cast("_T", instance)

@@ -9,14 +9,21 @@ import pytest
 from sqlalchemy import Engine, String
 from sqlalchemy import Enum as SQLAEnum
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from advanced_alchemy.base import UUIDBase
+from advanced_alchemy import base, mixins
 from advanced_alchemy.filters import InCollectionFilter, NotInCollectionFilter
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
 from advanced_alchemy.types import DateTimeUTC
 
 pytestmark = [pytest.mark.integration]
+
+_array_registry = base.create_registry()
+
+
+class _ArrayPredicateBase(mixins.UUIDPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
+    registry = _array_registry
+
 
 FIELDS = ("id", "num", "name", "day", "happened_at", "color")
 BASE_TIME = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
@@ -28,7 +35,7 @@ class ArrayPredicateColor(enum.Enum):
     BLUE = "blue"
 
 
-class ArrayPredicateItem(UUIDBase):
+class ArrayPredicateItem(_ArrayPredicateBase):
     __tablename__ = "array_predicate_item"
 
     num: Mapped[int]

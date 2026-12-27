@@ -1,44 +1,72 @@
 """Internal typing helpers for file_object, handling optional Pydantic integration."""
 
-from typing import Any, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-# Define a generic type variable for CoreSchema placeholder if needed
-CoreSchemaT = TypeVar("CoreSchemaT")
+from advanced_alchemy.typing import PYDANTIC_INSTALLED
 
-try:
-    # Attempt to import real Pydantic components
-    from pydantic import GetCoreSchemaHandler  # pyright: ignore
-    from pydantic_core import core_schema  # pyright: ignore
 
-    PYDANTIC_INSTALLED = True
+@runtime_checkable
+class _GetCoreSchemaHandlerStub(Protocol):
+    """Placeholder for Pydantic's GetCoreSchemaHandler."""
 
-except ImportError:
-    PYDANTIC_INSTALLED = False  # pyright: ignore
+    def __call__(self, source_type: Any) -> Any: ...
 
-    @runtime_checkable
-    class GetCoreSchemaHandler(Protocol):  # type: ignore[no-redef]
-        """Placeholder for Pydantic's GetCoreSchemaHandler."""
+    def __getattr__(self, item: str) -> Any:
+        return Any
 
-        def __call__(self, source_type: Any) -> Any: ...
 
-        def __getattr__(self, item: str) -> Any:  # Allow arbitrary attribute access
+class CoreSchemaModulePlaceholder:
+    """Placeholder for pydantic_core.core_schema module."""
+
+    CoreSchema = Any
+
+    def __getattr__(self, name: str) -> Any:
+        """Return a dummy function or type for any requested attribute."""
+
+        def dummy_schema_func(*args: Any, **kwargs: Any) -> Any:  # noqa: ARG001
             return Any
 
-    # Define a placeholder for core_schema module
-    class CoreSchemaModulePlaceholder:
-        """Placeholder for pydantic_core.core_schema module."""
+        return dummy_schema_func
 
-        # Define placeholder types/functions used in FileObject.__get_pydantic_core_schema__
-        CoreSchema = Any  # Placeholder for the CoreSchema type itself
 
-        def __getattr__(self, name: str) -> Any:
-            """Return a dummy function/type for any requested attribute."""
+if TYPE_CHECKING:
+    try:
+        from pydantic import GetCoreSchemaHandler  # pyright: ignore[reportMissingImports]
+        from pydantic_core import core_schema  # pyright: ignore[reportMissingImports]
+    except ImportError:
+        GetCoreSchemaHandler = _GetCoreSchemaHandlerStub  # type: ignore[misc,assignment]
+        core_schema = CoreSchemaModulePlaceholder()  # type: ignore[assignment]
+else:
 
-            def dummy_schema_func(*args: Any, **kwargs: Any) -> Any:  # noqa: ARG001
-                return Any
+    def __getattr__(name: str) -> Any:
+        if name == "GetCoreSchemaHandler":
+            if PYDANTIC_INSTALLED:
+                try:
+                    from pydantic import GetCoreSchemaHandler as RealGetCoreSchemaHandler
+                except ImportError:
+                    pass
+                else:
+                    globals()[name] = RealGetCoreSchemaHandler
+                    return RealGetCoreSchemaHandler
+            globals()[name] = _GetCoreSchemaHandlerStub
+            return _GetCoreSchemaHandlerStub
+        if name == "core_schema":
+            if PYDANTIC_INSTALLED:
+                try:
+                    from pydantic_core import core_schema as _real_core_schema
+                except ImportError:
+                    pass
+                else:
+                    globals()[name] = _real_core_schema
+                    return _real_core_schema
+            placeholder = CoreSchemaModulePlaceholder()
+            globals()[name] = placeholder
+            return placeholder
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
 
-            return dummy_schema_func
+    def __dir__() -> list[str]:
+        return sorted({*globals(), *__all__})
 
-    core_schema = CoreSchemaModulePlaceholder()  # type: ignore[assignment]
 
-__all__ = ("GetCoreSchemaHandler", "core_schema")
+__all__ = ("PYDANTIC_INSTALLED", "GetCoreSchemaHandler", "core_schema")

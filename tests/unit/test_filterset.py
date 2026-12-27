@@ -777,3 +777,23 @@ def test_filterset_subclass_plans_stay_isolated_and_empty_fast_path() -> None:
     assert ChildFilters(pageSize=20).to_statement_filters()
     with pytest.raises(ValueError, match="exceeds maximum allowed size 10"):
         ParentFilters(pageSize=20)
+
+
+def test_filterset_plan_and_path_caches_multithreaded_contention() -> None:
+    """Locked FilterSet plan and resolved-path weak caches stay consistent under concurrent reads/writes."""
+    import concurrent.futures
+
+    from advanced_alchemy.filters._filterset import _resolved_path  # pyright: ignore[reportPrivateUsage]
+
+    class ConcurrentCustomerFilters(FilterSet[Customer]):
+        filter_fields = {"name": {"eq"}, "orders.price": {"ge"}}
+
+    def _worker(_idx: int) -> bool:
+        plan = ConcurrentCustomerFilters._plan()  # pyright: ignore[reportPrivateUsage]
+        resolved = _resolved_path(Customer, "orders.price")
+        return bool(plan.specs) and resolved == "orders.price"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_worker, range(64)))
+
+    assert all(results)

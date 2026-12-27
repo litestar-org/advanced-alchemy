@@ -1,6 +1,7 @@
 # pyright: reportUnusedImport=false
 from __future__ import annotations
 
+import datetime as dt
 import importlib
 import os
 import subprocess
@@ -10,19 +11,19 @@ import uuid as uuid_module
 import warnings
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, create_engine
+from sqlalchemy import Column, String, Table, create_engine, select
 from sqlalchemy.dialects import mssql, oracle, postgresql
-from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, Session, load_only, mapped_column
 from sqlalchemy.schema import CreateTable
 
-from advanced_alchemy._typing import MSGSPEC_INSTALLED
-from advanced_alchemy.base import ModelProtocol, UUIDBase, create_registry, orm_registry
+from advanced_alchemy.base import BasicAttributes, ModelProtocol, UUIDBase, create_registry, model_to_dict, orm_registry
 from advanced_alchemy.mixins.sentinel import SentinelMixin
 from advanced_alchemy.repository import SQLAlchemySyncRepository
 from advanced_alchemy.types import JsonB
+from advanced_alchemy.typing import MSGSPEC_INSTALLED
 
 _MISSING = object()
 
@@ -555,3 +556,194 @@ def test_audit_columns_indexed_re_exports() -> None:
     from advanced_alchemy.mixins import AuditColumnsIndexed
 
     assert LitestarAuditColumnsIndexed is AuditColumnsIndexed
+
+
+def test_model_to_dict_invalidates_mapper_cache_on_add_property() -> None:
+    """Verify model_to_dict and to_dict include columns added via add_property and skip unloaded columns."""
+
+    class _LocalBase(DeclarativeBase):
+        pass
+
+    class _Item(BasicAttributes, _LocalBase):
+        __tablename__ = "base_cache_invalidation_item"
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+
+    initial = _Item(id=1, name="alpha")
+    assert model_to_dict(initial) == {"id": 1, "name": "alpha"}
+    assert initial.to_dict() == {"id": 1, "name": "alpha"}
+
+    extra_col: Column[str] = Column("extra", String(20))
+    _Item.__table__.append_column(extra_col)
+    _Item.__mapper__.add_property("extra", extra_col)
+
+    updated = _Item(id=2, name="beta", extra="tag")  # type: ignore[call-arg]
+    assert model_to_dict(updated) == {"id": 2, "name": "beta", "extra": "tag"}
+    assert updated.to_dict() == {"id": 2, "name": "beta", "extra": "tag"}
+
+    engine = create_engine("sqlite:///:memory:")
+    _LocalBase.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add(updated)
+            session.commit()
+        with Session(engine) as session:
+            loaded = session.scalars(select(_Item).options(load_only(_Item.id, _Item.name)).limit(1)).one()
+            dumped = model_to_dict(loaded)
+            assert set(dumped) == {"id", "name"}
+    finally:
+        engine.dispose()
+
+
+def test_registry_loads_pydantic_type_annotations_lazily() -> None:
+    """Verify orm_registry avoids importing pydantic upfront but resolves pydantic types once imported."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("pydantic") is None:
+        pytest.skip("pydantic not installed")
+
+    script = """
+import sys
+from sqlalchemy.orm import Mapped
+
+import advanced_alchemy.base as aa_base
+
+assert "pydantic" not in sys.modules
+
+from pydantic import EmailStr, Json
+from sqlalchemy import String
+from advanced_alchemy.types import JsonB
+
+class LazyPydanticModel(aa_base.UUIDBase):
+    __tablename__ = "test_lazy_pydantic_registry"
+    email: Mapped[EmailStr]
+    payload: Mapped[Json]
+
+assert isinstance(LazyPydanticModel.__table__.c.email.type, String)
+assert LazyPydanticModel.__table__.c.payload.type is JsonB
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_lazy_type_annotation_registry_resolves_pydantic_without_private_override() -> None:
+    """_LazyTypeAnnotationRegistry resolves Pydantic types via type_annotation_map without overriding _resolve_type."""
+    pydantic = pytest.importorskip("pydantic")
+    email_str_type = pydantic.EmailStr
+
+    reg = create_registry()
+    assert "_resolve_type" not in type(reg).__dict__
+
+    class _Base(DeclarativeBase):
+        registry = reg
+
+    email_annotation: Any = cast("Any", Mapped)[email_str_type]
+    contact_cls = type(
+        "_Contact",
+        (_Base,),
+        {
+            "__tablename__": "lazy_reg_contact",
+            "__annotations__": {"id": Mapped[int], "email": email_annotation},
+            "id": mapped_column(primary_key=True),
+        },
+    )
+
+    assert isinstance(contact_cls.__table__.c["email"].type, String)
+
+
+def test_touch_updated_timestamp_edge_cases_on_real_sqlite() -> None:
+    """Verify touch_updated_timestamp across MutableDict, flag_modified, deferred, merge, and relationship-only edits."""
+    from sqlalchemy import JSON, ForeignKey, Integer, event
+    from sqlalchemy.ext.mutable import MutableDict, MutableList
+    from sqlalchemy.orm import deferred, relationship
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from advanced_alchemy._listeners import touch_updated_timestamp
+    from advanced_alchemy.types import DateTimeUTC
+
+    class _Base(DeclarativeBase):
+        pass
+
+    class _Parent(_Base):
+        __tablename__ = "touch_parent"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        name: Mapped[str] = mapped_column(String(50))
+        bio: Mapped[str] = deferred(mapped_column(String(100), default="initial"))
+        meta: Mapped[dict[str, Any]] = mapped_column(MutableDict.as_mutable(JSON), default=dict)
+        tags: Mapped[list[str]] = mapped_column(MutableList.as_mutable(JSON), default=list)
+        raw_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+        updated_at: Mapped[dt.datetime] = mapped_column(
+            DateTimeUTC(timezone=True),
+            default=lambda: dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
+        )
+        children: Mapped[list[_Child]] = relationship(back_populates="parent")
+
+    class _Child(_Base):
+        __tablename__ = "touch_child"
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        parent_id: Mapped[int] = mapped_column(ForeignKey("touch_parent.id"))
+        parent: Mapped[_Parent] = relationship(back_populates="children")
+
+    engine = create_engine("sqlite:///:memory:")
+    _Base.metadata.create_all(engine)
+    event.listen(Session, "before_flush", touch_updated_timestamp)
+    initial_ts = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+    try:
+        with Session(engine) as session:
+            p = _Parent(id=1, name="a", bio="b", meta={"k": 1}, tags=["x"], raw_json={"r": 1}, updated_at=initial_ts)
+            session.add(p)
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 1. Relationship-only edit does not touch parent.updated_at
+            p.children.append(_Child(id=10))
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 2. No-op assign does not touch updated_at
+            p.name = "a"
+            session.commit()
+            assert p.updated_at == initial_ts
+
+            # 3. MutableDict in-place mutation touches updated_at
+            p.meta["k"] = 2
+            session.commit()
+            ts_after_dict = p.updated_at
+            assert ts_after_dict > initial_ts
+
+            # 4. MutableList in-place mutation touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            assert p.updated_at == initial_ts  # explicit updated_at preserved!
+
+            p.tags.append("y")
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 5. flag_modified touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            p.raw_json["r"] = 2
+            flag_modified(p, "raw_json")
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 6. Deferred column assignment touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            session.expire(p)
+            p.bio = "new-bio"
+            session.commit()
+            assert p.updated_at > initial_ts
+
+            # 7. session.merge touches updated_at
+            p.updated_at = initial_ts
+            session.commit()
+            merged = session.merge(_Parent(id=1, name="merged-name"))
+            session.commit()
+            assert merged.updated_at > initial_ts
+    finally:
+        event.remove(Session, "before_flush", touch_updated_timestamp)
+        engine.dispose()

@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 if TYPE_CHECKING:
     from litestar.types import Scope
@@ -6,12 +6,27 @@ if TYPE_CHECKING:
 
 __all__ = (
     "delete_aa_scope_state",
+    "get_aa_scope_namespace",
     "get_aa_scope_state",
     "get_async_session_bind",
+    "get_closed_session_scope_key",
     "set_aa_scope_state",
 )
 
 _SCOPE_NAMESPACE = "_aa_connection_state"
+_CLOSED_SESSION_KEY_PREFIX = "__aa_closed__:"
+
+
+def get_closed_session_scope_key(session_scope_key: str) -> str:
+    """Return the internal scope-state key used to watch a closed session for post-header reuse.
+
+    Args:
+        session_scope_key: The active session scope key.
+
+    Returns:
+        The corresponding closed-session tracking key.
+    """
+    return f"{_CLOSED_SESSION_KEY_PREFIX}{session_scope_key}"
 
 
 def get_async_session_bind(session: "AsyncSession") -> "Optional[Union[AsyncEngine, AsyncConnection]]":
@@ -29,27 +44,34 @@ def get_async_session_bind(session: "AsyncSession") -> "Optional[Union[AsyncEngi
     return session.bind
 
 
-def get_aa_scope_state(scope: "Scope", key: str, default: Any = None, pop: bool = False) -> Any:
-    """Get an internal value from connection scope state.
-
-    Note:
-        If called with a default value, this method behaves like to `dict.set_default()`, both setting the key in the
-        namespace to the default value, and returning it.
-
-        If called without a default value, the method behaves like `dict.get()`, returning ``None`` if the key does not
-        exist.
+def get_aa_scope_namespace(scope: "Scope") -> "Optional[dict[str, Any]]":
+    """Return the internal scope-state mapping when present without creating it.
 
     Args:
         scope: The connection scope.
-        key: Key to get from internal namespace in scope state.
-        default: Default value to return.
-        pop: Boolean flag dictating whether the value should be deleted from the state.
 
     Returns:
-        Value mapped to ``key`` in internal connection scope namespace.
+        The internal scope-state mapping, or ``None`` if absent.
     """
-    namespace = scope.setdefault(_SCOPE_NAMESPACE, {})  # type: ignore[misc]
-    return namespace.pop(key, default) if pop else namespace.get(key, default)  # pyright: ignore[reportUnknownVariableType,reportUnknownMemberType]
+    return cast("Optional[dict[str, Any]]", cast("dict[str, Any]", scope).get(_SCOPE_NAMESPACE))
+
+
+def get_aa_scope_state(scope: "Scope", key: str, default: Any = None, pop: bool = False) -> Any:
+    """Get an internal value from connection scope state without creating missing state.
+
+    Args:
+        scope: The connection scope.
+        key: Key to get from the internal namespace in scope state.
+        default: Default value to return when the namespace or key is absent.
+        pop: Whether to remove and return the value from the namespace.
+
+    Returns:
+        Value mapped to ``key`` in the internal connection scope namespace, or ``default``.
+    """
+    namespace = get_aa_scope_namespace(scope)
+    if not namespace:
+        return default
+    return namespace.pop(key, default) if pop else namespace.get(key, default)
 
 
 def set_aa_scope_state(scope: "Scope", key: str, value: Any) -> None:
@@ -64,10 +86,12 @@ def set_aa_scope_state(scope: "Scope", key: str, value: Any) -> None:
 
 
 def delete_aa_scope_state(scope: "Scope", key: str) -> None:
-    """Delete an internal value from connection scope state.
+    """Delete an internal value from connection scope state without creating missing state.
 
     Args:
         scope: The connection scope.
-        key: Key to set under internal namespace in scope state.
+        key: Key to delete from the internal namespace in scope state.
     """
-    del scope.setdefault(_SCOPE_NAMESPACE, {})[key]  # type: ignore[misc]
+    namespace = get_aa_scope_namespace(scope)
+    if namespace is not None:
+        namespace.pop(key, None)

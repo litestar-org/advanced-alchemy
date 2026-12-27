@@ -13,6 +13,7 @@ from advanced_alchemy.typing import PYOTP_INSTALLED
 @pytest.fixture(autouse=True)
 def _clear_encryption_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DEFAULT_ENCRYPTION_KEY_ENV, raising=False)
+    monkeypatch.delenv("SECRET_KEY", raising=False)
 
 
 def test_pyotp_installed_flag_is_bool() -> None:
@@ -170,3 +171,16 @@ def test_totp_secret_repr_keeps_explicit_default_key_env() -> None:
     col = TOTPSecret(key_env=DEFAULT_ENCRYPTION_KEY_ENV)
     assert f"key_env={DEFAULT_ENCRYPTION_KEY_ENV!r}" in repr(col)
     assert "key_env=" not in repr(TOTPSecret())
+
+
+@pytest.mark.skipif(not PYOTP_INSTALLED, reason="pyotp not installed")
+def test_totp_secret_secret_key_fallback_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    from advanced_alchemy.types import TOTPSecret
+
+    monkeypatch.setenv("SECRET_KEY", "totp-secret-fallback")
+    with pytest.raises(ImproperConfigurationError, match="requires an encryption key"):
+        TOTPSecret(issuer="ACME").mount_vault()
+
+    monkeypatch.setenv(DEFAULT_ENCRYPTION_KEY_ENV, "")
+    with pytest.raises(ImproperConfigurationError, match=DEFAULT_ENCRYPTION_KEY_ENV):
+        TOTPSecret(issuer="ACME").mount_vault()

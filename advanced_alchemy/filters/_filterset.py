@@ -1,6 +1,7 @@
 """Declarative query filters with inferred relationship loading."""
 
 import inspect as pyinspect
+import threading
 from collections.abc import Collection, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, Optional, Union, cast, get_type_hints
@@ -58,6 +59,7 @@ _STANDARD_PARAMETERS = {
     "search_string",
 }
 _RESOLVED_PATH_CACHE: "WeakKeyDictionary[type[Any], dict[str, str]]" = WeakKeyDictionary()
+_RESOLVED_PATH_LOCK = threading.Lock()
 
 
 class _FilterSetPlan:
@@ -113,6 +115,7 @@ class _FilterSetPlan:
 
 
 _PLAN_CACHE: "WeakKeyDictionary[type[Any], _FilterSetPlan]" = WeakKeyDictionary()
+_PLAN_CACHE_LOCK = threading.Lock()
 
 
 def _build_filter_specs(
@@ -259,10 +262,14 @@ class FilterSet(StatementFilter, Generic[ModelT]):
     @classmethod
     def _plan(cls) -> _FilterSetPlan:
         plan = _PLAN_CACHE.get(cls)
-        if plan is None:
-            plan = _FilterSetPlan(cls, cls._model(), cls.filter_config())
-            _PLAN_CACHE[cls] = plan
-        return plan
+        if plan is not None:
+            return plan
+        with _PLAN_CACHE_LOCK:
+            plan = _PLAN_CACHE.get(cls)
+            if plan is None:
+                plan = _FilterSetPlan(cls, cls._model(), cls.filter_config())
+                _PLAN_CACHE[cls] = plan
+            return plan
 
     @classmethod
     def filter_config(cls) -> "FilterConfig":
@@ -615,6 +622,10 @@ def _resolved_path(model: type[Any], path: str) -> str:
             msg = f"Unknown field {part!r} in {path!r}"
             raise ImproperConfigurationError(msg)
     result = ".".join(resolved)
-    model_cache = _RESOLVED_PATH_CACHE.setdefault(model, {})
-    model_cache[path] = result
+    with _RESOLVED_PATH_LOCK:
+        model_cache = _RESOLVED_PATH_CACHE.get(model)
+        if model_cache is None:
+            model_cache = {}
+            _RESOLVED_PATH_CACHE[model] = model_cache
+        model_cache[path] = result
     return result

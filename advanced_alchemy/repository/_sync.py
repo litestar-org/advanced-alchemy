@@ -31,6 +31,7 @@ from sqlalchemy import (
     any_,
     delete,
     inspect,
+    literal_column,
     or_,
     over,
     select,
@@ -48,7 +49,7 @@ from sqlalchemy.sql.dml import ReturningDelete, ReturningUpdate
 from sqlalchemy.sql.selectable import ForUpdateArg, ForUpdateParameter
 
 from advanced_alchemy._listeners import flush_pending_sync_listener_tasks
-from advanced_alchemy.base import model_to_dict
+from advanced_alchemy.base import _get_instance_state, model_to_dict  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.exceptions import (
     ErrorMessages,
     ImproperConfigurationError,
@@ -77,10 +78,18 @@ from advanced_alchemy.repository._util import (
     has_cursor_filter,
     has_offset_filter,
     pk_values_present,
+    record_routing_instance_group,
     snapshot_and_detach_relationships,
+    statement_can_yield_empty_page,
+    validate_routing_writer_group,
     was_attribute_set,
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType, T
+from advanced_alchemy.routing.context import bind_group_var, use_bind_group
+from advanced_alchemy.routing.session import (
+    RoutingSyncSession,
+    _get_routing_sync_session,  # pyright: ignore[reportPrivateUsage]
+)
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
 from advanced_alchemy.utils.deprecation import warn_deprecation
 from advanced_alchemy.utils.serialization import schema_dump
@@ -660,6 +669,10 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         self._prefer_any = any(self._dialect.name == engine_type for engine_type in self.prefer_any_dialects or ())
         self._cache_manager = cache_manager if cache_manager is not None else session.info.get("cache_manager")
         self._bind_group = bind_group
+        self._is_scoped_session = isinstance(self.session, scoped_session)
+        self._routing_session: Optional[RoutingSyncSession] = (
+            None if self._is_scoped_session else _get_routing_sync_session(self.session)
+        )
         self._pk_columns, self._pk_attr_names = get_primary_key_info(self.model_type)
 
     def _get_uniquify(self, uniquify: Optional[bool] = None) -> bool:
@@ -683,6 +696,62 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             The bind_group to use, or None if not set.
         """
         return bind_group if bind_group is not None else self._bind_group
+
+    def _get_routing_session(self) -> Optional[RoutingSyncSession]:
+        """Return the active ``RoutingSyncSession``, or ``None`` for standard sessions."""
+        if self._routing_session is not None:
+            return self._routing_session
+        if self._is_scoped_session:
+            return _get_routing_sync_session(self.session)
+        return None
+
+    def _bind_group_context(
+        self,
+        bind_group: Optional[str] = None,
+        *,
+        validate_writer: bool = False,
+    ) -> contextlib.AbstractContextManager[None]:
+        """Return a context manager routing session operations to ``bind_group`` when set."""
+        resolved = self._resolve_bind_group(bind_group)
+        if validate_writer:
+            routing_session = self._get_routing_session()
+            if routing_session is not None:
+                validate_routing_writer_group(routing_session, resolved)
+        return use_bind_group(resolved) if resolved else contextlib.nullcontext()
+
+    def _validate_routing_bind_group(self, bind_group: Optional[str] = None) -> Optional[str]:
+        """Validate that switching to ``bind_group`` will not flush unrelated pending session work."""
+        resolved = self._resolve_bind_group(bind_group)
+        routing_session = self._get_routing_session()
+        if routing_session is None:
+            return resolved or bind_group_var.get()
+        return validate_routing_writer_group(routing_session, resolved)
+
+    def _record_write_routing_bind_group(
+        self,
+        instances: Iterable[Any],
+        bind_group: Optional[str],
+    ) -> None:
+        routing_session = self._get_routing_session()
+        if routing_session is not None:
+            record_routing_instance_group(routing_session, instances, bind_group)
+
+    def _record_read_routing_bind_group(
+        self,
+        instances: Iterable[Any],
+        *,
+        bind_group: Optional[str] = None,
+        auto_expunge: Optional[bool] = None,
+    ) -> None:
+        routing_session = self._get_routing_session()
+        if routing_session is None:
+            return
+        expunge = self.auto_expunge if auto_expunge is None else auto_expunge
+        if expunge:
+            return
+        effective_bind_group = self._resolve_bind_group(bind_group) or bind_group_var.get()
+        if effective_bind_group and effective_bind_group != routing_session.routing_config.read_group:
+            record_routing_instance_group(routing_session, instances, effective_bind_group)
 
     def _queue_cache_invalidation(self, entity_id: Any, bind_group: Optional[str] = None) -> None:
         """Queue a cache invalidation for an entity.
@@ -806,17 +875,16 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The added instance.
         """
-        _ = bind_group  # Reserved for future multi-master routing
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        with wrap_sqlalchemy_exception(
-            error_messages=error_messages, dialect_name=self._dialect.name, wrap_exceptions=self.wrap_exceptions
-        ):
-            instance = self._attach_to_session(data)
-            self._flush_or_commit(auto_commit=auto_commit)
-            self._refresh(instance, auto_refresh=auto_refresh)
+        with self._wrap_exceptions(error_messages=error_messages):
+            effective_bind_group = self._validate_routing_bind_group(bind_group)
+            with self._bind_group_context(effective_bind_group):
+                instance = self._attach_to_session(data)
+                self._flush_or_commit(auto_commit=auto_commit)
+                self._refresh(instance, auto_refresh=auto_refresh)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -842,18 +910,15 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The added instances.
         """
-        _ = bind_group  # Reserved for future multi-master routing
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        with wrap_sqlalchemy_exception(
-            error_messages=error_messages, dialect_name=self._dialect.name, wrap_exceptions=self.wrap_exceptions
-        ):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             self.session.add_all(data)
             self._flush_or_commit(auto_commit=auto_commit)
-            for datum in data:
-                self._expunge(datum, auto_expunge=auto_expunge)
+            self._expunge_many(data, auto_expunge=auto_expunge)
             return data
 
     def delete(
@@ -898,7 +963,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             >>> deleted = await user_role_repo.delete((user_id, role_id))
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             instance = self.get(
                 item_id,
@@ -908,8 +974,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 uniquify=uniquify,
                 bind_group=bind_group,
             )
+            self._record_write_routing_bind_group((instance,), effective_bind_group)
             self.session.delete(instance)
-            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
@@ -976,8 +1043,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             ... )
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
-            resolved_bind_group = self._resolve_bind_group(bind_group)
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options, requires_unique = self._get_loader_options(load, uniquify)
             instances: List[ModelT] = []
@@ -991,6 +1058,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     execution_options=execution_options,
                     uniquify=uniquify,
                 )
+                self._record_write_routing_bind_group(instances, effective_bind_group)
                 for instance in instances:
                     self.session.delete(instance)
             elif id_attribute is None and self.has_composite_pk:
@@ -1011,10 +1079,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     uniquify=requires_unique,
                 )
             for instance in instances:
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
+                self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances
 
     def _build_composite_pk_filter(self, chunk: Sequence[tuple[Any, ...]]) -> ColumnElement[bool]:
@@ -1046,8 +1113,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     execution_options=execution_options,
                 ).returning(self.model_type)
                 returned_instances = list(self.session.scalars(returning_delete_stmt))
-                for instance in returned_instances:
-                    self._expunge(instance, auto_expunge=True)
+                self._expunge_many(returned_instances, auto_expunge=True)
                 instances.extend(returned_instances)
             else:
                 select_stmt: Select[Any] = self._get_base_stmt(
@@ -1100,8 +1166,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         ),
                     ),
                 )
-                for instance in returned_instances:
-                    self._expunge(instance, auto_expunge=True)
+                self._expunge_many(returned_instances, auto_expunge=True)
                 instances.extend(returned_instances)
             else:
                 select_stmt = cast(
@@ -1170,8 +1235,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             The deleted instances.
 
         """
-        with self._wrap_exceptions(error_messages=error_messages):
-            resolved_bind_group = self._resolve_bind_group(bind_group)
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options, _requires_unique = self._get_loader_options(load, uniquify)
             model_type = self.model_type
@@ -1189,6 +1254,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         **kwargs,
                     ),
                 )
+                self._record_write_routing_bind_group(instances, effective_bind_group)
                 for instance in instances:
                     self.session.delete(instance)
             else:
@@ -1201,8 +1267,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 statement = self._apply_filters(*filters, statement=statement, apply_pagination=False)
                 if self._supports_delete_returning(loader_options):
                     returned_instances = list(self.session.scalars(statement.returning(model_type)))
-                    for instance in returned_instances:
-                        self._expunge(instance, auto_expunge=True)
+                    self._expunge_many(returned_instances, auto_expunge=True)
                     instances.extend(returned_instances)
                 else:
                     instances.extend(
@@ -1224,10 +1289,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         raise RepositoryError(detail="Deleted count does not match fetched count. Rollback issued.")
 
             for instance in instances:
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
+                self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances
 
     def _fetch_many_by_ids(
@@ -1298,6 +1362,17 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 instances.extend(result.scalars())
         return instances
 
+    @staticmethod
+    def _get_exists_stmt(statement: Select[Any]) -> Select[Any]:
+        one: ColumnElement[int] = cast("ColumnElement[int]", literal_column("1"))
+        return (
+            statement.with_only_columns(one, maintain_column_froms=True)
+            .order_by(None)
+            .offset(None)
+            .fetch(None)
+            .limit(1)
+        )
+
     def exists(
         self,
         *filters: Union[StatementFilter, ColumnElement[bool]],
@@ -1328,15 +1403,21 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             error_messages=error_messages,
             default_messages=self.error_messages,
         )
-        existing = self.count(
-            *filters,
-            load=load,
-            execution_options=execution_options,
-            error_messages=error_messages,
-            bind_group=bind_group,
-            **kwargs,
-        )
-        return existing > 0
+        with self._wrap_exceptions(error_messages=error_messages):
+            execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
+            loader_options, _requires_unique = self._get_loader_options(load, uniquify)
+            statement = self._get_base_stmt(
+                statement=self.statement,
+                loader_options=loader_options,
+                execution_options=execution_options,
+            )
+            statement = self._apply_filters(*filters, apply_pagination=False, statement=statement)
+            statement = self._filter_select_by_kwargs(statement, kwargs)
+            results = self._execute(
+                statement=self._get_exists_stmt(statement=statement),
+                uniquify=False,
+            )
+            return results.first() is not None
 
     @staticmethod
     def _get_base_stmt(
@@ -1402,8 +1483,6 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             loader_options=loader_options,
             execution_options=execution_options,
         )
-        if execution_options:
-            statement = statement.execution_options(**execution_options)
         if supports_returning and statement_type != "select":
             statement = cast("ReturningDelete[tuple[ModelT]]", statement.returning(model_type))  # type: ignore[union-attr,assignment]  # pyright: ignore[reportUnknownLambdaType,reportUnknownMemberType,reportAttributeAccessIssue,reportUnknownVariableType]
         use_in = not self._prefer_any or not can_bind_as_array(id_chunk, id_attribute.type)
@@ -1447,6 +1526,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 )
             ).scalar_one_or_none()
             instance = self.check_not_found(instance)
+            self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -1533,8 +1613,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
             instances = list(result.scalars())
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return cast("List[ModelT]", instances)
 
     def _get_many_cached_creator(
@@ -1749,7 +1829,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             resolved_id_attribute = resolved_id_attribute.key
 
         cache_manager = self._cache_manager
-        resolved_bind_group = self._resolve_bind_group(bind_group)
+        resolved_bind_group = self._resolve_bind_group(bind_group) or bind_group_var.get()
 
         if (
             use_cache
@@ -1902,6 +1982,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 )
             ).scalar_one_or_none()
             instance = self.check_not_found(instance)
+            self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
             self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -1958,6 +2039,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 ).scalar_one_or_none(),
             )
             if instance:
+                self._record_read_routing_bind_group((instance,), bind_group=bind_group, auto_expunge=auto_expunge)
                 self._expunge(instance, auto_expunge=auto_expunge)
             return instance
 
@@ -2007,7 +2089,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             When using match_fields and actual model values differ from ``kwargs``, the
             model value will be updated.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if match_fields := self._get_match_fields(match_fields=match_fields):
                 match_filter = {
                     field_name: kwargs.get(field_name)
@@ -2041,9 +2124,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                         setattr(existing, field_name, new_field_value)
                 existing = self._attach_to_session(existing, strategy="merge")
-                self._queue_cache_invalidation(
-                    self.get_primary_key_value(existing), self._resolve_bind_group(bind_group)
-                )
+                self._record_write_routing_bind_group((existing,), effective_bind_group)
+                self._queue_cache_invalidation(self.get_primary_key_value(existing), effective_bind_group)
                 self._flush_or_commit(auto_commit=auto_commit)
                 self._refresh(
                     existing,
@@ -2097,7 +2179,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             When using match_fields and actual model values differ from ``kwargs``, the
             model value will be updated.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if match_fields := self._get_match_fields(match_fields=match_fields):
                 match_filter = {
                     field_name: kwargs.get(field_name)
@@ -2121,7 +2204,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     updated = True
                     setattr(existing, field_name, new_field_value)
             existing = self._attach_to_session(existing, strategy="merge")
-            self._queue_cache_invalidation(self.get_primary_key_value(existing), self._resolve_bind_group(bind_group))
+            self._record_write_routing_bind_group((existing,), effective_bind_group)
+            self._queue_cache_invalidation(self.get_primary_key_value(existing), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 existing,
@@ -2219,7 +2303,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The updated instance.
         """
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             if id_attribute is None and self.has_composite_pk:
                 item_id = self.get_primary_key_value(data)
                 lookup_attr_names: set[str] = set(self._pk_attr_names)
@@ -2267,8 +2352,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     )
 
             instance = self._attach_to_session(existing_instance, strategy="merge")
+            self._record_write_routing_bind_group((instance,), effective_bind_group)
 
-            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 instance,
@@ -2387,18 +2473,24 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             The updated instances.
         """
         supports_updated_at = hasattr(self.model_type, "updated_at")
+        now: Optional[dt.datetime] = None
         data_to_update: List[dict[str, Any]] = []
         for v in data:
             update_payload = model_to_dict(v) if hasattr(v, "__mapper__") else schema_dump(cast("dict[str, Any]", v))
 
             if supports_updated_at and (update_payload.get("updated_at") is None):
-                update_payload["updated_at"] = dt.datetime.now(dt.timezone.utc)
+                if now is None:
+                    now = dt.datetime.now(dt.timezone.utc)
+                update_payload["updated_at"] = now
             data_to_update.append(update_payload)
-        with self._wrap_exceptions(error_messages=error_messages):
-            resolved_bind_group = self._resolve_bind_group(bind_group)
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             execution_options = self._get_execution_options(execution_options, bind_group=bind_group)
             loader_options = self._get_loader_options(load, uniquify)[0]
             supports_returning = self._dialect.update_executemany_returning and self._dialect.name != "oracle"
+            if supports_returning:
+                execution_options = dict(execution_options)
+                execution_options.setdefault("populate_existing", True)
             statement = self._get_update_many_statement(
                 self.model_type,
                 supports_returning,
@@ -2413,47 +2505,61 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         execution_options=execution_options,
                     ),
                 )
+                self._record_write_routing_bind_group(instances, effective_bind_group)
                 for instance in instances:
-                    self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
+                    self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
                 self._flush_or_commit(auto_commit=auto_commit)
-                for instance in instances:
-                    self._expunge(instance, auto_expunge=auto_expunge)
+                self._expunge_many(instances, auto_expunge=auto_expunge)
                 return instances
             self.session.execute(statement, data_to_update, execution_options=execution_options)
             if self.has_composite_pk:
                 for item in data_to_update:
                     pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
-                    self._queue_cache_invalidation(pk_tuple, resolved_bind_group)
+                    self._queue_cache_invalidation(pk_tuple, effective_bind_group)
             else:
                 for item in data_to_update:
-                    self._queue_cache_invalidation(item[self.id_attribute], resolved_bind_group)
+                    self._queue_cache_invalidation(item[self.id_attribute], effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
 
+            updated_instances: List[ModelT] = []
             if self.has_composite_pk:
-                pk_filters: List[ColumnElement[bool]] = []
-                for item in data_to_update:
-                    pk_tuple = tuple(item[attr] for attr in self._pk_attr_names)
-                    pk_filters.append(and_(*[col == val for col, val in zip(self._pk_columns, pk_tuple)]))
-                updated_instances = self.get_many(
-                    or_(*pk_filters),
-                    load=loader_options,
-                    execution_options=execution_options,
-                    uniquify=uniquify,
-                    use_cache=False,
-                    bind_group=bind_group,
-                )
+                base_chunk_size = self._get_insertmanyvalues_max_parameters(None)
+                effective_chunk_size = max(1, base_chunk_size // len(self._pk_columns))
+                pk_tuples = [tuple(item[attr] for attr in self._pk_attr_names) for item in data_to_update]
+                for idx in range(0, len(pk_tuples), effective_chunk_size):
+                    chunk = pk_tuples[idx : min(idx + effective_chunk_size, len(pk_tuples))]
+                    updated_instances.extend(
+                        self.get_many(
+                            self._build_composite_pk_filter(chunk),
+                            load=loader_options,
+                            execution_options=execution_options,
+                            uniquify=uniquify,
+                            use_cache=False,
+                            bind_group=effective_bind_group,
+                        )
+                    )
             else:
                 updated_ids: List[Any] = [item[self.id_attribute] for item in data_to_update]
-                updated_instances = self.get_many(
-                    getattr(self.model_type, self.id_attribute).in_(updated_ids),
-                    load=loader_options,
-                    execution_options=execution_options,
-                    uniquify=uniquify,
-                    use_cache=False,
-                    bind_group=bind_group,
+                id_attr = get_instrumented_attr(self.model_type, self.id_attribute)
+                use_any = self._prefer_any and can_bind_as_array(updated_ids, id_attr.type)
+                effective_chunk_size = (
+                    len(updated_ids) + 1 if use_any else self._get_insertmanyvalues_max_parameters(None)
                 )
-            for instance in updated_instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+                for idx in range(0, len(updated_ids), effective_chunk_size):
+                    chunk_ids = updated_ids[idx : min(idx + effective_chunk_size, len(updated_ids))]
+                    predicate = any_(chunk_ids) == id_attr if use_any else id_attr.in_(chunk_ids)  # type: ignore[arg-type]
+                    updated_instances.extend(
+                        self.get_many(
+                            predicate,
+                            load=loader_options,
+                            execution_options=execution_options,
+                            uniquify=uniquify,
+                            use_cache=False,
+                            bind_group=effective_bind_group,
+                        )
+                    )
+            self._record_write_routing_bind_group(updated_instances, effective_bind_group)
+            self._expunge_many(updated_instances, auto_expunge=auto_expunge)
             return updated_instances
 
     def _get_update_many_statement(
@@ -2544,7 +2650,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
         model_name = cast("str", self.model_type.__tablename__)  # type: ignore[attr-defined]
         version_token = cache_manager.get_model_version_sync(model_name)
-        resolved_bind_group = self._resolve_bind_group(bind_group)
+        resolved_bind_group = self._resolve_bind_group(bind_group) or bind_group_var.get()
         cache_key = _build_cache_key(
             model_name=model_name,
             version_token=version_token,
@@ -2610,18 +2716,26 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             or committing. We skip expunge for objects that are already detached or
             marked for deletion to avoid InvalidRequestError.
         """
-        if auto_expunge is None:
-            auto_expunge = self.auto_expunge
-
-        if not auto_expunge:
+        if not (self.auto_expunge if auto_expunge is None else auto_expunge):
             return
 
-        state = inspect(instance)
+        state = _get_instance_state(instance)
         if state is not None and (state.deleted or state.detached):
             return
 
         self.session.expunge(instance)
-        return
+
+    def _expunge_many(self, instances: "Iterable[ModelT]", auto_expunge: "Optional[bool]") -> None:
+        """Remove instances from the session when ``auto_expunge`` is enabled."""
+        if not (self.auto_expunge if auto_expunge is None else auto_expunge):
+            return
+
+        expunge = self.session.expunge
+        for instance in instances:
+            state = _get_instance_state(instance)
+            if state is not None and (state.deleted or state.detached):
+                continue
+            expunge(instance)
 
     def _flush_or_commit(self, auto_commit: Optional[bool]) -> None:
         if auto_commit is None:
@@ -2702,25 +2816,23 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 statement.add_columns(over(sql_func.count())),
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
-            count: int = 0
-            instances: List[ModelT] = []
-            for i, row in enumerate(result):
-                row_values = tuple(row)
-                instance = cast("ModelT", row_values[0])
-                self._expunge(instance, auto_expunge=auto_expunge)
-                instances.append(instance)
-                if i == 0:
-                    count = int(row_values[1])
-            if not instances and has_offset_filter(filters):
-                # an empty page has no row to carry the window count, so count the filtered rows separately
-                count_result = self.session.execute(
-                    self._get_count_stmt(
-                        statement,
-                        loader_options=loader_options,
-                        execution_options=execution_options,
-                    ),
-                )
-                count = int(count_result.scalar_one())
+            rows = cast("Sequence[tuple[ModelT, int]]", result.all())
+            if not rows:
+                count = 0
+                if has_offset_filter(filters) or statement_can_yield_empty_page(statement):
+                    count_result = self.session.execute(
+                        self._get_count_stmt(
+                            statement,
+                            loader_options=loader_options,
+                            execution_options=execution_options,
+                        ),
+                    )
+                    count = int(count_result.scalar_one())
+                return [], count
+            count = int(rows[0][1])
+            instances = [row[0] for row in rows]
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
             return instances, count
 
     def _get_many_and_count_basic(
@@ -2789,11 +2901,10 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 statement,
                 uniquify=self._get_uniquify(requires_unique or uniquify),
             )
-            instances: List[ModelT] = []
-            for (instance,) in result:
-                self._expunge(instance, auto_expunge=auto_expunge)
-                instances.append(instance)
-            return instances, count
+            instances = list(result.scalars())
+            self._record_read_routing_bind_group(instances, bind_group=bind_group, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
+            return cast("List[ModelT]", instances), count
 
     @staticmethod
     def _get_count_stmt(
@@ -2805,6 +2916,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True)
             .limit(None)
             .offset(None)
+            .fetch(None)
             .order_by(None)
         )
 
@@ -2852,6 +2964,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         Returns:
             The updated or created instance.
         """
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
         if match_fields := self._get_match_fields(match_fields=match_fields):
             match_filter = {
                 field_name: getattr(data, field_name, None)
@@ -2865,29 +2978,31 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         else:
             exclude_cols = set(self._pk_attr_names) if self.has_composite_pk else {self.id_attribute}
             match_filter = model_to_dict(data, exclude=exclude_cols)
-        existing = self.get_one_or_none(
-            load=load,
-            execution_options=execution_options,
-            uniquify=uniquify,
-            bind_group=bind_group,
-            **match_filter,
-        )
-        if not existing:
-            return self.add(
-                data,
-                auto_commit=auto_commit,
-                auto_expunge=auto_expunge,
-                auto_refresh=auto_refresh,
+        with self._bind_group_context(effective_bind_group):
+            existing = self.get_one_or_none(
+                load=load,
+                execution_options=execution_options,
+                uniquify=uniquify,
                 bind_group=bind_group,
+                **match_filter,
             )
-        with self._wrap_exceptions(error_messages=error_messages):
+            if not existing:
+                return self.add(
+                    data,
+                    auto_commit=auto_commit,
+                    auto_expunge=auto_expunge,
+                    auto_refresh=auto_refresh,
+                    bind_group=bind_group,
+                )
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             exclude_cols = set(self._pk_attr_names) if self.has_composite_pk else {self.id_attribute}
             for field_name, new_field_value in model_to_dict(data, exclude=exclude_cols).items():
                 field = getattr(existing, field_name, MISSING)
                 if field is not MISSING and not compare_values(field, new_field_value):  # pragma: no cover
                     setattr(existing, field_name, new_field_value)
             instance = self._attach_to_session(existing, strategy="merge")
-            self._queue_cache_invalidation(self.get_primary_key_value(instance), self._resolve_bind_group(bind_group))
+            self._record_write_routing_bind_group((instance,), effective_bind_group)
+            self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
             self._refresh(
                 instance,
@@ -2959,6 +3074,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         """
         if not data:
             return []
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
         error_messages = self._get_error_messages(
             error_messages=error_messages,
             default_messages=self.error_messages,
@@ -2967,9 +3083,11 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         if resolved_match_fields is None:
             resolved_match_fields = list(self._pk_attr_names) if self.has_composite_pk else [self.id_attribute]
 
+        attr_to_col_key, _col_key_to_attr = self._get_upsert_column_maps()
+        match_row_keys = [attr_to_col_key.get(field, field) for field in resolved_match_fields]
         strategy = resolve_upsert_strategy(
             cast("Table", self.model_type.__table__),
-            tuple(sorted(resolved_match_fields)),
+            tuple(sorted(match_row_keys)),
             self._dialect,
         )
 
@@ -2991,7 +3109,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 bind_group=bind_group,
             )
 
-        with self._wrap_exceptions(error_messages=error_messages):
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             update_columns = self._resolve_upsert_update_columns(data, strategy)
             input_rows: Optional[List[dict[str, Any]]] = None
             if update_columns is not None:
@@ -3002,7 +3120,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             if (
                 update_columns is None
                 or input_rows is None
-                or self._rows_require_fallback_upsert(input_rows, strategy, resolved_match_fields)
+                or self._rows_require_fallback_upsert(
+                    input_rows,
+                    strategy,
+                    resolved_match_fields,
+                    row_keys=match_row_keys,
+                )
             ):
                 return self._upsert_many_fallback(
                     data=data,
@@ -3015,29 +3138,29 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     uniquify=uniquify,
                     bind_group=bind_group,
                 )
-            resolved_bind_group = self._resolve_bind_group(bind_group)
             execution_options = dict(self._get_execution_options(execution_options, bind_group=bind_group) or {})
             execution_options["populate_existing"] = True
             instances = self._upsert_many_native(
                 input_rows=input_rows,
                 strategy=strategy,
                 match_fields=resolved_match_fields,
+                match_row_keys=match_row_keys,
                 update_columns=update_columns,
                 load=load,
                 execution_options=execution_options,
                 uniquify=uniquify,
-                bind_group=bind_group,
+                bind_group=effective_bind_group,
                 chunk_size=chunk_size,
             )
             for datum, instance in zip(data, instances):
                 if datum is not instance:
                     for pk_attr in self._pk_attr_names:
                         setattr(datum, pk_attr, getattr(instance, pk_attr))
+            self._record_write_routing_bind_group(instances, effective_bind_group)
             for instance in instances:
-                self._queue_cache_invalidation(self.get_primary_key_value(instance), resolved_bind_group)
+                self._queue_cache_invalidation(self.get_primary_key_value(instance), effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
         return instances
 
     def _upsert_many_fallback(
@@ -3060,7 +3183,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         match_rows = [{field_name: getattr(datum, field_name) for field_name in match_fields} for datum in data]
         queryable_rows = [row for row in match_rows if all(value is not None for value in row.values())]
 
-        with self._wrap_exceptions(error_messages=error_messages):
+        effective_bind_group = self._validate_routing_bind_group(bind_group)
+        with self._wrap_exceptions(error_messages=error_messages), self._bind_group_context(effective_bind_group):
             existing_objs = (
                 self.get_many(
                     self._build_upsert_match_filter(queryable_rows, match_fields),
@@ -3073,6 +3197,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 if queryable_rows
                 else []
             )
+            self._record_write_routing_bind_group(existing_objs, effective_bind_group)
             existing_ids = self._get_object_ids(existing_objs=existing_objs)
             hashable_existing_ids: set[PrimaryKeyType] = set()
             unhashable_existing_ids: List[PrimaryKeyType] = []
@@ -3113,9 +3238,9 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                         bind_group=bind_group,
                     ),
                 )
+            self._record_write_routing_bind_group(instances, effective_bind_group)
             self._flush_or_commit(auto_commit=auto_commit)
-            for instance in instances:
-                self._expunge(instance, auto_expunge=auto_expunge)
+            self._expunge_many(instances, auto_expunge=auto_expunge)
         return instances
 
     def _upsert_many_native(
@@ -3124,6 +3249,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         input_rows: List[dict[str, Any]],
         strategy: UpsertStrategy,
         match_fields: List[str],
+        match_row_keys: Optional[List[str]] = None,
         update_columns: List[str],
         load: Optional[LoadSpec],
         execution_options: Optional[dict[str, Any]],
@@ -3144,6 +3270,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             return []
         table = cast("Table", self.model_type.__table__)
         conflict_columns = list(strategy.conflict_columns)
+        resolved_row_keys = match_fields if match_row_keys is None else match_row_keys
         rows_per_chunk = self._get_upsert_chunk_size(len(input_rows[0]), chunk_size)
         loader_options = self._get_loader_options(load, uniquify)[0]
 
@@ -3166,13 +3293,19 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                     self._fetch_upserted_chunk(
                         row_chunk=row_chunk,
                         match_fields=match_fields,
+                        match_row_keys=resolved_row_keys,
                         load=load,
                         execution_options=execution_options,
                         uniquify=uniquify,
                         bind_group=bind_group,
                     )
                 )
-        ordered_instances = self._order_upsert_results(instances, input_rows, match_fields)
+        ordered_instances = self._order_upsert_results(
+            instances,
+            input_rows,
+            match_fields,
+            row_keys=resolved_row_keys,
+        )
         if len(ordered_instances) != len(input_rows):
             msg = (
                 "upsert_many could not hydrate one result per input row; "
@@ -3205,6 +3338,8 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
                 update_columns=update_columns,
                 dialect_name=strategy.dialect_name,
             )
+            if execution_options:
+                merge_statement = merge_statement.execution_options(**execution_options)
             self.session.execute(
                 merge_statement,
                 execution_options=execution_options or {},
@@ -3230,8 +3365,12 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
             returning_statement = statement.returning(self.model_type)
             if loader_options:
                 returning_statement = returning_statement.options(*loader_options)
+            if execution_options:
+                returning_statement = returning_statement.execution_options(**execution_options)
             returned_rows = self.session.scalars(returning_statement, execution_options=execution_options or {})
             return list(returned_rows)
+        if execution_options:
+            statement = statement.execution_options(**execution_options)
         self.session.execute(statement, execution_options=execution_options or {})
         return None
 
@@ -3240,13 +3379,14 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
         *,
         row_chunk: List[dict[str, Any]],
         match_fields: List[str],
+        match_row_keys: Optional[List[str]] = None,
         load: Optional[LoadSpec],
         execution_options: Optional[dict[str, Any]],
         uniquify: Optional[bool] = None,
         bind_group: Optional[str],
     ) -> List[ModelT]:
         """Re-SELECT chunk rows after a no-RETURNING native upsert."""
-        match_filters = [self._build_upsert_match_filter(row_chunk, match_fields)]
+        match_filters = [self._build_upsert_match_filter(row_chunk, match_fields, row_keys=match_row_keys)]
         selected_rows = self.get_many(
             *match_filters,
             load=load,
@@ -3363,7 +3503,7 @@ class SQLAlchemySyncRepository(FilterableRepository[ModelT], SQLAlchemySyncRepos
 
         model_name = cast("str", self.model_type.__tablename__)  # type: ignore[attr-defined]
         version_token = cache_manager.get_model_version_sync(model_name)
-        resolved_bind_group = self._resolve_bind_group(bind_group)
+        resolved_bind_group = self._resolve_bind_group(bind_group) or bind_group_var.get()
         cache_key = _build_cache_key(
             model_name=model_name,
             version_token=version_token,
@@ -3733,10 +3873,8 @@ class SQLAlchemySyncQueryRepository:
             dialect_name=self._dialect.name,
             wrap_exceptions=self.wrap_exceptions,
         ):
-            statement = statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True).order_by(
-                None,
-            )
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
+            statement = self._get_count_stmt(statement)
             execution_options = {"bind_group": bind_group} if bind_group else None
             results = self.execute(statement, execution_options=execution_options)
             return results.scalar_one()  # type: ignore
@@ -3813,10 +3951,12 @@ class SQLAlchemySyncQueryRepository:
             dialect_name=self._dialect.name,
             wrap_exceptions=self.wrap_exceptions,
         ):
-            statement = statement.add_columns(over(sql_func.count(text("1"))))
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
             execution_options = {"bind_group": bind_group} if bind_group else None
-            result = self.execute(statement, execution_options=execution_options)
+            result = self.execute(
+                statement.add_columns(over(sql_func.count(text("1")))),
+                execution_options=execution_options,
+            )
             count: int = 0
             instances: List[Row[Any]] = []
             for i, row in enumerate(result):
@@ -3824,11 +3964,23 @@ class SQLAlchemySyncQueryRepository:
                 instances.append(cast("Row[Any]", row_values[0]))
                 if i == 0:
                     count = int(row_values[1])
+            if not instances and statement_can_yield_empty_page(statement):
+                count_result = self.execute(
+                    self._get_count_stmt(statement),
+                    execution_options=execution_options,
+                )
+                count = int(count_result.scalar_one())
             return instances, count
 
     @staticmethod
     def _get_count_stmt(statement: Select[Any]) -> Select[Any]:
-        return statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True).order_by(None)  # pyright: ignore[reportUnknownVariable]
+        return (
+            statement.with_only_columns(sql_func.count(text("1")), maintain_column_froms=True)
+            .limit(None)
+            .offset(None)
+            .fetch(None)
+            .order_by(None)
+        )
 
     def _get_many_and_count_basic(
         self,
@@ -3854,10 +4006,13 @@ class SQLAlchemySyncQueryRepository:
         ):
             statement = self._filter_statement_by_kwargs(statement, **kwargs)
             execution_options = {"bind_group": bind_group} if bind_group else None
-            count_result = self.session.execute(
-                self._get_count_stmt(statement), execution_options=execution_options or {}
+            count_result = self.execute(
+                self._get_count_stmt(statement),
+                execution_options=execution_options,
             )
             count = int(count_result.scalar_one())
+            if count == 0:
+                return [], 0
             result = self.execute(statement, execution_options=execution_options)
             instances: List[Row[Any]] = []
             for (instance,) in result:
@@ -3951,4 +4106,6 @@ class SQLAlchemySyncQueryRepository:
         ],
         execution_options: Optional[dict[str, Any]] = None,
     ) -> Result[Any]:
+        if execution_options:
+            statement = statement.execution_options(**execution_options)
         return self.session.execute(statement, execution_options=execution_options or {})

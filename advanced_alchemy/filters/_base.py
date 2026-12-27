@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Final, Literal, Optional, Union, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Delete, Integer, Select, Update, case, inspect, literal_column
+from sqlalchemy import ColumnElement, Delete, Integer, Select, TypeDecorator, Update, case, inspect, literal_column
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql import operators as op
@@ -16,6 +16,7 @@ from sqlalchemy.sql.elements import UnaryExpression
 from typing_extensions import TypeAlias, TypeVar
 
 from advanced_alchemy.base import ModelProtocol
+from advanced_alchemy.types.guid import GUID
 
 if TYPE_CHECKING:
     FilterFieldName: TypeAlias = Union[str, ColumnElement[Any], InstrumentedAttribute[Any]]
@@ -81,18 +82,24 @@ def can_bind_as_array(values: Iterable[Any], field_type: Any = None) -> bool:
     """
     expected_python_type: Any = None
     if field_type is not None:
+        if isinstance(field_type, TypeDecorator) and not (
+            isinstance(field_type, GUID) and type(field_type).process_bind_param is GUID.process_bind_param
+        ):
+            return False
         try:
             expected_python_type = getattr(field_type, "python_type", None)
         except (AttributeError, NotImplementedError):
             return False
+    has_non_none = False
     for value in values:
         if value is None:
             continue
+        has_non_none = True
         if type(value) not in ARRAY_BIND_SAFE_TYPES:
             return False
         if expected_python_type is not None and not isinstance(value, expected_python_type):
             return False
-    return True
+    return has_non_none
 
 
 class StatementFilter(ABC):

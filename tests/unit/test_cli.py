@@ -1023,17 +1023,22 @@ invalid_list = ["not_a_config"]
 
 
 @pytest.mark.parametrize(
-    ("extension_module", "blocked_top_level"),
+    ("extension_module", "blocked_top_level", "attrs_to_resolve"),
     [
-        ("advanced_alchemy.extensions.fastapi", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.sanic", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.starlette", ("click", "rich_click", "rich")),
-        ("advanced_alchemy.extensions.flask", ("rich_click", "rich")),
+        (
+            "advanced_alchemy.extensions.fastapi",
+            ("click", "rich_click", "rich"),
+            ("AdvancedAlchemy", "SQLAlchemyAsyncConfig", "get_database_migration_plugin", "providers"),
+        ),
+        ("advanced_alchemy.extensions.sanic", ("click", "rich_click", "rich"), ()),
+        ("advanced_alchemy.extensions.starlette", ("click", "rich_click", "rich"), ()),
+        ("advanced_alchemy.extensions.flask", ("rich_click", "rich"), ()),
     ],
 )
 def test_framework_extensions_do_not_require_optional_cli_packages_on_import(
     extension_module: str,
     blocked_top_level: tuple[str, ...],
+    attrs_to_resolve: tuple[str, ...],
 ) -> None:
     """Framework extensions must import cleanly when optional CLI packages are absent."""
     pytest.importorskip(extension_module.rsplit(".", 1)[-1])
@@ -1046,7 +1051,9 @@ def test_framework_extensions_do_not_require_optional_cli_packages_on_import(
         "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
         "    return real_import(name, *args, **kwargs)\n"
         "builtins.__import__ = guarded_import\n"
-        f"importlib.import_module({extension_module!r})\n"
+        f"mod = importlib.import_module({extension_module!r})\n"
+        f"for attr in {attrs_to_resolve!r}:\n"
+        "    assert getattr(mod, attr) is not None\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -1774,3 +1781,25 @@ def test_shell_import_error_disposes_engine_and_exits_cleanly(cli_runner: CliRun
     result = cli_runner.invoke(cli, ["shell", "--import", "nonexistent_aa_shell_mod_xyz"], obj={"configs": [config]})
     assert result.exit_code != 0
     assert "No module named" in result.output or isinstance(result.exception, ModuleNotFoundError)
+
+
+@pytest.mark.parametrize("template_name", ["asyncio", "sync"])
+def test_alembic_env_templates_omit_deprecated_future_flag(template_name: str) -> None:
+    """Verify Alembic env.py templates do not pass removed/deprecated future=True."""
+    template_path = Path(__file__).parents[2] / "advanced_alchemy" / "alembic" / "templates" / template_name / "env.py"
+    contents = template_path.read_text(encoding="utf-8")
+    assert "future=True" not in contents
+
+
+@pytest.mark.parametrize("template_name", ["asyncio", "sync"])
+def test_alembic_script_templates_omit_autocommit_block(template_name: str) -> None:
+    """Verify Alembic script.py.mako templates do not wrap migrations in autocommit_block()."""
+    template_path = (
+        Path(__file__).parents[2] / "advanced_alchemy" / "alembic" / "templates" / template_name / "script.py.mako"
+    )
+    contents = template_path.read_text(encoding="utf-8")
+    assert "autocommit_block" not in contents
+    assert "schema_upgrades()" in contents
+    assert "data_upgrades()" in contents
+    assert "data_downgrades()" in contents
+    assert "schema_downgrades()" in contents

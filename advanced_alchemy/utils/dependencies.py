@@ -8,6 +8,7 @@ import datetime as dt
 import inspect as py_inspect
 import logging
 import os
+import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -194,7 +195,7 @@ class FilterConfig(TypedDict):
     search_ignore_case: NotRequired[bool]
     """Whether search should be case-insensitive."""
     search_escape_wildcards: NotRequired[bool]
-    """Whether ``%`` and ``_`` in the search string match literally. Requires SQL ``ESCAPE`` support."""
+    """Whether ``%`` and ``_`` in search and ``startswith`` / ``endswith`` field filter values match literally. Requires SQL ``ESCAPE`` support."""
     created_at: NotRequired[bool]
     """Enable created-at range filtering."""
     updated_at: NotRequired[bool]
@@ -232,6 +233,7 @@ class DependencyCache(metaclass=SingletonMeta):
 
     def __init__(self) -> None:
         self.dependencies: dict[HashableType, Any] = {}
+        self._lock = threading.Lock()
 
     def add_dependencies(self, key: HashableType, dependencies: Any) -> None:
         """Cache dependency providers by a precomputed key.
@@ -240,7 +242,8 @@ class DependencyCache(metaclass=SingletonMeta):
             key: Precomputed cache key.
             dependencies: Dependency provider object to cache.
         """
-        self.dependencies[key] = dependencies
+        with self._lock:
+            self.dependencies[key] = dependencies
 
     def get_dependencies(self, key: HashableType) -> Optional[Any]:
         """Retrieve dependency providers by a precomputed key.
@@ -260,7 +263,9 @@ class DependencyCache(metaclass=SingletonMeta):
             config: Filter configuration used to derive a cache key.
             dependencies: Dependency provider object to cache.
         """
-        self.dependencies[make_hashable(config)] = dependencies
+        cache_key = make_hashable(config)
+        with self._lock:
+            self.dependencies[cache_key] = dependencies
 
     def get(self, config: FilterConfig) -> Optional[Any]:
         """Retrieve dependency providers by filter config.
@@ -287,17 +292,11 @@ def make_hashable(value: Any) -> HashableType:
         mapping = cast("Mapping[Any, Any]", value)  # type: ignore[redundant-cast]
         items = [(str(key), make_hashable(mapping[key])) for key in sorted(mapping.keys(), key=str)]
         return tuple(items)
-    if isinstance(value, list):
-        values = cast("Iterable[Any]", value)
-        return tuple(make_hashable(item) for item in values)
+    if isinstance(value, (list, tuple)):
+        return tuple(make_hashable(item) for item in cast("Iterable[Any]", value))
     if isinstance(value, set):
-        values = cast("Iterable[Any]", value)
-        hashable_items = [make_hashable(item) for item in values]
-        filtered_items = [item for item in hashable_items if item is not None]
-        return tuple(sorted(filtered_items, key=str))
-    if isinstance(value, tuple):
-        values = cast("tuple[Any, ...]", value)  # type: ignore[redundant-cast]
-        return tuple(make_hashable(item) for item in values)
+        set_items = [make_hashable(item) for item in cast("Iterable[Any]", value)]
+        return tuple(sorted((item for item in set_items if item is not None), key=str))
     if isinstance(value, (str, int, float, bool, type(None))):
         return value
     return str(value)
@@ -926,7 +925,12 @@ def build_field_filter(
             )
         elif spec.operator in {"startswith", "endswith"}:
             cmp_op = f"{'i' if ignore_case else ''}{spec.operator}"
-            built = ComparisonFilter(field_name=spec.leaf_field, operator=cmp_op, value=value)
+            built = ComparisonFilter(
+                field_name=spec.leaf_field,
+                operator=cmp_op,
+                value=value,
+                escape_wildcards=escape_wildcards,
+            )
         elif spec.operator == "in":
             built = InCollectionFilter(field_name=spec.leaf_field, values=value) if value else None
         else:

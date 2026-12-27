@@ -32,7 +32,7 @@ from advanced_alchemy.extensions.litestar.session import (
     SQLAlchemySyncSessionBackend,
 )
 from advanced_alchemy.extensions.litestar.store import SQLAlchemyStore, StoreModelMixin
-from tests.integration.helpers import cleanup_database, cleanup_database_async
+from tests.integration.helpers import async_clean_tables, clean_tables, get_worker_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -50,8 +50,7 @@ def session_model_class(request: pytest.FixtureRequest) -> "type[SessionModelMix
     This fixture creates a unique model class per pytest session or xdist worker
     to prevent metadata conflicts while allowing table reuse across tests.
     """
-    # Get worker ID for xdist parallel execution
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
+    worker_id = get_worker_id(request)
     cache_key = f"session_{worker_id}"
 
     if cache_key not in _session_model_cache:
@@ -90,16 +89,10 @@ def session_tables_setup(
 
     yield session_model_class
 
-    # Clean up tables at end of test run for this engine
     if getattr(engine.dialect, "name", "") != "mock":
         try:
-            with cleanup_database(engine) as cleaner:
-                # Get table names from metadata
-                tables_to_clean = [table.name for table in session_model_class.metadata.sorted_tables]
-                cleaner.include_only = set(tables_to_clean) if tables_to_clean else None
-                cleaner.cleanup()
+            clean_tables(engine, session_model_class.metadata)
         except Exception:
-            # Ignore cleanup errors - they don't affect test results
             pass
 
 
@@ -125,16 +118,10 @@ async def async_session_tables_setup(
 
     yield session_model_class
 
-    # Clean up tables at end of test run for this engine
     if getattr(async_engine.dialect, "name", "") != "mock":
         try:
-            async with cleanup_database_async(async_engine) as cleaner:
-                # Get table names from metadata
-                tables_to_clean = [table.name for table in session_model_class.metadata.sorted_tables]
-                cleaner.include_only = set(tables_to_clean) if tables_to_clean else None
-                await cleaner.cleanup()
+            await async_clean_tables(async_engine, session_model_class.metadata)
         except Exception:
-            # Ignore cleanup errors - they don't affect test results
             pass
 
 

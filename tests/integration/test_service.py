@@ -44,15 +44,21 @@ from uuid import UUID
 import pytest
 from sqlalchemy import Column, ForeignKey, String, Table
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import Mapped, attribute_keyed_dict, mapped_column, relationship, selectinload
+from sqlalchemy.orm import DeclarativeBase, Mapped, attribute_keyed_dict, mapped_column, relationship, selectinload
 
-from advanced_alchemy.base import UUIDBase
+from advanced_alchemy import base, mixins
 from advanced_alchemy.filters import InCollectionFilter
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository
 from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
 from advanced_alchemy.utils.serialization import schema_dump
 
 pytestmark = [pytest.mark.integration, pytest.mark.aiosqlite, pytest.mark.xdist_group("sqlite")]
+
+_service_registry = base.create_registry()
+
+
+class UUIDBase(mixins.UUIDPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
+    registry = _service_registry
 
 
 user_role_790 = Table(

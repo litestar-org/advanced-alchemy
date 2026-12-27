@@ -3,12 +3,15 @@ from importlib.util import find_spec
 from typing import Any, Optional, Union, cast
 from uuid import UUID
 
+from sqlalchemy import util
 from sqlalchemy.dialects.mssql import UNIQUEIDENTIFIER as MSSQL_UNIQUEIDENTIFIER
 from sqlalchemy.dialects.oracle import RAW as ORA_RAW
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import BINARY, CHAR, TypeDecorator
 from typing_extensions import Buffer
+
+from advanced_alchemy.types._cache_key import _static_type_cache_key  # pyright: ignore[reportPrivateUsage]
 
 __all__ = ("GUID",)
 
@@ -40,6 +43,13 @@ class GUID(TypeDecorator[UUID]):
     def __init__(self, *args: Any, binary: bool = True, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.binary = binary
+
+    @util.non_memoized_property
+    def _static_cache_key(self) -> Any:
+        return _static_type_cache_key(self)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(binary={self.binary!r})"
 
     def load_dialect_impl(self, dialect: Dialect) -> Any:
         if dialect.name in {"postgresql", "duckdb", "cockroachdb"}:

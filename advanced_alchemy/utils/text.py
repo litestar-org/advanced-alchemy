@@ -6,9 +6,13 @@ from functools import lru_cache
 from typing import Optional
 
 __all__ = (
+    "camelize",
     "check_email",
     "slugify",
 )
+
+_SLUGIFY_STRIP_RE = re.compile(r"[^\w\s-]")
+_SLUGIFY_HYPHEN_RE = re.compile(r"[-\s]+")
 
 
 def check_email(email: str) -> str:
@@ -48,17 +52,19 @@ def slugify(value: str, allow_unicode: bool = False, separator: Optional[str] = 
     Returns:
         a slugified string of the value parameter
     """
-    if allow_unicode:
-        value = unicodedata.normalize("NFKC", value)
-    else:
-        value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
-    value = re.sub(r"[^\w\s-]", "", value.lower())
+    if not value.isascii():
+        if allow_unicode:
+            value = unicodedata.normalize("NFKC", value)
+        else:
+            value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    value = _SLUGIFY_STRIP_RE.sub("", value.lower())
+    normalized = _SLUGIFY_HYPHEN_RE.sub("-", value).strip("-_")
     if separator is not None:
-        return re.sub(r"[-\s]+", "-", value).strip("-_").replace("-", separator)
-    return re.sub(r"[-\s]+", "-", value).strip("-_")
+        return normalized.replace("-", separator)
+    return normalized
 
 
-@lru_cache(maxsize=100)
+@lru_cache(maxsize=1024)
 def camelize(string: str) -> str:
     """Convert a string to camel case.
 

@@ -6,20 +6,20 @@ from DML operations, ensuring proper test isolation and preventing metadata conf
 
 import datetime as dt
 from collections.abc import AsyncGenerator, Generator
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 from uuid import UUID
 
 import pytest
 import pytest_asyncio
 
 # Import at module level for SQLAlchemy annotation resolution
-from sqlalchemy import Column, Engine, FetchedValue, ForeignKey, MetaData, String, Table, delete, insert, text
+from sqlalchemy import Column, Engine, FetchedValue, ForeignKey, MetaData, String, Table, insert, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 # Import types for annotations
 from advanced_alchemy.types.json import JsonB
-from tests.integration.helpers import get_worker_id
+from tests.integration.helpers import get_worker_id, isolated_async_session, isolated_sync_session
 
 if TYPE_CHECKING:
     from pytest import FixtureRequest
@@ -358,8 +358,8 @@ def create_dynamic_models(base_type: str = "uuid", worker_id: str = "master") ->
 class TestDataManager:
     """Manages test data seeding and cleanup for both sync and async sessions."""
 
-    @staticmethod
-    def get_seed_data(pk_type: str) -> dict[str, list[dict[str, Any]]]:
+    @classmethod
+    def get_seed_data(cls, pk_type: str) -> dict[str, list[dict[str, Any]]]:
         """Get base seed data for the given PK type."""
         if pk_type == "uuid":
             return {
@@ -486,61 +486,9 @@ class TestDataManager:
             ],
         }
 
-    @classmethod
-    def clean_and_seed_sync(cls, session: Session, models: dict[str, type], pk_type: str) -> None:
-        """Clean all data and insert fresh seed data for sync session."""
-        metadata = models["base"].metadata
-        seed_data = cls.get_seed_data(pk_type)
-
-        # Clean all tables in reverse dependency order
-        for table in reversed(metadata.sorted_tables):
-            try:
-                session.execute(delete(table))
-            except Exception:
-                # Ignore deletion errors for non-existent data
-                pass
-
-        # Insert fresh seed data
-        if "author" in models:
-            session.execute(insert(models["author"]), seed_data["authors"])
-        if "rule" in models:
-            session.execute(insert(models["rule"]), seed_data["rules"])
-        if "secret" in models:
-            session.execute(insert(models["secret"]), seed_data["secrets"])
-        if "user_role" in models:
-            session.execute(insert(models["user_role"]), seed_data["user_roles"])
-
-        session.flush()  # Ensure data is written but don't commit yet
-
-    @classmethod
-    async def clean_and_seed_async(cls, session: AsyncSession, models: dict[str, type], pk_type: str) -> None:
-        """Clean all data and insert fresh seed data for async session."""
-        metadata = models["base"].metadata
-        seed_data = cls.get_seed_data(pk_type)
-
-        # Clean all tables in reverse dependency order
-        for table in reversed(metadata.sorted_tables):
-            try:
-                await session.execute(delete(table))
-            except Exception:
-                # Ignore deletion errors for non-existent data
-                pass
-
-        # Insert fresh seed data
-        if "author" in models:
-            await session.execute(insert(models["author"]), seed_data["authors"])
-        if "rule" in models:
-            await session.execute(insert(models["rule"]), seed_data["rules"])
-        if "secret" in models:
-            await session.execute(insert(models["secret"]), seed_data["secrets"])
-        if "user_role" in models:
-            await session.execute(insert(models["user_role"]), seed_data["user_roles"])
-
-        await session.flush()  # Ensure data is written but don't commit yet
-
 
 class SchemaManager:
-    """Manages schema creation and destruction for test databases."""
+    """Manages schema creation and invalidation for test databases."""
 
     _created_schemas: dict[str, bool] = {}
 
@@ -550,6 +498,15 @@ class SchemaManager:
         url = getattr(engine, "url", None)
         engine_id = url.render_as_string(hide_password=True) if url is not None else str(id(engine))
         return f"{schema_prefix}_{engine.dialect.name}_{engine_id}_{worker_id}"
+
+    @classmethod
+    def invalidate(cls, engine: "Union[Engine, AsyncEngine]") -> None:
+        """Remove cached schema markers belonging to ``engine``."""
+        url = getattr(engine, "url", None)
+        engine_id = url.render_as_string(hide_password=True) if url is not None else str(id(engine))
+        marker = f"_{engine.dialect.name}_{engine_id}_"
+        for key in [k for k in cls._created_schemas if marker in k]:
+            del cls._created_schemas[key]
 
     @classmethod
     def ensure_schema_sync(cls, engine: Engine, metadata: MetaData, schema_key: str) -> None:
@@ -674,77 +631,18 @@ async def bigint_schema_async(
 # ============================================================================
 
 
-def supports_savepoints(engine: "Union[Engine, AsyncEngine]") -> bool:
-    """Check if the database engine supports savepoints reliably."""
-    dialect_name = engine.dialect.name.lower()
-    return not dialect_name.startswith(("sqlite", "duckdb", "spanner"))
-
-
 @pytest.fixture
 def uuid_test_session_sync(
     engine: Engine,
     uuid_models_dba: dict[str, type],
     uuid_schema_sync: None,
-    request: "FixtureRequest",
 ) -> Generator[tuple[Session, dict[str, type]], None, None]:
     """Per-test sync session with UUID data isolation using transactions."""
     if getattr(engine.dialect, "name", "") == "mock":
-        # Mock engine handling
-        from unittest.mock import create_autospec
+        pytest.skip("Mock engines don't support real session queries")
 
-        session_mock = create_autospec(Session, instance=True)
-        session_mock.bind = engine
-        yield session_mock, uuid_models_dba
-        return
-
-    # Real database session with transaction isolation
-    connection = engine.connect()
-    transaction = connection.begin()
-
-    try:
-        # Create session bound to this connection
-        session = Session(bind=connection, expire_on_commit=False)
-
-        savepoint = None
-        if supports_savepoints(engine):
-            # Create savepoint for test isolation (PostgreSQL, MySQL, etc.)
-            savepoint = connection.begin_nested()
-
-        try:
-            # Just yield clean session - no automatic seeding
-
-            yield session, uuid_models_dba
-
-        finally:
-            # Cleanup in proper order
-            try:
-                session.rollback()
-            except Exception:
-                pass
-
-            try:
-                session.close()
-            except Exception:
-                pass
-
-            if savepoint and savepoint.is_active:
-                try:
-                    savepoint.rollback()
-                except Exception:
-                    pass
-
-    finally:
-        # Rollback the main transaction and close connection
-        try:
-            if transaction.is_active:
-                transaction.rollback()
-        except Exception:
-            pass
-
-        try:
-            connection.close()
-        except Exception:
-            pass
+    with isolated_sync_session(engine) as session:
+        yield session, uuid_models_dba
 
 
 @pytest.fixture
@@ -752,60 +650,13 @@ def bigint_test_session_sync(
     engine: Engine,
     bigint_models_dba: dict[str, type],
     bigint_schema_sync: None,
-    request: "FixtureRequest",
 ) -> Generator[tuple[Session, dict[str, type]], None, None]:
     """Per-test sync session with BigInt data isolation using transactions."""
     if getattr(engine.dialect, "name", "") == "mock":
         pytest.skip("Mock engines don't support BigInt operations")
 
-    # Real database session with transaction isolation
-    connection = engine.connect()
-    transaction = connection.begin()
-
-    try:
-        # Create session bound to this connection
-        session = Session(bind=connection, expire_on_commit=False)
-
-        savepoint = None
-        if supports_savepoints(engine):
-            # Create savepoint for test isolation (PostgreSQL, MySQL, etc.)
-            savepoint = connection.begin_nested()
-
-        try:
-            # Just yield clean session - no automatic seeding
-
-            yield session, bigint_models_dba
-
-        finally:
-            # Cleanup in proper order
-            try:
-                session.rollback()
-            except Exception:
-                pass
-
-            try:
-                session.close()
-            except Exception:
-                pass
-
-            if savepoint and savepoint.is_active:
-                try:
-                    savepoint.rollback()
-                except Exception:
-                    pass
-
-    finally:
-        # Rollback the main transaction and close connection
-        try:
-            if transaction.is_active:
-                transaction.rollback()
-        except Exception:
-            pass
-
-        try:
-            connection.close()
-        except Exception:
-            pass
+    with isolated_sync_session(engine) as session:
+        yield session, bigint_models_dba
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -813,69 +664,13 @@ async def uuid_test_session_async(
     async_engine: AsyncEngine,
     uuid_models_dba: dict[str, type],
     uuid_schema_async: None,
-    request: "FixtureRequest",
 ) -> AsyncGenerator[tuple[AsyncSession, dict[str, type]], None]:
     """Per-test async session with UUID data isolation using transactions."""
     if getattr(async_engine.dialect, "name", "") == "mock":
-        # Mock engine handling
-        from unittest.mock import create_autospec
+        pytest.skip("Mock engines don't support real session queries")
 
-        session_mock = create_autospec(AsyncSession, instance=True)
-        session_mock.bind = async_engine
-        yield session_mock, uuid_models_dba
-        return
-
-    # Real database session with transaction isolation
-    connection = await async_engine.connect()
-    transaction = await connection.begin()
-
-    try:
-        # Create session bound to this connection
-        from sqlalchemy.ext.asyncio import async_sessionmaker
-
-        session_factory = async_sessionmaker(bind=connection, expire_on_commit=False)
-        session = session_factory()
-
-        savepoint = None
-        if supports_savepoints(async_engine):
-            # Create savepoint for test isolation (PostgreSQL, MySQL, etc.)
-            savepoint = await connection.begin_nested()
-
-        try:
-            # Just yield clean session - no automatic seeding
-
-            yield session, uuid_models_dba
-
-        finally:
-            # Cleanup in proper order
-            try:
-                await session.rollback()
-            except Exception:
-                pass
-
-            try:
-                await session.close()
-            except Exception:
-                pass
-
-            if savepoint and savepoint.is_active:
-                try:
-                    await savepoint.rollback()
-                except Exception:
-                    pass
-
-    finally:
-        # Rollback the main transaction and close connection
-        try:
-            if transaction.is_active:
-                await transaction.rollback()
-        except Exception:
-            pass
-
-        try:
-            await connection.close()
-        except Exception:
-            pass
+    async with isolated_async_session(async_engine) as session:
+        yield session, uuid_models_dba
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -883,68 +678,13 @@ async def bigint_test_session_async(
     async_engine: AsyncEngine,
     bigint_models_dba: dict[str, type],
     bigint_schema_async: None,
-    request: "FixtureRequest",
 ) -> AsyncGenerator[tuple[AsyncSession, dict[str, type]], None]:
     """Per-test async session with BigInt data isolation using transactions."""
     if getattr(async_engine.dialect, "name", "") == "mock":
         pytest.skip("Mock engines don't support BigInt operations")
 
-    # Real database session with transaction isolation
-    connection = await async_engine.connect()
-    transaction = await connection.begin()
-
-    try:
-        # Create session bound to this connection
-        from sqlalchemy.ext.asyncio import async_sessionmaker
-
-        session_factory = async_sessionmaker(bind=connection, expire_on_commit=False)
-        session = session_factory()
-
-        savepoint = None
-        if supports_savepoints(async_engine):
-            # Create savepoint for test isolation (PostgreSQL, MySQL, etc.)
-            savepoint = await connection.begin_nested()
-
-        try:
-            # Just yield clean session - no automatic seeding
-
-            yield session, bigint_models_dba
-
-        finally:
-            # Cleanup in proper order
-            try:
-                await session.rollback()
-            except Exception:
-                pass
-
-            try:
-                await session.close()
-            except Exception:
-                pass
-
-            if savepoint and savepoint.is_active:
-                try:
-                    await savepoint.rollback()
-                except Exception:
-                    pass
-
-    finally:
-        # Rollback the main transaction and close connection
-        try:
-            if transaction.is_active:
-                await transaction.rollback()
-        except Exception:
-            pass
-
-        try:
-            await connection.close()
-        except Exception:
-            pass
-
-
-# ============================================================================
-# Unified Fixtures for Test Consumption
-# ============================================================================
+    async with isolated_async_session(async_engine) as session:
+        yield session, bigint_models_dba
 
 
 @pytest.fixture(params=["uuid", "bigint"])
@@ -952,7 +692,6 @@ def repository_pk_type(request: "FixtureRequest") -> str:
     """Determine which primary key type to use for repository tests."""
     pk_type = str(request.param)
 
-    # Skip BigInt tests for engines that don't support them well
     if pk_type == "bigint":
         fixture_names = request.fixturenames
         if any("cockroach" in name or "spanner" in name for name in fixture_names):
@@ -963,107 +702,26 @@ def repository_pk_type(request: "FixtureRequest") -> str:
 
 @pytest.fixture
 def test_session_sync(
+    engine: Engine,
     repository_pk_type: str,
-    uuid_test_session_sync: tuple[Session, dict[str, type]],
-    bigint_test_session_sync: tuple[Session, dict[str, type]],
+    request: "FixtureRequest",
 ) -> tuple[Session, dict[str, type]]:
-    """Get the appropriate session and models for sync tests based on PK type."""
-    if repository_pk_type == "uuid":
-        return uuid_test_session_sync
-    return bigint_test_session_sync
+    """Lazily resolve the sync session and models matching ``repository_pk_type``."""
+    _ = engine
+    fixture_name = "uuid_test_session_sync" if repository_pk_type == "uuid" else "bigint_test_session_sync"
+    return cast("tuple[Session, dict[str, type]]", request.getfixturevalue(fixture_name))
 
 
-@pytest_asyncio.fixture(loop_scope="function")
-async def test_session_async(
+@pytest.fixture
+def test_session_async(
+    async_engine: AsyncEngine,
     repository_pk_type: str,
-    uuid_test_session_async: tuple[AsyncSession, dict[str, type]],
-    bigint_test_session_async: tuple[AsyncSession, dict[str, type]],
+    request: "FixtureRequest",
 ) -> tuple[AsyncSession, dict[str, type]]:
-    """Get the appropriate session and models for async tests based on PK type."""
-    if repository_pk_type == "uuid":
-        return uuid_test_session_async
-    return bigint_test_session_async
-
-
-# ============================================================================
-# Legacy Compatibility Fixtures
-# ============================================================================
-
-
-# Keep these for backward compatibility during migration
-@pytest.fixture(scope="session")
-def uuid_models(request: "FixtureRequest") -> dict[str, type]:
-    """Get all UUID models for the current worker."""
-    worker_id = get_worker_id(request)
-    return RepositoryModelRegistry.get_uuid_models(worker_id)
-
-
-@pytest.fixture(scope="session")
-def bigint_models(request: "FixtureRequest") -> dict[str, type]:
-    """Get all BigInt models for the current worker."""
-    worker_id = get_worker_id(request)
-    return RepositoryModelRegistry.get_bigint_models(worker_id)
-
-
-# Individual model fixtures for backward compatibility
-@pytest.fixture(scope="session")
-def uuid_author_model(uuid_models: dict[str, type]) -> type:
-    """Get UUID Author model."""
-    return uuid_models["author"]
-
-
-@pytest.fixture(scope="session")
-def uuid_book_model(uuid_models: dict[str, type]) -> type:
-    """Get UUID Book model."""
-    return uuid_models["book"]
-
-
-@pytest.fixture(scope="session")
-def uuid_rule_model(uuid_models: dict[str, type]) -> type:
-    """Get UUID Rule model."""
-    return uuid_models["rule"]
-
-
-@pytest.fixture(scope="session")
-def uuid_secret_model(uuid_models: dict[str, type]) -> type:
-    """Get UUID Secret model."""
-    return uuid_models["secret"]
-
-
-@pytest.fixture(scope="session")
-def uuid_slug_book_model(uuid_models: dict[str, type]) -> type:
-    """Get UUID SlugBook model."""
-    return uuid_models["slug_book"]
-
-
-@pytest.fixture(scope="session")
-def bigint_author_model(bigint_models: dict[str, type]) -> type:
-    """Get BigInt Author model."""
-    return bigint_models["author"]
-
-
-@pytest.fixture(scope="session")
-def bigint_book_model(bigint_models: dict[str, type]) -> type:
-    """Get BigInt Book model."""
-    return bigint_models["book"]
-
-
-@pytest.fixture(scope="session")
-def bigint_rule_model(bigint_models: dict[str, type]) -> type:
-    """Get BigInt Rule model."""
-    return bigint_models["rule"]
-
-
-@pytest.fixture(scope="session")
-def bigint_secret_model(bigint_models: dict[str, type]) -> type:
-    """Get BigInt Secret model."""
-    return bigint_models["secret"]
-
-
-@pytest.fixture(scope="session")
-def bigint_slug_book_model(bigint_models: dict[str, type]) -> type:
-    """Get BigInt SlugBook model."""
-    return bigint_models["slug_book"]
+    """Lazily resolve the async session and models matching ``repository_pk_type``."""
+    _ = async_engine
+    fixture_name = "uuid_test_session_async" if repository_pk_type == "uuid" else "bigint_test_session_async"
+    return cast("tuple[AsyncSession, dict[str, type]]", request.getfixturevalue(fixture_name))
 
 
 # ============================================================================

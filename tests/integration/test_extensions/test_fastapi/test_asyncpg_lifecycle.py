@@ -8,9 +8,9 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import String
 from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from advanced_alchemy.base import UUIDBase
+from advanced_alchemy import base, mixins
 from advanced_alchemy.extensions.fastapi import AdvancedAlchemy, SQLAlchemyAsyncConfig
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository
 from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
@@ -21,8 +21,14 @@ pytestmark = [
     pytest.mark.xdist_group("postgres"),
 ]
 
+_lifecycle_registry = base.create_registry()
 
-class LifecycleWidget(UUIDBase):
+
+class _LifecycleBase(mixins.UUIDPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
+    registry = _lifecycle_registry
+
+
+class LifecycleWidget(_LifecycleBase):
     """Model for asyncpg lifecycle tests."""
 
     __tablename__ = "fastapi_asyncpg_lifecycle_widget"

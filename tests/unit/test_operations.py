@@ -1,16 +1,20 @@
 """Tests for advanced_alchemy.operations module."""
 
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from sqlalchemy import Column, Index, Integer, MetaData, String, Table, UniqueConstraint, func, text
-from sqlalchemy.dialects import mssql, postgresql, sqlite
+from sqlalchemy.dialects import mssql, oracle, postgresql, sqlite
 from sqlalchemy.engine.default import DefaultDialect
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from advanced_alchemy.operations import (
     MergeStatement,
     OnConflictUpsert,
     UpsertStrategy,
+    _MergeMatchCondition,
+    _MergeSourceColumn,
     resolve_upsert_strategy,
     validate_identifier,
 )
@@ -216,6 +220,59 @@ class TestMergeStatement:
 
         with pytest.raises(NotImplementedError, match="MERGE statement not supported for dialect 'unsupported'"):
             compile_merge_default(merge_stmt, compiler)  # type: ignore[arg-type]  # pyright: ignore
+
+    def test_merge_statement_dml_and_cache_flags(self, sample_table: Table) -> None:
+        assert MergeStatement.is_dml is True
+        assert MergeStatement.inherit_cache is False
+        stmt = MergeStatement(table=sample_table, source="SELECT 1", on_condition=text("1 = 1"))
+        assert stmt._returning == ()
+        assert stmt._return_defaults is False
+        assert stmt._all_selected_columns == ()
+        routed = stmt.execution_options(bind_group="writer_b")
+        assert isinstance(routed, MergeStatement)
+        assert routed is not stmt
+        assert routed.get_execution_options().get("bind_group") == "writer_b"
+        assert stmt.get_execution_options().get("bind_group") is None
+
+    @pytest.mark.parametrize("dialect_module", [postgresql, oracle, mssql])
+    def test_merge_statement_effective_returning_is_empty(self, sample_table: Table, dialect_module: Any) -> None:
+        stmt = MergeStatement(
+            table=sample_table,
+            source="SELECT 1 AS id, 'k' AS key",
+            on_condition=text("target.id = src.id"),
+        )
+        compiled = stmt.compile(dialect=dialect_module.dialect())
+        assert isinstance(compiled, SQLCompiler)
+        assert compiled.effective_returning == []
+
+    def test_merge_helper_elements_traverse_and_clone(self) -> None:
+        source_col = _MergeSourceColumn("display_name", String(50))
+        match_cond = _MergeMatchCondition(["key", "namespace"])
+
+        visited: list[Any] = []
+        visitors.traverse(source_col, {}, {})
+        visitors.traverse(match_cond, {}, {})
+
+        def _record(element: Any, **kw: Any) -> Optional[Any]:
+            _ = kw
+            visited.append(element)
+            return None
+
+        cloned_col = visitors.replacement_traverse(source_col, {}, _record)
+        cloned_cond = visitors.replacement_traverse(match_cond, {}, _record)
+
+        assert isinstance(cloned_col, _MergeSourceColumn)
+        assert cloned_col.column_name == "display_name"
+        assert isinstance(cloned_col.type, String)
+        assert cloned_col.type.length == 50
+        assert isinstance(cloned_cond, _MergeMatchCondition)
+        assert cloned_cond.match_columns == ("key", "namespace")
+        assert source_col in visited
+        assert match_cond in visited
+        assert source_col._generate_cache_key() is not None
+        assert match_cond._generate_cache_key() is not None
+        assert source_col._generate_cache_key() != _MergeSourceColumn("other_name", String(50))._generate_cache_key()
+        assert match_cond._generate_cache_key() != _MergeMatchCondition(["key"])._generate_cache_key()
 
 
 class TestMSSQLMergeCompile:
@@ -857,3 +914,102 @@ class TestResolveUpsertStrategy:
         assert hasattr(strategy, "supports_returning")
         assert hasattr(strategy, "conflict_columns")
         assert hasattr(strategy, "dialect_name")
+
+    def test_cockroachdb_merge_raises_not_implemented(self, sample_table: Table) -> None:
+        with pytest.raises(NotImplementedError, match="cockroachdb"):
+            OnConflictUpsert.create_merge_upsert(
+                table=sample_table,
+                values={"id": 1, "key": "k", "namespace": "ns", "value": "v"},
+                conflict_columns=["key", "namespace"],
+                dialect_name="cockroachdb",
+            )
+        with pytest.raises(NotImplementedError, match="cockroachdb"):
+            OnConflictUpsert.create_merge_many(
+                table=sample_table,
+                rows=[{"id": 1, "key": "k", "namespace": "ns", "value": "v"}],
+                conflict_columns=["key", "namespace"],
+                dialect_name="cockroachdb",
+            )
+
+
+def test_operations_mssql_merge_upsert_mysql_reserved_cols_sqlite_and_pk_defaults() -> None:
+    """Verify MSSQL create_merge_upsert, unsupported dialect rejection, MySQL self/inserted cols, SQLite insert, and _apply_pk_defaults."""
+    from sqlalchemy import Column, Integer, MetaData, String, Table
+    from sqlalchemy.dialects import mssql, mysql
+
+    from advanced_alchemy.operations import _apply_pk_defaults  # pyright: ignore[reportPrivateUsage]
+
+    metadata = MetaData()
+    tbl = Table(
+        "ops_hardening",
+        metadata,
+        Column("db_id", Integer, primary_key=True, key="pk_key", default=lambda: 42),
+        Column("self", String(20)),
+        Column("inserted", String(20)),
+    )
+
+    # 1. _apply_pk_defaults uses pk_col.key
+    rows = _apply_pk_defaults(tbl, [{"self": "a", "inserted": "b"}])
+    assert rows == [{"self": "a", "inserted": "b", "pk_key": 42}]
+    rows_existing = _apply_pk_defaults(tbl, [{"pk_key": 7, "self": "a", "inserted": "b"}])
+    assert rows_existing == [{"pk_key": 7, "self": "a", "inserted": "b"}]
+
+    # 2. MSSQL create_merge_upsert emits valid T-SQL VALUES MERGE (zero pyformat %(...)s)
+    mssql_stmt, mssql_params = OnConflictUpsert.create_merge_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mssql",
+    )
+    mssql_sql = str(mssql_stmt.compile(dialect=mssql.dialect()))  # type: ignore[no-untyped-call]
+    assert "MERGE INTO" in mssql_sql
+    assert "VALUES (" in mssql_sql
+    assert "%(" not in mssql_sql
+    assert mssql_params == {}
+
+    # Unsupported explicit dialects raise NotImplementedError
+    for bad_dialect in ("sqlite", "mysql", "mariadb", "cockroachdb"):
+        with pytest.raises(NotImplementedError):
+            OnConflictUpsert.create_merge_upsert(
+                table=tbl,
+                values={"pk_key": 1, "self": "a", "inserted": "b"},
+                conflict_columns=["pk_key"],
+                dialect_name=bad_dialect,
+            )
+
+    # 3. MySQL positional updates allow columns named 'self' and 'inserted'
+    mysql_single = OnConflictUpsert.create_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mysql",
+    )
+    mysql_many = OnConflictUpsert.create_upsert_many(
+        table=tbl,
+        rows=[{"pk_key": 1, "self": "a", "inserted": "b"}],
+        conflict_columns=["pk_key"],
+        update_columns=["self", "inserted"],
+        dialect_name="mysql",
+    )
+    assert "ON DUPLICATE KEY UPDATE" in str(mysql_single.compile(dialect=mysql.dialect()))
+    assert "ON DUPLICATE KEY UPDATE" in str(mysql_many.compile(dialect=mysql.dialect()))
+
+    # 4. SQLite uses sqlalchemy.dialects.sqlite.Insert
+    sqlite_single = OnConflictUpsert.create_upsert(
+        table=tbl,
+        values={"pk_key": 1, "self": "a", "inserted": "b"},
+        conflict_columns=["pk_key"],
+        update_columns=["self"],
+        dialect_name="sqlite",
+    )
+    sqlite_many = OnConflictUpsert.create_upsert_many(
+        table=tbl,
+        rows=[{"pk_key": 1, "self": "a", "inserted": "b"}],
+        conflict_columns=["pk_key"],
+        update_columns=["self"],
+        dialect_name="sqlite",
+    )
+    assert type(sqlite_single).__module__.startswith("sqlalchemy.dialects.sqlite")
+    assert type(sqlite_many).__module__.startswith("sqlalchemy.dialects.sqlite")

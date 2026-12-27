@@ -5,11 +5,10 @@ equality comparison, used by repository update routines to detect
 changes in pgvector and other array-based columns.
 """
 
+import sys
 from typing import Any
 
 from advanced_alchemy.typing import NUMPY_INSTALLED
-
-# Always define stub functions for type checking and fallback behavior
 
 
 def is_numpy_array_stub(value: Any) -> bool:  # pragma: no cover
@@ -41,45 +40,47 @@ def arrays_equal_stub(a: Any, b: Any) -> bool:
     Returns:
         bool: Always False when numpy is not available.
     """
-    _, _ = a, b  # Unused parameters  # pragma: no cover
+    _, _ = a, b
     return False  # pragma: no cover
 
 
-# Try to import real numpy implementation at runtime
-try:
-    import numpy as np  # type: ignore[import-not-found,unused-ignore] # pyright: ignore[reportMissingImports]
+def is_numpy_array(value: Any) -> bool:
+    """Check if value is a numpy array without importing numpy at module startup.
 
-    def is_numpy_array_real(value: Any) -> bool:
-        """Check if value is a numpy array.
+    Args:
+        value: Value to check.
 
-        Args:
-            value: Value to check.
+    Returns:
+        bool: True if value is a numpy ndarray or array-like fallback.
+    """
+    if NUMPY_INSTALLED:
+        np_module = sys.modules.get("numpy")
+        if np_module is None:
+            return False
+        ndarray = getattr(np_module, "ndarray", None)
+        if isinstance(ndarray, type):
+            return isinstance(value, ndarray)
+        return False
+    return is_numpy_array_stub(value)
 
-        Returns:
-            bool: True if value is a numpy ndarray.
-        """
-        return isinstance(value, np.ndarray)  # pyright: ignore
 
-    def arrays_equal_real(a: Any, b: Any) -> bool:
-        """Compare numpy arrays for equality.
+def arrays_equal(a: Any, b: Any) -> bool:
+    """Compare numpy arrays when numpy is loaded, otherwise fall back safely.
 
-        Uses numpy.array_equal for proper array comparison.
+    Args:
+        a: First array to compare.
+        b: Second array to compare.
 
-        Args:
-            a: First array to compare.
-            b: Second array to compare.
-
-        Returns:
-            bool: True if arrays are equal.
-        """
-        return bool(np.array_equal(a, b))  # pyright: ignore
-
-    is_numpy_array = is_numpy_array_real
-    arrays_equal = arrays_equal_real
-
-except ImportError:  # pragma: no cover
-    is_numpy_array = is_numpy_array_stub
-    arrays_equal = arrays_equal_stub
+    Returns:
+        bool: True if arrays are equal.
+    """
+    if NUMPY_INSTALLED:
+        np_module = sys.modules.get("numpy")
+        if np_module is not None:
+            array_equal = getattr(np_module, "array_equal", None)
+            if callable(array_equal):
+                return bool(array_equal(a, b))
+    return arrays_equal_stub(a, b)
 
 
 __all__ = (

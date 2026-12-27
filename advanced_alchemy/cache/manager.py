@@ -119,7 +119,10 @@ class CacheManager:
         "_async_inflight",
         "_async_inflight_lock",
         "_model_versions",
+        "_model_versions_epoch",
+        "_model_versions_lock",
         "_region",
+        "_region_lock",
         "_sync_inflight",
         "_sync_inflight_lock",
         "config",
@@ -141,11 +144,11 @@ class CacheManager:
             cross-process locking.
         """
         self.config = config
-        # Model version tokens are stored in-cache for cross-process consistency.
-        # Use a random token per commit to avoid lost updates without requiring
-        # backend-specific atomic increment support.
         self._region: Optional[SyncCacheRegionProtocol] = None
+        self._region_lock = threading.RLock()
         self._model_versions: dict[str, str] = {}
+        self._model_versions_epoch = 0
+        self._model_versions_lock = threading.Lock()
         self._async_inflight: dict[str, asyncio.Task[Any]] = {}
         self._async_inflight_lock: Optional[asyncio.Lock] = None
         self._sync_inflight: dict[str, concurrent.futures.Future[Any]] = {}
@@ -169,9 +172,13 @@ class CacheManager:
         Returns:
             The configured cache region or a NullRegion fallback.
         """
-        if self._region is None:
-            self._region = self._create_region()
-        return self._region
+        region = self._region
+        if region is not None:
+            return region
+        with self._region_lock:
+            if self._region is None:
+                self._region = self._create_region()
+            return self._region
 
     def _create_region(self) -> SyncCacheRegionProtocol:
         """Create and configure the dogpile.cache region.
@@ -410,9 +417,9 @@ class CacheManager:
             The new version token.
         """
         token = uuid.uuid4().hex
-        self._model_versions[model_name] = token
+        with self._model_versions_lock:
+            self._model_versions[model_name] = token
 
-        # Store in cache for distributed consistency
         self.set_sync(f"{model_name}:version", token)
         logger.debug("Bumped version token for %s to %s", model_name, token)
         return token
@@ -429,15 +436,22 @@ class CacheManager:
         Returns:
             The current version token ("0" if not set).
         """
-        # Check local cache first
-        if model_name in self._model_versions:
-            return self._model_versions[model_name]
+        cached_version = self._model_versions.get(model_name)
+        if cached_version is not None:
+            return cached_version
 
-        # Check distributed cache
+        with self._model_versions_lock:
+            cached_version = self._model_versions.get(model_name)
+            epoch = self._model_versions_epoch
+        if cached_version is not None:
+            return cached_version
+
         cached = self.get_sync(f"{model_name}:version")
         if cached is not DOGPILE_NO_VALUE and cached is not NO_VALUE and isinstance(cached, str):
-            self._model_versions[model_name] = cached
-            return cached
+            with self._model_versions_lock:
+                if self._model_versions_epoch == epoch:
+                    return self._model_versions.setdefault(model_name, cached)
+                return self._model_versions.get(model_name, "0")
 
         return "0"
 
@@ -629,7 +643,9 @@ class CacheManager:
             environments.
         """
         self.region.invalidate()
-        self._model_versions.clear()
+        with self._model_versions_lock:
+            self._model_versions.clear()
+            self._model_versions_epoch += 1
         logger.info("Invalidated entire cache region")
 
     # =========================================================================

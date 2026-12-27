@@ -1,7 +1,11 @@
 """Unit tests for the password-hash backends: facade flags, guards, and rehash-on-verify."""
 
-import pytest
+from typing import Any
 
+import pytest
+from sqlalchemy.sql.cache_key import NO_CACHE
+
+from advanced_alchemy.types.password_hash.base import HashingBackend, PasswordHash
 from advanced_alchemy.typing import ARGON2_INSTALLED, BCRYPT_INSTALLED, PASSLIB_INSTALLED, PWDLIB_INSTALLED
 
 
@@ -271,3 +275,297 @@ def test_password_hash_upgraded_writeback_sqlite_round_trip() -> None:
             assert strong.needs_rehash(reloaded.password.hash_string) is False
     finally:
         engine.dispose()
+
+
+@pytest.mark.skipif(not BCRYPT_INSTALLED, reason="bcrypt not installed")
+def test_password_hash_static_cache_key_bcrypt() -> None:
+    from sqlalchemy.sql.cache_key import NO_CACHE
+
+    from advanced_alchemy.types.password_hash.base import PasswordHash
+    from advanced_alchemy.types.password_hash.bcrypt import BcryptHasher
+
+    class NoCachePasswordHash(PasswordHash):
+        cache_ok = False
+
+    first = PasswordHash(backend=BcryptHasher(rounds=4, prefix=b"2b"), length=128)
+    same = PasswordHash(backend=BcryptHasher(rounds=4, prefix=b"2b"), length=128)
+    diff_rounds = PasswordHash(backend=BcryptHasher(rounds=5, prefix=b"2b"), length=128)
+    diff_length = PasswordHash(backend=BcryptHasher(rounds=4, prefix=b"2b"), length=255)
+
+    assert not callable(first._static_cache_key)
+    assert hash(first._static_cache_key) == hash(same._static_cache_key)
+    assert first._static_cache_key == same._static_cache_key
+    assert first._static_cache_key != diff_rounds._static_cache_key
+    assert first._static_cache_key != diff_length._static_cache_key
+    assert NoCachePasswordHash(backend=BcryptHasher(rounds=4))._static_cache_key is NO_CACHE
+    assert "_static_cache_key" not in first.__dict__
+
+
+@pytest.mark.skipif(not ARGON2_INSTALLED, reason="argon2-cffi not installed")
+def test_password_hash_static_cache_key_argon2() -> None:
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+    from advanced_alchemy.types.password_hash.base import PasswordHash
+
+    weak = PasswordHash(backend=Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1))
+    weak_copy = PasswordHash(backend=Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1))
+    strong = PasswordHash(backend=Argon2Hasher(time_cost=2, memory_cost=1024, parallelism=1))
+
+    assert hash(weak._static_cache_key) == hash(weak_copy._static_cache_key)
+    assert weak._static_cache_key == weak_copy._static_cache_key
+    assert weak._static_cache_key != strong._static_cache_key
+
+
+@pytest.mark.skipif(not PASSLIB_INSTALLED, reason="passlib not installed")
+def test_password_hash_static_cache_key_passlib() -> None:
+    from passlib.context import CryptContext
+    from sqlalchemy.sql.cache_key import NO_CACHE
+
+    from advanced_alchemy.types.password_hash.base import PasswordHash
+    from advanced_alchemy.types.password_hash.passlib import PasslibHasher
+
+    weak = PasswordHash(backend=PasslibHasher(CryptContext(schemes=["sha256_crypt"], sha256_crypt__rounds=1000)))
+    weak_copy = PasswordHash(backend=PasslibHasher(CryptContext(schemes=["sha256_crypt"], sha256_crypt__rounds=1000)))
+    strong = PasswordHash(backend=PasslibHasher(CryptContext(schemes=["sha256_crypt"], sha256_crypt__rounds=10000)))
+
+    assert weak._static_cache_key is not NO_CACHE
+    assert strong._static_cache_key is not NO_CACHE
+    assert hash(weak._static_cache_key) == hash(weak_copy._static_cache_key)
+    assert weak._static_cache_key == weak_copy._static_cache_key
+    assert weak._static_cache_key != strong._static_cache_key
+
+
+@pytest.mark.skipif(not PWDLIB_INSTALLED, reason="pwdlib not installed")
+def test_password_hash_static_cache_key_pwdlib() -> None:
+    from pwdlib.hashers.argon2 import Argon2Hasher as PwdlibArgon2Hasher
+    from sqlalchemy.sql.cache_key import NO_CACHE
+
+    from advanced_alchemy.types.password_hash.base import PasswordHash
+    from advanced_alchemy.types.password_hash.pwdlib import PwdlibHasher
+
+    weak = PasswordHash(backend=PwdlibHasher(PwdlibArgon2Hasher(time_cost=1)))
+    weak_copy = PasswordHash(backend=PwdlibHasher(PwdlibArgon2Hasher(time_cost=1)))
+    strong = PasswordHash(backend=PwdlibHasher(PwdlibArgon2Hasher(time_cost=2)))
+
+    assert weak._static_cache_key is not NO_CACHE
+    assert strong._static_cache_key is not NO_CACHE
+    assert hash(weak._static_cache_key) == hash(weak_copy._static_cache_key)
+    assert weak._static_cache_key == weak_copy._static_cache_key
+    assert weak._static_cache_key != strong._static_cache_key
+
+    class _PepperedHasher(PwdlibArgon2Hasher):
+        def __init__(self, pepper: str) -> None:
+            super().__init__(time_cost=1)
+            self.pepper = pepper
+
+    assert PasswordHash(backend=PwdlibHasher(_PepperedHasher("p1")))._static_cache_key is NO_CACHE
+
+
+class _StatelessCustomBackend(HashingBackend):
+    def hash(self, value: Any) -> str:
+        return str(value)
+
+    def verify(self, plain: Any, hashed: str) -> bool:
+        return str(plain) == hashed
+
+    def needs_rehash(self, hashed: str) -> bool:
+        return False
+
+    def compare_expression(self, column: Any, plain: Any) -> Any:
+        raise NotImplementedError
+
+
+class _PepperedDictBackend(_StatelessCustomBackend):
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
+
+
+class _MutableStateBackend(_StatelessCustomBackend):
+    def __init__(self) -> None:
+        self.state: dict[str, Any] = {"dynamic": 1}
+
+
+class _SlottedPepperedBackend(_StatelessCustomBackend):
+    __slots__ = ("pepper",)
+
+    def __init__(self, pepper: str) -> None:
+        self.pepper = pepper
+
+
+class _MangledSlottedPepperedBackend(_StatelessCustomBackend):
+    __slots__ = ("__pepper",)
+
+    def __init__(self, pepper: str) -> None:
+        self.__pepper = pepper
+
+
+class _UnboundSlottedBackend(_StatelessCustomBackend):
+    __slots__ = ("optional_slot",)
+
+
+@pytest.mark.parametrize(
+    "backend_factory",
+    [
+        lambda: _PepperedDictBackend("top-secret-pepper"),
+        _MutableStateBackend,
+        lambda: _SlottedPepperedBackend("top-secret-pepper"),
+        lambda: _MangledSlottedPepperedBackend("top-secret-pepper"),
+    ],
+)
+def test_password_hash_static_cache_key_stateful_custom_backend_returns_no_cache(
+    backend_factory: Any,
+) -> None:
+    """Verify stateful custom backends return ``NO_CACHE`` so backend secrets never enter cache keys."""
+    key = PasswordHash(backend=backend_factory())._static_cache_key
+    assert key is NO_CACHE
+    assert "top-secret-pepper" not in repr(key)
+
+
+@pytest.mark.parametrize("backend_cls", [_StatelessCustomBackend, _UnboundSlottedBackend])
+def test_password_hash_static_cache_key_stateless_custom_backend_and_subclass_attrs(
+    backend_cls: type[HashingBackend],
+) -> None:
+    """Verify stateless custom backends and ``cache_ok = True`` subclasses produce distinct cacheable keys."""
+
+    class CustomPasswordHash(PasswordHash):
+        cache_ok = True
+
+        def __init__(self, backend: HashingBackend, tag: str = "default") -> None:
+            self.tag = tag
+            super().__init__(backend=backend)
+
+    first = PasswordHash(backend=backend_cls())._static_cache_key
+    second = PasswordHash(backend=backend_cls())._static_cache_key
+    assert first is not NO_CACHE
+    assert first == second
+    assert hash(first) == hash(second)
+
+    sub_a = CustomPasswordHash(backend_cls(), tag="a")._static_cache_key
+    sub_b = CustomPasswordHash(backend_cls(), tag="b")._static_cache_key
+    assert sub_a is not NO_CACHE
+    assert sub_b is not NO_CACHE
+    assert sub_a != sub_b
+
+
+def test_password_hash_and_one_time_code_polymorphic_cache_keys() -> None:
+    """PasswordHash and OneTimeCode never mutate __dict__ and dispatch backend cache keys polymorphically."""
+    from typing import cast
+
+    from advanced_alchemy.types import OneTimeCode
+    from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
+    from advanced_alchemy.types.password_hash.bcrypt import BcryptHasher
+    from advanced_alchemy.types.password_hash.passlib import PasslibHasher
+    from advanced_alchemy.types.password_hash.pwdlib import PwdlibHasher
+
+    class StatelessBackend(HashingBackend):
+        def hash(self, value: Any) -> str:
+            return f"h:{value}"
+
+        def verify(self, plain: Any, hashed: str) -> bool:
+            return hashed == f"h:{plain}"
+
+        def needs_rehash(self, hashed: str) -> bool:
+            return False
+
+        def compare_expression(self, column: Any, plain: Any) -> Any:
+            raise NotImplementedError
+
+    class CustomCacheKeyBackend(StatelessBackend):
+        def __init__(self, cost: int) -> None:
+            self.cost = cost
+
+        def _cache_key(self) -> Any:
+            return (type(self), ("cost", self.cost))
+
+    ph1 = PasswordHash(backend=CustomCacheKeyBackend(4))
+    ph2 = PasswordHash(backend=CustomCacheKeyBackend(8))
+    otc1 = OneTimeCode(backend=CustomCacheKeyBackend(4), ttl_seconds=60)
+    otc2 = OneTimeCode(backend=CustomCacheKeyBackend(8), ttl_seconds=60)
+
+    assert ph1._static_cache_key != ph2._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert otc1._static_cache_key != otc2._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert "_static_cache_key" not in ph1.__dict__
+    assert "_static_cache_key" not in otc1.__dict__
+
+    # Stateless subclass caches by class; stateful subclass without _cache_key override falls back to NO_CACHE
+    assert StatelessBackend()._cache_key() == (StatelessBackend,)  # pyright: ignore[reportPrivateUsage]
+
+    class StatefulNoOverrideBackend(StatelessBackend):
+        def __init__(self, pepper: str) -> None:
+            self.pepper = pepper
+
+    assert StatefulNoOverrideBackend("a")._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    assert PasswordHash(backend=StatefulNoOverrideBackend("a"))._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    assert OneTimeCode(backend=StatefulNoOverrideBackend("a"))._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+
+    # Concrete optional-extra backends expose polymorphic _cache_key() implementations
+    bcrypt_a = object.__new__(BcryptHasher)
+    bcrypt_a._rounds = 10  # pyright: ignore[reportPrivateUsage]
+    bcrypt_a._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    bcrypt_a._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b = object.__new__(BcryptHasher)
+    bcrypt_b._rounds = 12  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    bcrypt_b._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    assert bcrypt_a._cache_key() != bcrypt_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+    assert bcrypt_a._cache_key() is bcrypt_a._cached_cache_key  # pyright: ignore[reportPrivateUsage]
+
+    class _FakeArgon2Inner:
+        def __init__(self, time_cost: int) -> None:
+            self.time_cost = time_cost
+            self.memory_cost = 65536
+            self.parallelism = 4
+            self.hash_len = 32
+            self.salt_len = 16
+            self.encoding = "utf-8"
+            self.type = "id"
+
+    argon_a = object.__new__(Argon2Hasher)
+    argon_a.hasher = _FakeArgon2Inner(2)  # type: ignore[assignment]
+    argon_a._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    argon_b = object.__new__(Argon2Hasher)
+    argon_b.hasher = _FakeArgon2Inner(3)  # type: ignore[assignment]
+    argon_b._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    assert argon_a._cache_key() != argon_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+    assert argon_a._cache_key() is argon_a._cached_cache_key  # pyright: ignore[reportPrivateUsage]
+
+    class _StatefulBcrypt(BcryptHasher):
+        pass
+
+    sb = object.__new__(_StatefulBcrypt)
+    sb._rounds = 12  # pyright: ignore[reportPrivateUsage]
+    sb._prefix = b"2b"  # pyright: ignore[reportPrivateUsage]
+    sb._cached_cache_key = None  # pyright: ignore[reportPrivateUsage]
+    sb.custom_pepper = "p"  # type: ignore[attr-defined]
+    assert sb._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+
+    class _FakePasslibCtx:
+        def __init__(self, schemes: list[str], deprecated: list[str]) -> None:
+            self._schemes = schemes
+            self._deprecated = deprecated
+
+        def schemes(self) -> list[str]:
+            return self._schemes
+
+        def to_dict(self) -> dict[str, Any]:
+            return {"schemes": self._schemes, "deprecated": self._deprecated}
+
+    pl_a = object.__new__(PasslibHasher)
+    pl_a.context = cast("Any", _FakePasslibCtx(["bcrypt"], ["auto"]))
+    pl_b = object.__new__(PasslibHasher)
+    pl_b.context = cast("Any", _FakePasslibCtx(["argon2"], ["auto"]))
+    assert pl_a._cache_key() != pl_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+
+    _FakePwdlibHasher = type("_FakePwdlibHasher", (), {"__module__": "pwdlib.hashers.bcrypt"})
+    pw_inner_a = _FakePwdlibHasher()
+    pw_inner_a.rounds = 10  # type: ignore[attr-defined]
+    pw_inner_b = _FakePwdlibHasher()
+    pw_inner_b.rounds = 12  # type: ignore[attr-defined]
+    pw_a = object.__new__(PwdlibHasher)
+    pw_a.hasher = pw_inner_a  # type: ignore[assignment]
+    pw_b = object.__new__(PwdlibHasher)
+    pw_b.hasher = pw_inner_b  # type: ignore[assignment]
+    assert pw_a._cache_key() != pw_b._cache_key()  # pyright: ignore[reportPrivateUsage]
+
+    pw_custom = object.__new__(PwdlibHasher)
+    pw_custom.hasher = _FakeArgon2Inner(2)  # type: ignore[assignment]
+    assert pw_custom._cache_key() is NO_CACHE  # pyright: ignore[reportPrivateUsage]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import Generator
 from io import StringIO
@@ -10,24 +11,30 @@ from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
+import sqlalchemy
+import sqlalchemy.ext.asyncio
 from _pytest.monkeypatch import MonkeyPatch
 from alembic.util.exc import CommandError
 from anyio import Path as AsyncPath
 from pytest import CaptureFixture, FixtureRequest
 from pytest_lazy_fixtures import lf
-from sqlalchemy import Engine, ForeignKey, String, event
+from sqlalchemy import Connection, Engine, ForeignKey, NullPool, String, event, inspect, text
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+from sqlalchemy.pool import AsyncAdaptedQueuePool, StaticPool
 
 from advanced_alchemy import base, mixins
 from advanced_alchemy.alembic import commands
 from advanced_alchemy.alembic.utils import drop_all, dump_tables
 from advanced_alchemy.config.asyncio import AlembicAsyncConfig
 from advanced_alchemy.config.sync import AlembicSyncConfig
-from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
+from advanced_alchemy.extensions.litestar import EngineConfig, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.utils.fixtures import open_fixture_sync
 from advanced_alchemy.utils.sync_tools import async_
 from tests.helpers import maybe_async
+from tests.integration.helpers import ASYNC_ENGINE_PARAMS, SYNC_ENGINE_PARAMS
+from tests.integration.repository_fixtures import SchemaManager
 
 pytestmark = [
     pytest.mark.integration,
@@ -35,72 +42,7 @@ pytestmark = [
 
 
 @pytest.fixture(
-    params=[
-        pytest.param(
-            "sqlite_engine",
-            marks=[
-                pytest.mark.sqlite,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("sqlite"),
-            ],
-        ),
-        pytest.param(
-            "duckdb_engine",
-            marks=[
-                pytest.mark.duckdb,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("duckdb"),
-            ],
-        ),
-        pytest.param(
-            "oracle18c_engine",
-            marks=[
-                pytest.mark.oracledb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle18"),
-            ],
-        ),
-        pytest.param(
-            "oracle23ai_engine",
-            marks=[
-                pytest.mark.oracledb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle23"),
-            ],
-        ),
-        pytest.param(
-            "psycopg_engine",
-            marks=[
-                pytest.mark.psycopg_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "spanner_engine",
-            marks=[
-                pytest.mark.spanner,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("spanner"),
-            ],
-        ),
-        pytest.param(
-            "mssql_engine",
-            marks=[
-                pytest.mark.mssql_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mssql"),
-            ],
-        ),
-        pytest.param(
-            "cockroachdb_engine",
-            marks=[
-                pytest.mark.cockroachdb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("cockroachdb"),
-            ],
-        ),
-    ],
+    params=[param for param in SYNC_ENGINE_PARAMS if param.values[0] != "mock_sync_engine"],
 )
 def sync_sqlalchemy_config(request: FixtureRequest) -> Generator[SQLAlchemySyncConfig, None, None]:
     engine = cast(Engine, request.getfixturevalue(request.param))
@@ -113,72 +55,7 @@ def sync_sqlalchemy_config(request: FixtureRequest) -> Generator[SQLAlchemySyncC
 
 
 @pytest.fixture(
-    params=[
-        pytest.param(
-            "aiosqlite_engine",
-            marks=[
-                pytest.mark.aiosqlite,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("sqlite"),
-            ],
-        ),
-        pytest.param(
-            "asyncmy_engine",
-            marks=[
-                pytest.mark.asyncmy,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mysql"),
-            ],
-        ),
-        pytest.param(
-            "asyncpg_engine",
-            marks=[
-                pytest.mark.asyncpg,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "psycopg_async_engine",
-            marks=[
-                pytest.mark.psycopg_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "cockroachdb_async_engine",
-            marks=[
-                pytest.mark.cockroachdb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("cockroachdb"),
-            ],
-        ),
-        pytest.param(
-            "oracle18c_async_engine",
-            marks=[
-                pytest.mark.oracledb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle18"),
-            ],
-        ),
-        pytest.param(
-            "oracle23ai_async_engine",
-            marks=[
-                pytest.mark.oracledb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle23"),
-            ],
-        ),
-        pytest.param(
-            "mssql_async_engine",
-            marks=[
-                pytest.mark.mssql_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mssql"),
-            ],
-        ),
-    ],
+    params=[param for param in ASYNC_ENGINE_PARAMS if param.values[0] != "mock_async_engine"],
 )
 def async_sqlalchemy_config(
     request: FixtureRequest,
@@ -281,26 +158,731 @@ def test_alembic_version_table_schema(
             cursor.execute("ATTACH DATABASE ? AS custom_schema", (str(schema_database),))
             cursor.close()
 
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        migration_commands.revision(message="version table schema", rev_id="schema_test")
+        output = StringIO()
+        migration_commands.config.output_buffer = output
+        migration_commands.upgrade(sql=offline)
+
+        if offline:
+            table = "custom_schema.alembic_versions" if schema else "alembic_versions"
+            assert f"CREATE TABLE {table}" in output.getvalue()
+            assert f"INSERT INTO {table}" in output.getvalue()
+        else:
+            with sqlite3.connect(schema_database if schema else database) as connection:
+                assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("schema_test",)]
+            if schema is not None:
+                with sqlite3.connect(database) as connection:
+                    assert (
+                        connection.execute("SELECT name FROM sqlite_master WHERE name = 'alembic_versions'").fetchall()
+                        == []
+                    )
+    finally:
+        if isinstance(engine, AsyncEngine):
+            asyncio.run(engine.dispose())
+        else:
+            engine.dispose()
+
+
+def _add_create_table_to_revision(rev_path: Path, table_name: str) -> None:
+    rev_source = rev_path.read_text(encoding="utf-8")
+    rev_path.write_text(
+        rev_source.replace(
+            'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+            (
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                f'    op.create_table("{table_name}", sa.Column("id", sa.Integer(), primary_key=True))'
+            ),
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.sqlite
+@pytest.mark.xdist_group("sqlite")
+@pytest.mark.parametrize(
+    "poolclass",
+    [None, StaticPool],
+    ids=["default_pool", "static_pool"],
+)
+def test_alembic_sync_preserves_in_memory_database(tmp_project_dir: Path, poolclass: Any) -> None:
+    """Sync online migrations must not dispose a caller-owned in-memory engine."""
+    engine_config = EngineConfig(poolclass=poolclass) if poolclass is not None else EngineConfig()
+    sqlalchemy_config = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        engine_config=engine_config,
+    )
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="create sync memory table", rev_id="mem_sync_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "sync_memory_items")
+
+        migration_commands.upgrade(revision="head")
+
+        assert engine.pool is pool_before
+        with engine.connect() as connection:
+            tables = set(inspect(connection).get_table_names())
+            assert {"sync_memory_items", "alembic_versions"} <= tables
+            versions = list(connection.execute(text("SELECT version_num FROM alembic_versions")).scalars().all())
+            assert versions == ["mem_sync_001"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.sqlite
+@pytest.mark.xdist_group("sqlite")
+def test_alembic_sync_preserves_caller_pooled_connections(tmp_project_dir: Path) -> None:
+    """Sync online migrations must not dispose or tear down a caller-owned QueuePool."""
+    database = tmp_project_dir / "pooled_sync.db"
+    sqlalchemy_config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{database}")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.pool
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+
+        closed_connections = 0
+
+        @event.listens_for(engine, "close")
+        def _count_close(_dbapi_connection: Any, _connection_record: Any) -> None:
+            nonlocal closed_connections
+            closed_connections += 1
+
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        migration_commands.revision(message="pooled sync test", rev_id="pool_sync_001")
+        migration_commands.upgrade(revision="head")
+
+        assert engine.pool is pool_before
+        assert closed_connections == 0
+        with engine.connect() as connection:
+            versions = list(connection.execute(text("SELECT version_num FROM alembic_versions")).scalars().all())
+            assert versions == ["pool_sync_001"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.aiosqlite
+@pytest.mark.xdist_group("sqlite")
+def test_alembic_async_preserves_in_memory_database(tmp_project_dir: Path) -> None:
+    """Async online migrations must not dispose a caller-owned in-memory StaticPool engine."""
+    sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.sync_engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="create async memory table", rev_id="mem_async_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "async_memory_items")
+
+        migration_commands.upgrade(revision="head")
+
+        assert engine.sync_engine.pool is pool_before
+
+        async def _verify() -> tuple[set[str], list[str]]:
+            async with engine.connect() as connection:
+                tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+                result = await connection.execute(text("SELECT version_num FROM alembic_versions"))
+                return tables, list(result.scalars().all())
+
+        tables, versions = asyncio.run(_verify())
+        assert {"async_memory_items", "alembic_versions"} <= tables
+        assert versions == ["mem_async_001"]
+    finally:
+        asyncio.run(engine.dispose())
+
+
+@pytest.mark.aiosqlite
+@pytest.mark.xdist_group("sqlite")
+def test_alembic_async_pooled_engine_detaches_without_disposing_or_cross_loop_leak(tmp_project_dir: Path) -> None:
+    """Async pooled engines must stay usable across subsequent event loops without disposing the caller's pool."""
+    database = tmp_project_dir / "pooled_async.db"
+    sqlalchemy_config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{database}",
+        engine_config=EngineConfig(
+            poolclass=AsyncAdaptedQueuePool,
+            pool_size=1,
+            max_overflow=0,
+        ),
+    )
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.sync_engine.pool
+    connection_loops: dict[int, asyncio.AbstractEventLoop] = {}
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _record_connect_loop(dbapi_connection: Any, _connection_record: Any) -> None:
+        connection_loops[id(dbapi_connection)] = asyncio.get_running_loop()
+
+    @event.listens_for(engine.sync_engine, "checkout")
+    def _assert_same_loop(dbapi_connection: Any, _connection_record: Any, _connection_proxy: Any) -> None:
+        created_loop = connection_loops.get(id(dbapi_connection))
+        current_loop = asyncio.get_running_loop()
+        if created_loop is not None and created_loop is not current_loop:
+            msg = f"Pooled connection bound to loop {id(created_loop)} reused on loop {id(current_loop)}"
+            raise RuntimeError(msg)
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+
+        rev1 = migration_commands.revision(message="first table", rev_id="pool_async_001")
+        assert rev1 is not None
+        assert not isinstance(rev1, list)
+        _add_create_table_to_revision(Path(rev1.path), "async_pool_first")
+        migration_commands.upgrade(revision="head")
+
+        rev2 = migration_commands.revision(message="second table", rev_id="pool_async_002")
+        assert rev2 is not None
+        assert not isinstance(rev2, list)
+        _add_create_table_to_revision(Path(rev2.path), "async_pool_second")
+        migration_commands.upgrade(revision="head")
+
+        assert engine.sync_engine.pool is pool_before
+
+        async def _verify() -> tuple[set[str], list[str]]:
+            async with engine.connect() as connection:
+                tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+                result = await connection.execute(text("SELECT version_num FROM alembic_versions"))
+                return tables, list(result.scalars().all())
+
+        tables, versions = asyncio.run(_verify())
+        assert {"async_pool_first", "async_pool_second", "alembic_versions"} <= tables
+        assert versions == ["pool_async_002"]
+    finally:
+        asyncio.run(engine.dispose())
+
+
+@pytest.mark.parametrize(
+    "driver",
+    [
+        pytest.param(
+            "asyncpg",
+            marks=[pytest.mark.asyncpg, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+        pytest.param(
+            "psycopg_async",
+            marks=[pytest.mark.psycopg_async, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+    ],
+)
+def test_alembic_postgres_async_pooled_engine_survives_across_event_loops(
+    request: FixtureRequest,
+    tmp_project_dir: Path,
+    driver: str,
+) -> None:
+    """Real async PostgreSQL pooled engines must remain reusable across event loops without pool disposal."""
+    url = cast(
+        str,
+        request.getfixturevalue("postgres_asyncpg_url" if driver == "asyncpg" else "postgres_psycopg_url"),
+    )
+    sqlalchemy_config = SQLAlchemyAsyncConfig(
+        connection_string=url,
+        engine_config=EngineConfig(pool_size=1, max_overflow=0),
+    )
+    engine = sqlalchemy_config.get_engine()
+    version_table = sqlalchemy_config.alembic_config.version_table_name
+    table_names = ("pg_pool_preserve_first", "pg_pool_preserve_second")
+
+    async def _reset_db() -> None:
+        async with engine.begin() as connection:
+            for tbl in table_names:
+                await connection.execute(text(f"DROP TABLE IF EXISTS {tbl}"))
+            await connection.execute(text(f"DROP TABLE IF EXISTS {version_table}"))
+        await engine.dispose()
+
+    asyncio.run(_reset_db())
+    pool_before = engine.sync_engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+
+        rev1 = migration_commands.revision(message="first pg table", rev_id="pg_pool_001")
+        assert rev1 is not None
+        assert not isinstance(rev1, list)
+        _add_create_table_to_revision(Path(rev1.path), table_names[0])
+        migration_commands.upgrade(revision="head")
+
+        rev2 = migration_commands.revision(message="failing pg migration", rev_id="pg_pool_002")
+        assert rev2 is not None
+        assert not isinstance(rev2, list)
+        rev2_path = Path(rev2.path)
+        rev2_original = rev2_path.read_text(encoding="utf-8")
+        rev2_path.write_text(
+            rev2_original.replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    raise RuntimeError("simulated pg migration failure")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="simulated pg migration failure"):
+            migration_commands.upgrade(revision="head")
+
+        rev2_path.write_text(rev2_original, encoding="utf-8")
+        _add_create_table_to_revision(rev2_path, table_names[1])
+        migration_commands.upgrade(revision="head")
+
+        assert engine.sync_engine.pool is pool_before
+
+        async def _verify() -> tuple[set[str], list[str]]:
+            async with engine.connect() as connection:
+                tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+                result = await connection.execute(text(f"SELECT version_num FROM {version_table}"))
+                versions = list(result.scalars().all())
+            await engine.dispose()
+            return tables, versions
+
+        tables, versions = asyncio.run(_verify())
+        assert set(table_names) <= tables
+        assert versions == ["pg_pool_002"]
+    finally:
+        asyncio.run(_reset_db())
+
+
+@pytest.mark.sqlite
+@pytest.mark.xdist_group("sqlite")
+def test_alembic_sync_uses_shared_connection_attribute(tmp_project_dir: Path) -> None:
+    """Sync template should support sharing an active connection via ``config.attributes['connection']``."""
+    sqlalchemy_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="shared sync connection", rev_id="shared_sync_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "shared_sync_items")
+
+        with engine.connect() as connection:
+            migration_commands.config.attributes["connection"] = connection
+            migration_commands.upgrade(revision="head")
+
+        assert engine.pool is pool_before
+        with engine.connect() as connection:
+            tables = set(inspect(connection).get_table_names())
+            assert {"shared_sync_items", "alembic_versions"} <= tables
+            versions = list(connection.execute(text("SELECT version_num FROM alembic_versions")).scalars().all())
+            assert versions == ["shared_sync_001"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.aiosqlite
+@pytest.mark.xdist_group("sqlite")
+async def test_alembic_async_uses_shared_connection_attribute_in_running_loop(tmp_project_dir: Path) -> None:
+    """Async template should run inside an active event loop when ``config.attributes['connection']`` is supplied."""
+    sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.sync_engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="shared async connection", rev_id="shared_async_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "shared_async_items")
+
+        def _run_upgrade(sync_connection: Connection) -> None:
+            migration_commands.config.attributes["connection"] = sync_connection
+            migration_commands.upgrade(revision="head")
+
+        async with engine.connect() as connection:
+            await connection.run_sync(_run_upgrade)
+
+        assert engine.sync_engine.pool is pool_before
+        async with engine.connect() as connection:
+            tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+            result = await connection.execute(text("SELECT version_num FROM alembic_versions"))
+            assert {"shared_async_items", "alembic_versions"} <= tables
+            assert list(result.scalars().all()) == ["shared_async_001"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.xdist_group("sqlite")
+@pytest.mark.parametrize(
+    "async_mode",
+    [
+        pytest.param(False, id="sync", marks=[pytest.mark.sqlite, pytest.mark.integration]),
+        pytest.param(True, id="async", marks=[pytest.mark.aiosqlite, pytest.mark.integration]),
+    ],
+)
+@pytest.mark.parametrize("should_fail", [False, True], ids=["success", "error"])
+def test_alembic_env_disposes_fallback_engine_when_config_engine_is_none(
+    tmp_project_dir: Path,
+    monkeypatch: MonkeyPatch,
+    async_mode: bool,
+    should_fail: bool,
+) -> None:
+    """Templates must still dispose engines they create locally when ``config.engine`` is ``None``."""
+    database = tmp_project_dir / "fallback_dispose.db"
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if async_mode:
+        sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{database}")
+    else:
+        sqlalchemy_config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{database}")
+
+    engine = sqlalchemy_config.get_engine()
+    dispose_calls = 0
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="fallback engine", rev_id="fallback_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        if should_fail:
+            rev_path = Path(script.path)
+            rev_path.write_text(
+                rev_path.read_text(encoding="utf-8").replace(
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                    (
+                        'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                        '    raise RuntimeError("fallback migration failed")'
+                    ),
+                ),
+                encoding="utf-8",
+            )
+        migration_commands.config.engine = None  # type: ignore[assignment]
+
+        created_engines: list[Engine | AsyncEngine] = []
+
+        if async_mode:
+            real_factory = sqlalchemy.ext.asyncio.async_engine_from_config
+            original_async_dispose = AsyncEngine.dispose
+
+            def _tracked_async_factory(*args: Any, **kwargs: Any) -> AsyncEngine:
+                created = real_factory(*args, **kwargs)
+                created_engines.append(created)
+                return created
+
+            async def _tracked_async_dispose(self: AsyncEngine, *args: Any, **kwargs: Any) -> None:
+                nonlocal dispose_calls
+                if self in created_engines:
+                    dispose_calls += 1
+                await original_async_dispose(self, *args, **kwargs)
+
+            monkeypatch.setattr(sqlalchemy.ext.asyncio, "async_engine_from_config", _tracked_async_factory)
+            monkeypatch.setattr(AsyncEngine, "dispose", _tracked_async_dispose)
+        else:
+            real_sync_factory = sqlalchemy.engine_from_config
+            original_sync_dispose = Engine.dispose
+
+            def _tracked_sync_factory(*args: Any, **kwargs: Any) -> Engine:
+                created = real_sync_factory(*args, **kwargs)
+                created_engines.append(created)
+                return created
+
+            def _tracked_sync_dispose(self: Engine, *args: Any, **kwargs: Any) -> None:
+                nonlocal dispose_calls
+                if self in created_engines:
+                    dispose_calls += 1
+                original_sync_dispose(self, *args, **kwargs)
+
+            monkeypatch.setattr(sqlalchemy, "engine_from_config", _tracked_sync_factory)
+            monkeypatch.setattr(Engine, "dispose", _tracked_sync_dispose)
+
+        if should_fail:
+            with pytest.raises(RuntimeError, match="fallback migration failed"):
+                migration_commands.upgrade(revision="head")
+        else:
+            migration_commands.upgrade(revision="head")
+
+        assert len(created_engines) == 1
+        assert dispose_calls == 1
+        if not should_fail:
+            with sqlite3.connect(database) as connection:
+                assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("fallback_001",)]
+    finally:
+        if isinstance(engine, AsyncEngine):
+            asyncio.run(engine.dispose())
+        else:
+            engine.dispose()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+def test_alembic_offline_sql_postgresql_is_transactional(tmp_project_dir: Path, async_mode: bool) -> None:
+    """Offline PostgreSQL SQL output should keep DDL inside a single BEGIN/COMMIT block."""
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if async_mode:
+        pytest.importorskip("asyncpg")
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string="postgresql+asyncpg://user:pass@localhost/db",
+        )
+    else:
+        pytest.importorskip("psycopg")
+        sqlalchemy_config = SQLAlchemySyncConfig(
+            connection_string="postgresql+psycopg://user:pass@localhost/db",
+        )
+
     migration_commands = commands.AlembicCommands(sqlalchemy_config)
     migration_commands.init(directory="migrations")
-    migration_commands.revision(message="version table schema", rev_id="schema_test")
+    script = migration_commands.revision(message="create offline table", rev_id="offline_tx_001")
+    assert script is not None
+    assert not isinstance(script, list)
+    rev_path = Path(script.path)
+    rev_source = rev_path.read_text(encoding="utf-8")
+    assert "autocommit_block" not in rev_source
+    rev_path.write_text(
+        rev_source.replace(
+            'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+            (
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                '    op.create_table("offline_tx_test", sa.Column("id", sa.Integer(), primary_key=True))'
+            ),
+        ),
+        encoding="utf-8",
+    )
+
     output = StringIO()
     migration_commands.config.output_buffer = output
-    migration_commands.upgrade(sql=offline)
+    migration_commands.upgrade(sql=True)
 
-    if offline:
-        table = "custom_schema.alembic_versions" if schema else "alembic_versions"
-        assert f"CREATE TABLE {table}" in output.getvalue()
-        assert f"INSERT INTO {table}" in output.getvalue()
+    sql_output = output.getvalue()
+    begin_idx = sql_output.index("BEGIN;")
+    create_idx = sql_output.index("CREATE TABLE offline_tx_test")
+    version_insert_idx = sql_output.index("INSERT INTO alembic_versions")
+    commit_idx = sql_output.index("COMMIT;")
+
+    assert begin_idx < create_idx < version_insert_idx < commit_idx
+    assert "COMMIT;" not in sql_output[begin_idx:create_idx]
+
+
+@pytest.mark.xdist_group("sqlite")
+@pytest.mark.parametrize(
+    "async_mode",
+    [
+        pytest.param(False, id="sync", marks=[pytest.mark.sqlite, pytest.mark.integration]),
+        pytest.param(True, id="async", marks=[pytest.mark.aiosqlite, pytest.mark.integration]),
+    ],
+)
+def test_alembic_sqlite_data_migration_rolls_back_on_failure(tmp_project_dir: Path, async_mode: bool) -> None:
+    """Data migrations in ``data_upgrades()`` should roll back atomically on failure."""
+    database = tmp_project_dir / "dml_rollback.db"
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if async_mode:
+        sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{database}")
     else:
-        with sqlite3.connect(schema_database if schema else database) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("schema_test",)]
-        if schema is not None:
-            with sqlite3.connect(database) as connection:
-                assert (
-                    connection.execute("SELECT name FROM sqlite_master WHERE name = 'alembic_versions'").fetchall()
-                    == []
-                )
+        sqlalchemy_config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{database}")
+
+    engine = sqlalchemy_config.get_engine()
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+
+        rev1 = migration_commands.revision(message="create items table", rev_id="dml_rev_001")
+        assert rev1 is not None
+        assert not isinstance(rev1, list)
+        rev1_path = Path(rev1.path)
+        rev1_path.write_text(
+            rev1_path.read_text(encoding="utf-8").replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    op.create_table("tx_dml_items", sa.Column("id", sa.Integer(), primary_key=True), sa.Column("name", sa.String(50), nullable=False))'
+                ),
+            ),
+            encoding="utf-8",
+        )
+        migration_commands.upgrade(revision="head")
+
+        rev2 = migration_commands.revision(message="failing data upgrade", rev_id="dml_rev_002")
+        assert rev2 is not None
+        assert not isinstance(rev2, list)
+        rev2_path = Path(rev2.path)
+        rev2_path.write_text(
+            rev2_path.read_text(encoding="utf-8").replace(
+                'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""',
+                (
+                    'def data_upgrades() -> None:\n    """Add any optional data upgrade migrations here!"""\n'
+                    "    op.execute(\"INSERT INTO tx_dml_items (id, name) VALUES (1, 'should_rollback')\")\n"
+                    '    raise RuntimeError("data upgrade failed")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(RuntimeError, match="data upgrade failed"):
+            migration_commands.upgrade(revision="head")
+
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT id, name FROM tx_dml_items").fetchall() == []
+            assert connection.execute("SELECT version_num FROM alembic_versions").fetchall() == [("dml_rev_001",)]
+    finally:
+        if isinstance(engine, AsyncEngine):
+            asyncio.run(engine.dispose())
+        else:
+            engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "driver",
+    [
+        pytest.param(
+            "psycopg",
+            marks=[pytest.mark.psycopg_sync, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+        pytest.param(
+            "asyncpg",
+            marks=[pytest.mark.asyncpg, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+        pytest.param(
+            "psycopg_async",
+            marks=[pytest.mark.psycopg_async, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+    ],
+)
+def test_alembic_postgres_ddl_rolls_back_on_failure(
+    request: FixtureRequest,
+    tmp_project_dir: Path,
+    driver: str,
+) -> None:
+    """PostgreSQL DDL in ``upgrade()`` and ``downgrade()`` should roll back completely on error."""
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if driver == "asyncpg":
+        url = cast(str, request.getfixturevalue("postgres_asyncpg_url"))
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(poolclass=NullPool),
+        )
+    elif driver == "psycopg_async":
+        url = cast(str, request.getfixturevalue("postgres_psycopg_url"))
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(poolclass=NullPool),
+        )
+    else:
+        url = cast(str, request.getfixturevalue("postgres_psycopg_url"))
+        sqlalchemy_config = SQLAlchemySyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(poolclass=NullPool),
+        )
+
+    engine = sqlalchemy_config.get_engine()
+    version_table = sqlalchemy_config.alembic_config.version_table_name
+    table_names = ("tx_pg_rollback_first", "tx_pg_rollback_second", "tx_pg_downgrade_keep")
+
+    def _cleanup() -> None:
+        if isinstance(engine, AsyncEngine):
+
+            async def _drop_async() -> None:
+                async with engine.begin() as conn:
+                    for tbl in table_names:
+                        await conn.execute(text(f"DROP TABLE IF EXISTS {tbl}"))
+                    await conn.execute(text(f"DROP TABLE IF EXISTS {version_table}"))
+                await engine.dispose()
+
+            asyncio.run(_drop_async())
+        else:
+            with engine.begin() as conn:
+                for tbl in table_names:
+                    conn.execute(text(f"DROP TABLE IF EXISTS {tbl}"))
+                conn.execute(text(f"DROP TABLE IF EXISTS {version_table}"))
+
+    def _get_tables_and_versions() -> tuple[set[str], list[str]]:
+        if isinstance(engine, AsyncEngine):
+
+            async def _inspect_async() -> tuple[set[str], list[str]]:
+                async with engine.connect() as conn:
+                    existing_tables = set(await conn.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+                    versions: list[str] = []
+                    if version_table in existing_tables:
+                        result = await conn.execute(text(f"SELECT version_num FROM {version_table}"))
+                        versions = list(result.scalars().all())
+                await engine.dispose()
+                return existing_tables, versions
+
+            return asyncio.run(_inspect_async())
+        with engine.connect() as conn:
+            existing_tables = set(inspect(conn).get_table_names())
+            versions = []
+            if version_table in existing_tables:
+                versions = list(conn.execute(text(f"SELECT version_num FROM {version_table}")).scalars().all())
+            return existing_tables, versions
+
+    _cleanup()
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+
+        rev_fail = migration_commands.revision(message="failing ddl upgrade", rev_id="pg_tx_fail_001")
+        assert rev_fail is not None
+        assert not isinstance(rev_fail, list)
+        rev_fail_path = Path(rev_fail.path)
+        rev_fail_source = rev_fail_path.read_text(encoding="utf-8")
+        rev_fail_path.write_text(
+            rev_fail_source.replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    op.create_table("tx_pg_rollback_first", sa.Column("id", sa.Integer(), primary_key=True))\n'
+                    '    op.create_table("tx_pg_rollback_second", sa.Column("id", sa.Integer(), primary_key=True))\n'
+                    '    op.execute("CREATE TABLE tx_pg_rollback_first (id INT)")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ProgrammingError):
+            migration_commands.upgrade(revision="head")
+
+        existing_tables, versions = _get_tables_and_versions()
+        assert "tx_pg_rollback_first" not in existing_tables
+        assert "tx_pg_rollback_second" not in existing_tables
+        assert versions == []
+
+        rev_fail_path.write_text(
+            rev_fail_source.replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    op.create_table("tx_pg_rollback_first", sa.Column("id", sa.Integer(), primary_key=True))\n'
+                    '    op.create_table("tx_pg_downgrade_keep", sa.Column("id", sa.Integer(), primary_key=True))'
+                ),
+            ).replace(
+                'def schema_downgrades() -> None:\n    """schema downgrade migrations go here."""\n    pass',
+                (
+                    'def schema_downgrades() -> None:\n    """schema downgrade migrations go here."""\n'
+                    '    op.drop_table("tx_pg_downgrade_keep")\n'
+                    '    raise RuntimeError("downgrade failed")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+
+        migration_commands.upgrade(revision="head")
+        existing_tables, versions = _get_tables_and_versions()
+        assert "tx_pg_rollback_first" in existing_tables
+        assert "tx_pg_downgrade_keep" in existing_tables
+        assert versions == ["pg_tx_fail_001"]
+
+        with pytest.raises(RuntimeError, match="downgrade failed"):
+            migration_commands.downgrade(revision="base")
+
+        existing_tables, versions = _get_tables_and_versions()
+        assert "tx_pg_downgrade_keep" in existing_tables
+        assert versions == ["pg_tx_fail_001"]
+    finally:
+        _cleanup()
 
 
 async def test_alembic_init(alembic_commands: commands.AlembicCommands, tmp_project_dir: Path) -> None:
@@ -360,6 +942,7 @@ async def test_drop_all(
         alembic_commands.config.version_table_name,
         base.metadata_registry.get(alembic_commands.config.bind_key),
     )
+    SchemaManager.invalidate(any_config.get_engine())
     result = capfd.readouterr()
     assert "Successfully dropped all objects" in result.out
 

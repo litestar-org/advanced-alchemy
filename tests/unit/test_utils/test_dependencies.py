@@ -1,6 +1,7 @@
 """Unit tests for shared dependency-injection utilities."""
 
 import datetime as dt
+import threading
 from decimal import Decimal
 from enum import Enum
 from types import SimpleNamespace
@@ -144,6 +145,78 @@ def test_dependency_cache_singleton() -> None:
     assert first is second
 
 
+def test_singleton_meta_concurrent_creation() -> None:
+    """Verify SingletonMeta instantiates once across concurrent callers."""
+    init_count = 0
+    first_entered = threading.Event()
+    second_attempting = threading.Event()
+
+    class ConcurrentSingleton(metaclass=SingletonMeta):
+        def __init__(self) -> None:
+            nonlocal init_count
+            init_count += 1
+            if init_count == 1:
+                first_entered.set()
+                second_attempting.wait(timeout=0.5)
+                threading.Event().wait(0.01)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(SingletonMeta, "_instances", {})
+        instances: list[ConcurrentSingleton] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def _first() -> None:
+            try:
+                instance = ConcurrentSingleton()
+                with lock:
+                    instances.append(instance)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def _peer() -> None:
+            try:
+                first_entered.wait(timeout=2)
+                second_attempting.set()
+                instance = ConcurrentSingleton()
+                with lock:
+                    instances.append(instance)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_first), *(threading.Thread(target=_peer) for _ in range(7))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        assert errors == []
+        assert len(instances) == 8
+        assert init_count == 1
+        assert all(inst is instances[0] for inst in instances)
+
+
+def test_singleton_meta_allows_cross_thread_nested_singleton_init() -> None:
+    """Verify constructing a different singleton from a worker thread inside __init__ does not deadlock."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(SingletonMeta, "_instances", {})
+
+        class Inner(metaclass=SingletonMeta):
+            pass
+
+        class Outer(metaclass=SingletonMeta):
+            def __init__(self) -> None:
+                inner_holder: list[Inner] = []
+                thread = threading.Thread(target=lambda: inner_holder.append(Inner()))
+                thread.start()
+                thread.join(timeout=2)
+                assert not thread.is_alive()
+                self.inner = inner_holder[0]
+
+        outer = Outer()
+        assert outer.inner is Inner()
+
+
 def test_dependency_cache_add_get_dependencies() -> None:
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(SingletonMeta, "_instances", {})
@@ -154,6 +227,27 @@ def test_dependency_cache_add_get_dependencies() -> None:
 
         assert cache.get_dependencies("key") == dependencies
         assert cache.get_dependencies("missing") is None
+
+
+class _ListSubclass(list[Any]):
+    pass
+
+
+class _SetSubclass(set[Any]):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (FieldNameType(name="id", type_hint=str), ("id", str)),
+        (_ListSubclass([{"b": 2, "a": 1}]), [{"a": 1, "b": 2}]),
+        (_SetSubclass(["b", "a"]), {"a", "b"}),
+    ],
+)
+def test_make_hashable_normalizes_container_subclasses(left: Any, right: Any) -> None:
+    """Verify make_hashable recurses into NamedTuple, list, and set subclasses rather than stringifying them."""
+    assert make_hashable(left) == make_hashable(right)
 
 
 def test_dependency_cache_get_set_by_config() -> None:
@@ -432,11 +526,26 @@ def test_build_field_filter_string_prefix_suffix_and_decorator_types(
     assert isinstance(built, ComparisonFilter)
     assert built.operator == expected_op
     assert built.value == "pre"
+    assert built.escape_wildcards is False
     label_spec = next(spec for spec in specs if spec.field_path == "label")
     assert label_spec.value_type is str
 
     with pytest.raises(ImproperConfigurationError, match="Expected a SQLAlchemy mapped model"):
         resolve_filter_fields(["name"], dict)
+
+
+@pytest.mark.parametrize("operator", ["startswith", "endswith"])
+@pytest.mark.parametrize("ignore_case", [True, False])
+@pytest.mark.parametrize("escape_wildcards", [True, False])
+def test_build_field_filter_prefix_suffix_honors_escape_wildcards(
+    operator: Any,
+    ignore_case: bool,
+    escape_wildcards: bool,
+) -> None:
+    (spec,) = resolve_filter_fields({"slug": {operator}}, _WrappedGridModel)
+    built = build_field_filter(spec, "50%", ignore_case=ignore_case, escape_wildcards=escape_wildcards)
+    assert isinstance(built, ComparisonFilter)
+    assert built.escape_wildcards is escape_wildcards
 
 
 @pytest.mark.parametrize(

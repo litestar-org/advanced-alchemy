@@ -234,7 +234,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
             expires_at = dt.datetime.now(dt.timezone.utc) + delta
 
         with self._get_sync_session() as session, session.begin():
-            dialect = self._require_dialect(session.bind)
+            dialect = self._require_dialect(session.bind or session.get_bind())
             dialect_name = dialect.name
 
             values = {
@@ -378,7 +378,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
         if renew_for:
             with self._get_sync_session() as session, session.begin():
-                dialect_name = self._require_dialect(session.bind).name
+                dialect_name = self._require_dialect(session.bind or session.get_bind()).name
                 row = session.execute(
                     select(self._model.value, self._model.expires_at).where(
                         self._model.key == db_key,
@@ -403,7 +403,7 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
                 return self._decode_base64_value(value, dialect_name)
 
         with self._get_sync_session() as session:
-            dialect_name = self._require_dialect(session.bind).name
+            dialect_name = self._require_dialect(session.bind or session.get_bind()).name
             stored_value = session.execute(
                 select(self._model.value).where(
                     self._model.key == db_key,

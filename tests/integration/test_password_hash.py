@@ -7,9 +7,9 @@ from passlib.context import CryptContext
 from pwdlib.hashers.argon2 import Argon2Hasher as PwdlibArgon2Hasher
 from sqlalchemy import Engine, String, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
-from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from advanced_alchemy.base import BigIntBase
+from advanced_alchemy import base, mixins
 from advanced_alchemy.types import EncryptedString, PasswordHash
 from advanced_alchemy.types.encrypted_string import FernetBackend, PGCryptoBackend
 from advanced_alchemy.types.password_hash.argon2 import Argon2Hasher
@@ -27,8 +27,14 @@ pytestmark = [
 ]
 
 
-# Define the User model using PasswordHash
-class User(BigIntBase):
+_password_registry = base.create_registry()
+
+
+class _PasswordBigIntBase(mixins.BigIntPrimaryKey, base.CommonTableAttributes, DeclarativeBase):
+    registry = _password_registry
+
+
+class User(_PasswordBigIntBase):
     __tablename__ = "test_user_password_hash"
     name: Mapped[str] = mapped_column(String(50))
     passlib_password: Mapped[Optional[str]] = mapped_column(

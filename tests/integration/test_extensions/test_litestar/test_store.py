@@ -22,7 +22,7 @@ from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQL
 from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar.store import SQLAlchemyStore, StoreModelMixin
 from advanced_alchemy.types import DateTimeUTC
-from tests.integration.helpers import async_clean_tables, clean_tables
+from tests.integration.helpers import async_clean_tables, clean_tables, get_worker_id
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
@@ -42,8 +42,7 @@ def store_model_class(request: pytest.FixtureRequest) -> type[StoreModelMixin]:
     This fixture creates a unique model class per pytest session or xdist worker
     to prevent metadata conflicts while allowing table reuse across tests.
     """
-    # Get worker ID for xdist parallel execution
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
+    worker_id = get_worker_id(request)
     cache_key = f"store_{worker_id}"
 
     if cache_key not in _store_model_cache:

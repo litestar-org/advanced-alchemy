@@ -1,8 +1,8 @@
+"""Pytest configuration and shared database fixtures for integration tests."""
+
 from __future__ import annotations
 
-import contextlib
 import logging
-import os
 from collections.abc import AsyncGenerator, Generator
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import NonCallableMagicMock, create_autospec
@@ -10,72 +10,87 @@ from unittest.mock import NonCallableMagicMock, create_autospec
 import pytest
 import pytest_asyncio
 from pytest import FixtureRequest
+from pytest_databases import PostgresServiceProtocol, register_plugins
 from pytest_databases.docker.cockroachdb import CockroachDBService
 from pytest_databases.docker.mssql import MSSQLService
 from pytest_databases.docker.mysql import MySQLService
 from pytest_databases.docker.oracle import OracleService
-from pytest_databases.docker.postgres import PostgresService
 from pytest_databases.docker.spanner import SpannerService
-from sqlalchemy import Dialect, Engine, NullPool, create_engine, text
-from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from pytest_databases.embedded.duckdb import DuckDBService
+from pytest_databases.embedded.sqlite import SqliteService, provide_sqlite_service
+from sqlalchemy import Dialect, Engine, NullPool, create_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
 from tests.integration import helpers as test_helpers
+from tests.integration.helpers import (
+    ASYNC_ENGINE_PARAMS,
+    SYNC_ENGINE_PARAMS,
+    get_worker_id,
+    isolated_async_session,
+    isolated_sync_session,
+)
 from tests.integration.repository_fixtures import *  # noqa: F403
 
 if TYPE_CHECKING:
     from pytest import MonkeyPatch
-    from pytest_databases.embedded.postgres import EmbeddedPostgresService
+
+_PGCRYPTO_INIT_SQL = (
+    "DO $$ BEGIN "
+    "IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pgcrypto') "
+    "THEN CREATE EXTENSION IF NOT EXISTS pgcrypto; "
+    "END IF; "
+    "END $$;"
+)
+
+_ORACLE_CONNECT_ARGS: dict[str, Any] = {
+    "retry_count": 5,
+    "retry_delay": 1,
+}
+
+_DATABASE_PLUGINS: tuple[str, ...] = (
+    "pytest_databases.docker",
+    "pytest_databases.docker.rustfs",
+    "pytest_databases.docker.mysql",
+    "pytest_databases.docker.oracle",
+    "pytest_databases.docker.postgres",
+    "pytest_databases.docker.spanner",
+    "pytest_databases.docker.cockroachdb",
+    "pytest_databases.docker.mssql",
+    "pytest_databases.embedded.duckdb",
+    "pytest_databases.embedded.postgres",
+    "pytest_databases.embedded.sqlite",
+)
 
 
 @pytest.fixture(scope="session", autouse=True)
 def configure_safe_logging(request: pytest.FixtureRequest) -> None:
-    """Configure logging to prevent I/O errors during parallel test execution.
+    """Configure safe stream logging handlers to avoid closed-stream errors under xdist."""
 
-    Both Google Cloud Spanner and SQLAlchemy try to write logs during test execution with pytest-xdist,
-    but worker processes have closed file streams, causing "I/O operation on closed file" errors.
-    This fixture configures a safe logging handler to suppress these errors.
-    """
-
-    # Create a safe logging handler that won't fail on closed streams
     class SafeStreamHandler(logging.StreamHandler):
         def emit(self, record: logging.LogRecord) -> None:
             try:
                 super().emit(record)
             except (ValueError, OSError):
-                # Suppress I/O errors from closed streams during test execution
                 pass
 
-    # Configure loggers that can cause I/O issues during parallel test execution
-    problematic_loggers = [
-        # Google Cloud Spanner loggers
-        "google.cloud.spanner_v1.database_sessions_manager",
-        "google.cloud.spanner",
-        "google.cloud",
-        # SQLAlchemy engine loggers
+    problematic_loggers = (
         "sqlalchemy.engine.Engine",
         "sqlalchemy.engine",
         "sqlalchemy.pool",
-        # Test helpers that log cleanup operations
         "tests.integration.helpers",
-        # Pytest-xdist workers
         "xdist.remote",
         "xdist",
-    ]
+    )
 
     for logger_name in problematic_loggers:
         logger = logging.getLogger(logger_name)
-        # Remove existing handlers that might cause issues
         logger.handlers.clear()
-        # Add our safe handler
         logger.addHandler(SafeStreamHandler())
-        logger.setLevel(logging.WARNING)  # Reduce verbosity
-        logger.propagate = False  # Prevent propagation to root logger
+        logger.setLevel(logging.WARNING)
+        logger.propagate = False
 
-    # Add finalizer to ensure clean shutdown
     def cleanup() -> None:
-        # Flush all handlers before pytest-xdist tears down
         for logger_name in problematic_loggers:
             logger = logging.getLogger(logger_name)
             for handler in logger.handlers:
@@ -90,11 +105,7 @@ def configure_safe_logging(request: pytest.FixtureRequest) -> None:
 
 @pytest.fixture(autouse=True)
 def _patch_bases(monkeypatch: MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-    """Ensure new registry state for every test.
-
-    This prevents errors such as "Table '...' is already defined for
-    this MetaData instance...
-    """
+    """Replace shared declarative bases per test to keep metadata isolated."""
     from sqlalchemy.orm import DeclarativeBase
 
     from advanced_alchemy import base, mixins
@@ -108,19 +119,19 @@ def _patch_bases(monkeypatch: MonkeyPatch) -> None:  # pyright: ignore[reportUnu
         DeclarativeBase,
     ): ...
 
-    class NewUUIDv6Base(mixins.UUIDPrimaryKey, base.CommonTableAttributes, DeclarativeBase): ...
+    class NewUUIDv6Base(mixins.UUIDv6PrimaryKey, base.CommonTableAttributes, DeclarativeBase): ...
 
     class NewUUIDv6AuditBase(
-        mixins.UUIDPrimaryKey,
+        mixins.UUIDv6PrimaryKey,
         base.CommonTableAttributes,
         mixins.AuditColumns,
         DeclarativeBase,
     ): ...
 
-    class NewUUIDv7Base(mixins.UUIDPrimaryKey, base.CommonTableAttributes, DeclarativeBase): ...
+    class NewUUIDv7Base(mixins.UUIDv7PrimaryKey, base.CommonTableAttributes, DeclarativeBase): ...
 
     class NewUUIDv7AuditBase(
-        mixins.UUIDPrimaryKey,
+        mixins.UUIDv7PrimaryKey,
         base.CommonTableAttributes,
         mixins.AuditColumns,
         DeclarativeBase,
@@ -144,6 +155,15 @@ def _patch_bases(monkeypatch: MonkeyPatch) -> None:  # pyright: ignore[reportUnu
         DeclarativeBase,
     ): ...
 
+    class NewIdentityBase(mixins.IdentityPrimaryKey, base.CommonTableAttributes, DeclarativeBase): ...
+
+    class NewIdentityAuditBase(
+        mixins.IdentityPrimaryKey,
+        base.CommonTableAttributes,
+        mixins.AuditColumns,
+        DeclarativeBase,
+    ): ...
+
     monkeypatch.setattr(base, "UUIDBase", NewUUIDBase)
     monkeypatch.setattr(base, "UUIDAuditBase", NewUUIDAuditBase)
     monkeypatch.setattr(base, "UUIDv6Base", NewUUIDv6Base)
@@ -154,192 +174,103 @@ def _patch_bases(monkeypatch: MonkeyPatch) -> None:  # pyright: ignore[reportUnu
     monkeypatch.setattr(base, "NanoIDAuditBase", NewNanoIDAuditBase)
     monkeypatch.setattr(base, "BigIntBase", NewBigIntBase)
     monkeypatch.setattr(base, "BigIntAuditBase", NewBigIntAuditBase)
-
-
-_DATABASE_PLUGINS: tuple[str, ...] = (
-    "pytest_databases.docker",
-    "pytest_databases.docker.rustfs",
-    "pytest_databases.docker.mysql",
-    "pytest_databases.docker.oracle",
-    "pytest_databases.docker.postgres",
-    "pytest_databases.docker.spanner",
-    "pytest_databases.docker.cockroachdb",
-    "pytest_databases.docker.mssql",
-    "pytest_databases.embedded.postgres",
-)
+    monkeypatch.setattr(base, "IdentityBase", NewIdentityBase)
+    monkeypatch.setattr(base, "IdentityAuditBase", NewIdentityAuditBase)
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Dynamically register database plugins for integration tests.
-
-    Avoids deprecation warnings in newer pytest by using import_plugin
-    on the pluginmanager rather than pytest_plugins list.
-    """
-    for plugin in _DATABASE_PLUGINS:
-        if not config.pluginmanager.has_plugin(plugin):
-            with contextlib.suppress(ImportError, pytest.UsageError):
-                config.pluginmanager.import_plugin(plugin)
+    """Register database fixture plugins for integration tests."""
+    register_plugins(config, *_DATABASE_PLUGINS, ignore_missing=True)
 
 
-def _build_cockroachdb_url(drivername: str, service: CockroachDBService) -> str:
-    """Build a CockroachDB connection URL for the specified driver and service.
+@pytest.fixture(scope="session")
+def postgres_gucs() -> dict[str, str]:
+    """Disable durability settings on ephemeral PostgreSQL test containers."""
+    return {"fsync": "off", "synchronous_commit": "off", "full_page_writes": "off"}
 
-    Args:
-        drivername: The driver name (e.g. 'psycopg' or 'asyncpg').
-        service: The CockroachDB container service.
 
-    Returns:
-        Formatted SQLAlchemy connection URL.
-    """
-    opts = ""
-    if drivername != "asyncpg" and getattr(service, "driver_opts", None):
-        opts = "&".join(f"{k}={v}" for k, v in sorted(service.driver_opts.items()))
-    query_string = f"?{opts}" if opts else ""
-    return f"cockroachdb+{drivername}://root@{service.host}:{service.port}/{service.database}{query_string}"
+@pytest.fixture(scope="session")
+def mysql_command() -> list[str]:
+    """Disable redo-log and binlog fsyncs on ephemeral MySQL test containers."""
+    return ["--innodb-flush-log-at-trx-commit=0", "--sync-binlog=0"]
+
+
+@pytest.fixture(scope="session")
+def cockroachdb_command() -> str:
+    """Run the single-node CockroachDB test cluster on an in-memory store."""
+    return "start-single-node --insecure --store=type=mem,size=2GiB"
+
+
+@pytest.fixture(scope="session")
+def postgres_init_sql() -> str:
+    """Install pgcrypto once per Docker PostgreSQL database when available."""
+    return _PGCRYPTO_INIT_SQL
+
+
+@pytest.fixture(scope="session")
+def embedded_postgres_init_sql() -> str:
+    """Install pgcrypto once per embedded PostgreSQL database when available."""
+    return _PGCRYPTO_INIT_SQL
 
 
 @pytest.fixture(scope="session")
 def cockroachdb_psycopg_url(cockroachdb_service: CockroachDBService) -> str:
     """Return a session-scoped connection URL for CockroachDB using psycopg."""
-    return _build_cockroachdb_url("psycopg", cockroachdb_service)
+    return cockroachdb_service.url("cockroachdb+psycopg")
 
 
 @pytest.fixture(scope="session")
 def cockroachdb_asyncpg_url(cockroachdb_service: CockroachDBService) -> str:
     """Return a session-scoped connection URL for CockroachDB using asyncpg."""
-    return _build_cockroachdb_url("asyncpg", cockroachdb_service)
+    return cockroachdb_service.url("cockroachdb+asyncpg", include_driver_opts=False)
 
 
 @pytest.fixture(scope="session")
 def mssql_pyodbc_url(mssql_service: MSSQLService) -> str:
-    """Use the running mssql service to return a URL for connecting using pyodbc."""
-    driver = "ODBC Driver 18 for SQL Server".replace(" ", "+")
-    return (
-        f"mssql+pyodbc://{mssql_service.user}:{mssql_service.password}@"
-        f"{mssql_service.host}:{mssql_service.port}/{mssql_service.database}"
-        f"?driver={driver}&encrypt=no&TrustServerCertificate=yes"
-    )
+    """Return a connection URL for SQL Server using pyodbc."""
+    return mssql_service.url("mssql+pyodbc")
 
 
 @pytest.fixture(scope="session")
 def mssql_aioodbc_url(mssql_service: MSSQLService) -> str:
-    """Use the running mssql service to return a URL for connecting using aioodbc."""
-    driver = "ODBC Driver 18 for SQL Server".replace(" ", "+")
-    return (
-        f"mssql+aioodbc://{mssql_service.user}:{mssql_service.password}@"
-        f"{mssql_service.host}:{mssql_service.port}/{mssql_service.database}"
-        f"?driver={driver}&encrypt=no&TrustServerCertificate=yes"
-    )
+    """Return a connection URL for SQL Server using aioodbc with MARS enabled."""
+    return mssql_service.url("mssql+aioodbc", query={"MARS_Connection": "yes"})
 
 
 @pytest.fixture(scope="session")
 def mysql_asyncmy_url(mysql_service: MySQLService) -> str:
-    """Use the running mysql service to return a URL for connecting using asyncmy."""
-    return (
-        f"mysql+asyncmy://{mysql_service.user}:{mysql_service.password}@"
-        f"{mysql_service.host}:{mysql_service.port}/{mysql_service.db}"
-    )
+    """Return a connection URL for MySQL using asyncmy."""
+    return mysql_service.url("mysql+asyncmy")
 
 
 @pytest.fixture(scope="session")
 def oracle18c_url(oracle_18c_service: OracleService) -> str:
-    """Use the running oracle service to return a URL for connecting using oracledb."""
-    return (
-        f"oracle+oracledb://{oracle_18c_service.user}:{oracle_18c_service.password}@"
-        f"{oracle_18c_service.host}:{oracle_18c_service.port}/?service_name={oracle_18c_service.service_name}"
-    )
+    """Return a connection URL for Oracle 18c using oracledb."""
+    return oracle_18c_service.url("oracle+oracledb")
 
 
 @pytest.fixture(scope="session")
-def oracle23ai_url(oracle_23ai_service: OracleService) -> str:
-    """Use the running oracle service to return a URL for connecting using oracledb."""
-    return (
-        f"oracle+oracledb://{oracle_23ai_service.user}:{oracle_23ai_service.password}@"
-        f"{oracle_23ai_service.host}:{oracle_23ai_service.port}/?service_name={oracle_23ai_service.service_name}"
-    )
-
-
-def _use_embedded_postgres(config: pytest.Config) -> bool:
-    """Determine whether PostgreSQL tests should use embedded PostgreSQL.
-
-    Args:
-        config: The pytest configuration object.
-
-    Returns:
-        True if embedded PostgreSQL is enabled via CLI option or environment.
-    """
-    if config.getoption("--use-embedded-postgres", default=False):
-        return True
-    return os.environ.get("PYTEST_EMBEDDED_POSTGRES", "").strip().lower() in {"1", "true", "yes"}
-
-
-def _render_postgres_url(drivername: str, service: PostgresService | EmbeddedPostgresService) -> str:
-    """Render a PostgreSQL connection URL from service metadata.
-
-    Args:
-        drivername: Fully-qualified driver scheme (e.g. 'postgresql+asyncpg').
-        service: The PostgresService or EmbeddedPostgresService instance.
-
-    Returns:
-        Formatted SQLAlchemy connection URL.
-    """
-    password = service.password if getattr(service, "password", None) else None
-    return URL.create(
-        drivername=drivername,
-        username=service.user,
-        password=password,
-        host=service.host,
-        port=service.port,
-        database=service.database,
-    ).render_as_string(hide_password=False)
+def oracle26ai_url(oracle_26ai_service: OracleService) -> str:
+    """Return a connection URL for Oracle 26ai using oracledb."""
+    return oracle_26ai_service.url("oracle+oracledb")
 
 
 @pytest.fixture(scope="session")
-def postgres_backend_service(request: FixtureRequest) -> PostgresService | EmbeddedPostgresService:
-    """Provide the active PostgreSQL backend service (Docker or embedded).
-
-    Args:
-        request: The active fixture request.
-
-    Returns:
-        EmbeddedPostgresService when embedded mode is enabled, otherwise PostgresService.
-    """
-    if _use_embedded_postgres(request.config):
-        return cast("EmbeddedPostgresService", request.getfixturevalue("embedded_postgres_service"))
-    return cast("PostgresService", request.getfixturevalue("postgres_service"))
+def postgres_asyncpg_url(postgres_any_service: PostgresServiceProtocol) -> str:
+    """Return a connection URL for the active PostgreSQL backend using asyncpg."""
+    return postgres_any_service.url("postgresql+asyncpg")
 
 
 @pytest.fixture(scope="session")
-def postgres_asyncpg_url(postgres_backend_service: PostgresService | EmbeddedPostgresService) -> str:
-    """Use the active postgres backend service to return a URL for connecting using asyncpg."""
-    return _render_postgres_url("postgresql+asyncpg", postgres_backend_service)
-
-
-@pytest.fixture(scope="session")
-def postgres_psycopg_url(postgres_backend_service: PostgresService | EmbeddedPostgresService) -> str:
-    """Use the active postgres backend service to return a URL for connecting using psycopg."""
-    return _render_postgres_url("postgresql+psycopg", postgres_backend_service)
-
-
-def _build_spanner_url(service: SpannerService) -> str:
-    """Build a Cloud Spanner emulator connection URL.
-
-    Args:
-        service: The Spanner container service.
-
-    Returns:
-        Formatted SQLAlchemy connection URL.
-    """
-    return (
-        f"spanner+spanner:///projects/{service.project}/"
-        f"instances/{service.instance_name}/databases/{service.database_name}"
-    )
+def postgres_psycopg_url(postgres_any_service: PostgresServiceProtocol) -> str:
+    """Return a connection URL for the active PostgreSQL backend using psycopg."""
+    return postgres_any_service.url("postgresql+psycopg")
 
 
 @pytest.fixture(scope="session")
 def spanner_url(spanner_service: SpannerService) -> str:
-    """Format SQLAlchemy connection URL for Cloud Spanner emulator."""
-    return _build_spanner_url(spanner_service)
+    """Return a SQLAlchemy connection URL for the Cloud Spanner emulator."""
+    return spanner_service.url()
 
 
 @pytest.fixture(scope="session")
@@ -347,20 +278,12 @@ def spanner_client(
     spanner_service: SpannerService,
     monkeypatch_session: MonkeyPatch,
 ) -> Generator[Any, None, None]:
-    """Provide a session-scoped Google Cloud Spanner client connected to emulator."""
-    from datetime import timedelta
-
+    """Provide a session-scoped Google Cloud Spanner client connected to the emulator."""
     from google.api_core.client_options import ClientOptions
     from google.auth.credentials import AnonymousCredentials
     from google.cloud import spanner as spanner_module
-    from google.cloud.spanner_v1 import database_sessions_manager
 
-    monkeypatch_session.setattr(
-        database_sessions_manager.DatabaseSessionsManager,
-        "_MAINTENANCE_THREAD_POLLING_INTERVAL",
-        timedelta(milliseconds=100),
-    )
-    monkeypatch_session.setenv("SPANNER_EMULATOR_HOST", f"{spanner_service.host}:{spanner_service.port}")
+    monkeypatch_session.setenv("SPANNER_EMULATOR_HOST", spanner_service.endpoint)
     monkeypatch_session.setenv("GOOGLE_CLOUD_PROJECT", spanner_service.project)
 
     client_cls: Any = spanner_module.Client
@@ -370,26 +293,18 @@ def spanner_client(
     client: Any = client_cls(
         project=spanner_service.project,
         credentials=credentials_cls(),
-        client_options=client_options_cls(api_endpoint=f"{spanner_service.host}:{spanner_service.port}"),
+        client_options=client_options_cls(api_endpoint=spanner_service.endpoint),
     )
     try:
-        instance = client.instance(spanner_service.instance_name)
-        database = instance.database(spanner_service.database_name)
-        with database.snapshot() as snapshot:
-            resp = next(iter(snapshot.execute_sql("SELECT 1")))
-        assert resp[0] == 1
         yield client
     finally:
         client.close()
 
 
 @pytest.fixture(scope="session")
-def duckdb_engine(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
-) -> Generator[Engine, None, None]:
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
-    tmp_path = tmp_path_factory.mktemp(f"duckdb_{worker_id}")
-    engine = create_engine(f"duckdb:///{tmp_path}/test.duck.db", poolclass=NullPool)
+def duckdb_engine(duckdb_service: DuckDBService) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine backed by embedded DuckDB."""
+    engine = create_engine(f"duckdb:///{duckdb_service.dsn}", poolclass=NullPool)
     try:
         yield engine
     finally:
@@ -397,8 +312,9 @@ def duckdb_engine(
 
 
 @pytest.fixture(scope="session")
-def oracle18c_engine(oracle18c_url: str, oracle_18c_service: OracleService) -> Generator[Engine, None, None]:
-    engine = create_engine(oracle18c_url, poolclass=NullPool)
+def oracle18c_engine(oracle18c_url: str) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine for Oracle 18c."""
+    engine = create_engine(oracle18c_url, poolclass=NullPool, connect_args=_ORACLE_CONNECT_ARGS)
     try:
         yield engine
     finally:
@@ -406,8 +322,9 @@ def oracle18c_engine(oracle18c_url: str, oracle_18c_service: OracleService) -> G
 
 
 @pytest.fixture(scope="session")
-def oracle23ai_engine(oracle23ai_url: str, oracle_23ai_service: OracleService) -> Generator[Engine, None, None]:
-    engine = create_engine(oracle23ai_url, poolclass=NullPool)
+def oracle26ai_engine(oracle26ai_url: str) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine for Oracle 26ai."""
+    engine = create_engine(oracle26ai_url, poolclass=NullPool, connect_args=_ORACLE_CONNECT_ARGS)
     try:
         yield engine
     finally:
@@ -419,17 +336,14 @@ def psycopg_engine(postgres_psycopg_url: str) -> Generator[Engine, None, None]:
     """Provide a session-scoped SQLAlchemy Engine for PostgreSQL using psycopg."""
     engine = create_engine(postgres_psycopg_url, poolclass=NullPool)
     try:
-        with engine.connect() as conn:
-            with contextlib.suppress(Exception):
-                conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
-                conn.commit()
         yield engine
     finally:
         engine.dispose()
 
 
 @pytest.fixture(scope="session")
-def mssql_engine(mssql_pyodbc_url: str, mssql_service: MSSQLService) -> Generator[Engine, None, None]:
+def mssql_engine(mssql_pyodbc_url: str) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine for SQL Server using pyodbc."""
     engine = create_engine(mssql_pyodbc_url, poolclass=NullPool)
     try:
         yield engine
@@ -438,19 +352,14 @@ def mssql_engine(mssql_pyodbc_url: str, mssql_service: MSSQLService) -> Generato
 
 
 @pytest.fixture(scope="session")
-def sqlite_engine(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
-) -> Generator[Engine, None, None]:
-    # Include worker ID in the database name to avoid conflicts
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
-    tmp_path = tmp_path_factory.mktemp(f"sqlite_{worker_id}")
-    db_file = tmp_path / f"test_{worker_id}.db"
+def sqlite_engine(sqlite_service: SqliteService) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine backed by embedded SQLite."""
     engine = create_engine(
-        f"sqlite:///{db_file}",
+        f"sqlite:///{sqlite_service.dsn}",
         poolclass=NullPool,
         connect_args={
-            "timeout": 30,  # Wait up to 30 seconds for locks
-            "check_same_thread": False,  # Allow usage from different threads
+            "timeout": 30,
+            "check_same_thread": False,
         },
     )
     try:
@@ -460,10 +369,7 @@ def sqlite_engine(
 
 
 @pytest.fixture(scope="session")
-def spanner_engine(
-    spanner_url: str,
-    spanner_client: Any,
-) -> Generator[Engine, None, None]:
+def spanner_engine(spanner_url: str, spanner_client: Any) -> Generator[Engine, None, None]:
     """Provide a session-scoped SQLAlchemy Engine for Cloud Spanner."""
     engine = create_engine(spanner_url, poolclass=NullPool, connect_args={"client": spanner_client})
     try:
@@ -473,9 +379,8 @@ def spanner_engine(
 
 
 @pytest.fixture(scope="session")
-def cockroachdb_engine(
-    cockroachdb_psycopg_url: str, cockroachdb_service: CockroachDBService
-) -> Generator[Engine, None, None]:
+def cockroachdb_engine(cockroachdb_psycopg_url: str) -> Generator[Engine, None, None]:
+    """Provide a session-scoped SQLAlchemy Engine for CockroachDB using psycopg."""
     engine = create_engine(cockroachdb_psycopg_url, poolclass=NullPool)
     try:
         yield engine
@@ -485,6 +390,7 @@ def cockroachdb_engine(
 
 @pytest.fixture(scope="session")
 def mock_sync_engine() -> Generator[NonCallableMagicMock, None, None]:
+    """Return a mocked sync Engine instance."""
     mock = cast(NonCallableMagicMock, create_autospec(Engine, instance=True))
     mock.dialect = create_autospec(Dialect, instance=True)
     mock.dialect.name = "mock"
@@ -492,196 +398,27 @@ def mock_sync_engine() -> Generator[NonCallableMagicMock, None, None]:
     yield mock
 
 
-@pytest.fixture(
-    scope="session",
-    name="engine",
-    params=[
-        pytest.param(
-            "sqlite_engine",
-            marks=[
-                pytest.mark.sqlite,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("sqlite"),
-            ],
-        ),
-        pytest.param(
-            "duckdb_engine",
-            marks=[
-                pytest.mark.duckdb,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("duckdb"),
-            ],
-        ),
-        pytest.param(
-            "oracle18c_engine",
-            marks=[
-                pytest.mark.oracledb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle18"),
-            ],
-        ),
-        pytest.param(
-            "oracle23ai_engine",
-            marks=[
-                pytest.mark.oracledb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle23"),
-            ],
-        ),
-        pytest.param(
-            "psycopg_engine",
-            marks=[
-                pytest.mark.psycopg_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "cockroachdb_engine",
-            marks=[
-                pytest.mark.cockroachdb_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("cockroachdb"),
-            ],
-        ),
-        pytest.param(
-            "mssql_engine",
-            marks=[
-                pytest.mark.mssql_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mssql"),
-            ],
-        ),
-        pytest.param(
-            "spanner_engine",
-            marks=[
-                pytest.mark.spanner,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("spanner"),
-            ],
-        ),
-        pytest.param(
-            "mock_sync_engine",
-            marks=[
-                pytest.mark.mock_sync,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mock"),
-            ],
-        ),
-    ],
-)
+@pytest.fixture(scope="session", name="engine", params=SYNC_ENGINE_PARAMS)
 def engine(request: FixtureRequest) -> Engine:
+    """Parametrized fixture providing sync SQLAlchemy engines."""
     return cast(Engine, request.getfixturevalue(request.param))
 
 
 @pytest.fixture()
 def session(engine: Engine, request: FixtureRequest) -> Generator[Session, None, None]:
+    """Provide a per-test sync SQLAlchemy session with transaction isolation."""
     if "mock_sync_engine" in request.fixturenames or getattr(engine.dialect, "name", "") == "mock":
         session_mock = create_autospec(Session, instance=True)
         session_mock.bind = engine
         yield session_mock
-    else:
-        # Use improved transaction management to avoid savepoint issues
-        # Spanner uses "spanner+spanner" as dialect name, CockroachDB uses "cockroachdb"
-        dialect_name = engine.dialect.name
-        supports_savepoints = not any(
-            dialect_name.startswith(prefix) for prefix in ("sqlite", "duckdb", "spanner", "cockroachdb")
-        )
-
-        if supports_savepoints:
-            # Use savepoint-based isolation for databases that support it
-            connection = engine.connect()
-            transaction = connection.begin()
-
-            try:
-                # Create session bound to this connection
-                session_instance = Session(bind=connection, expire_on_commit=False)
-
-                # Create savepoint for test isolation
-                savepoint = connection.begin_nested()
-
-                try:
-                    yield session_instance
-                finally:
-                    # Cleanup order: session operations first, then transaction management
-                    try:
-                        session_instance.rollback()  # Rollback any pending changes
-                    except Exception:
-                        pass  # Ignore rollback errors
-                    finally:
-                        try:
-                            session_instance.close()  # Close session first
-                        except Exception:
-                            pass
-
-                    # Now handle savepoint cleanup
-                    try:
-                        if savepoint.is_active:
-                            savepoint.rollback()
-                    except Exception:
-                        pass  # Ignore savepoint rollback errors
-
-            finally:
-                # Rollback the main transaction and close connection
-                try:
-                    if transaction.is_active:
-                        transaction.rollback()
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
-        else:
-            # For SQLite/DuckDB: use simple transaction-based isolation without savepoints
-            connection = engine.connect()
-            transaction = connection.begin()
-
-            try:
-                # Create session bound to this connection
-                session_instance = Session(bind=connection, expire_on_commit=False)
-
-                try:
-                    yield session_instance
-                finally:
-                    # Cleanup: session first, then transaction
-                    try:
-                        session_instance.rollback()  # Rollback any changes
-                    except Exception:
-                        pass
-                    finally:
-                        try:
-                            session_instance.close()
-                        except Exception:
-                            pass
-
-            finally:
-                # Always rollback transaction to clean up
-                try:
-                    if transaction.is_active:
-                        transaction.rollback()
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
-
-
-# ---------------------------------------------------------------------------
-# Global, per-test cleanup to ensure data isolation between tests
-# ---------------------------------------------------------------------------
+        return
+    with isolated_sync_session(engine) as session_instance:
+        yield session_instance
 
 
 @pytest.fixture(autouse=True)
 def _auto_clean_sync_db(request: FixtureRequest) -> Generator[None, None, None]:
-    """Universal cleanup fixture for sync engine tests.
-
-    Handles cleanup for filter tests and legacy repository model tests
-    after the test session fixture has torn down and released locks.
-    """
+    """Clean movie and relationship filter tables after sync engine tests."""
     if "engine" not in request.fixturenames or any(
         fixture in request.fixturenames
         for fixture in ("test_session_sync", "uuid_test_session_sync", "bigint_test_session_sync")
@@ -689,40 +426,27 @@ def _auto_clean_sync_db(request: FixtureRequest) -> Generator[None, None, None]:
         yield
         return
 
-    model_fixture = next((name for name in ("uuid_models", "bigint_models") if name in request.fixturenames), None)
-    has_movie_model = any(name in request.fixturenames for name in ("movie_model_sync", "relationship_models_sync"))
-    if model_fixture is None and not has_movie_model:
+    if not any(name in request.fixturenames for name in ("movie_model_sync", "relationship_models_sync")):
         yield
         return
 
-    engine = request.getfixturevalue("engine")
-    models = request.getfixturevalue(model_fixture) if model_fixture is not None else None
+    active_engine = request.getfixturevalue("engine")
     yield
 
-    if getattr(engine.dialect, "name", "") == "mock":
+    if getattr(active_engine.dialect, "name", "") == "mock":
         return
 
     try:
         movie_metadata = getattr(request.node, "_movie_model_metadata", None)
         if movie_metadata is not None:
-            test_helpers.clean_tables(engine, movie_metadata)
-            return
-
-        if models is not None:
-            base_model = models["base"]
-            if base_model:
-                test_helpers.clean_tables(engine, base_model.metadata)
+            test_helpers.clean_tables(active_engine, movie_metadata)
     except Exception as e:
-        logging.getLogger(__name__).warning(f"Sync cleanup failed: {e}")
+        logging.getLogger(__name__).warning("Sync cleanup failed: %s", e)
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope="function")
 async def _auto_clean_async_db(request: FixtureRequest) -> AsyncGenerator[None, None]:
-    """Universal cleanup fixture for async engine tests.
-
-    Handles cleanup for filter tests and legacy repository model tests
-    after the test session fixture has torn down and released locks.
-    """
+    """Clean movie and relationship filter tables after async engine tests."""
     if "async_engine" not in request.fixturenames or any(
         fixture in request.fixturenames
         for fixture in ("test_session_async", "uuid_test_session_async", "bigint_test_session_async")
@@ -730,57 +454,49 @@ async def _auto_clean_async_db(request: FixtureRequest) -> AsyncGenerator[None, 
         yield
         return
 
-    model_fixture = next((name for name in ("uuid_models", "bigint_models") if name in request.fixturenames), None)
-    has_movie_model = any(name in request.fixturenames for name in ("movie_model_async", "relationship_models_async"))
-    if model_fixture is None and not has_movie_model:
+    if not any(name in request.fixturenames for name in ("movie_model_async", "relationship_models_async")):
         yield
         return
 
-    async_engine = request.getfixturevalue("async_engine")
-    models = request.getfixturevalue(model_fixture) if model_fixture is not None else None
+    active_engine = request.getfixturevalue("async_engine")
     yield
 
-    if getattr(async_engine.dialect, "name", "") == "mock":
+    if getattr(active_engine.dialect, "name", "") == "mock":
         return
 
     try:
         movie_metadata = getattr(request.node, "_movie_model_metadata", None)
         if movie_metadata is not None:
-            await test_helpers.async_clean_tables(async_engine, movie_metadata)
-            return
-
-        if models is not None:
-            base_model = models["base"]
-            if base_model:
-                await test_helpers.async_clean_tables(async_engine, base_model.metadata)
+            await test_helpers.async_clean_tables(active_engine, movie_metadata)
     except Exception as e:
-        logging.getLogger(__name__).warning(f"Async cleanup failed: {e}")
+        logging.getLogger(__name__).warning("Async cleanup failed: %s", e)
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def aiosqlite_engine(
-    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+    tmp_path_factory: pytest.TempPathFactory,
+    request: pytest.FixtureRequest,
 ) -> AsyncGenerator[AsyncEngine, None]:
-    # Include worker ID in the database name to avoid conflicts
-    worker_id = getattr(request.config, "workerinput", {}).get("workerid", "master")
-    tmp_path = tmp_path_factory.mktemp(f"aiosqlite_{worker_id}")
-    db_file = tmp_path / f"test_{worker_id}.db"
-    engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_file}",
-        poolclass=NullPool,
-        connect_args={
-            "timeout": 30,  # Wait up to 30 seconds for locks
-            "check_same_thread": False,  # Allow usage from different threads
-        },
-    )
-    try:
-        yield engine
-    finally:
-        await engine.dispose()
+    """Provide a session-scoped async SQLite engine using a file separate from ``sqlite_engine``."""
+    worker_id = get_worker_id(request)
+    with provide_sqlite_service(tmp_path_factory.getbasetemp(), name=f"pytest_databases_async_{worker_id}") as service:
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{service.dsn}",
+            poolclass=NullPool,
+            connect_args={
+                "timeout": 30,
+                "check_same_thread": False,
+            },
+        )
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def asyncmy_engine(mysql_asyncmy_url: str, mysql_service: MySQLService) -> AsyncGenerator[AsyncEngine, None]:
+async def asyncmy_engine(mysql_asyncmy_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for MySQL using asyncmy."""
     engine = create_async_engine(mysql_asyncmy_url, poolclass=NullPool)
     try:
         yield engine
@@ -789,49 +505,28 @@ async def asyncmy_engine(mysql_asyncmy_url: str, mysql_service: MySQLService) ->
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def asyncpg_engine(
-    postgres_asyncpg_url: str,
-) -> AsyncGenerator[AsyncEngine, None]:
-    """AsyncPG engine fixture that ensures pgcrypto extension is created."""
+async def asyncpg_engine(postgres_asyncpg_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for PostgreSQL using asyncpg."""
     engine = create_async_engine(postgres_asyncpg_url, poolclass=NullPool)
     try:
-        async with engine.connect() as conn:
-            with contextlib.suppress(Exception):
-                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
-                await conn.commit()
         yield engine
     finally:
         await engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def psycopg_async_engine(
-    postgres_psycopg_url: str,
-) -> AsyncGenerator[AsyncEngine, None]:
+async def psycopg_async_engine(postgres_psycopg_url: str) -> AsyncGenerator[AsyncEngine, None]:
     """Provide a session-scoped async SQLAlchemy Engine for PostgreSQL using psycopg."""
     engine = create_async_engine(postgres_psycopg_url, poolclass=NullPool)
     try:
-        async with engine.connect() as conn:
-            with contextlib.suppress(Exception):
-                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
-                await conn.commit()
         yield engine
     finally:
         await engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def cockroachdb_async_engine(
-    cockroachdb_asyncpg_url: str, cockroachdb_service: CockroachDBService
-) -> AsyncGenerator[AsyncEngine, None]:
-    """Cockroach DB async engine instance for end-to-end testing using asyncpg.
-
-    Args:
-        cockroachdb_asyncpg_url: Connection URL provided by the cockroachdb_asyncpg_url fixture.
-
-    Returns:
-        Async SQLAlchemy engine instance.
-    """
+async def cockroachdb_async_engine(cockroachdb_asyncpg_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for CockroachDB using asyncpg."""
     engine = create_async_engine(cockroachdb_asyncpg_url, poolclass=NullPool)
     try:
         yield engine
@@ -840,20 +535,9 @@ async def cockroachdb_async_engine(
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def mssql_async_engine(mssql_aioodbc_url: str, mssql_service: MSSQLService) -> AsyncGenerator[AsyncEngine, None]:
-    """MS SQL instance for end-to-end testing using aioodbc.
-
-    Args:
-        mssql_aioodbc_url: Connection URL provided by the mssql_aioodbc_url fixture.
-
-    Returns:
-        Async SQLAlchemy engine instance.
-    """
-    url_to_use = mssql_aioodbc_url
-    if "MARS_Connection=yes" not in url_to_use:
-        separator = "&" if "?" in url_to_use else "?"
-        url_to_use += f"{separator}MARS_Connection=yes"
-    engine = create_async_engine(url_to_use, poolclass=NullPool)
+async def mssql_async_engine(mssql_aioodbc_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for SQL Server using aioodbc."""
+    engine = create_async_engine(mssql_aioodbc_url, poolclass=NullPool)
     try:
         yield engine
     finally:
@@ -861,18 +545,9 @@ async def mssql_async_engine(mssql_aioodbc_url: str, mssql_service: MSSQLService
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def oracle18c_async_engine(
-    oracle18c_url: str, oracle_18c_service: OracleService
-) -> AsyncGenerator[AsyncEngine, None]:
-    """Oracle 18c async instance for end-to-end testing.
-
-    Args:
-        oracle18c_url: Connection URL provided by the oracle18c_url fixture.
-
-    Returns:
-        Async SQLAlchemy engine instance.
-    """
-    engine = create_async_engine(oracle18c_url, poolclass=NullPool)
+async def oracle18c_async_engine(oracle18c_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for Oracle 18c."""
+    engine = create_async_engine(oracle18c_url, poolclass=NullPool, connect_args=_ORACLE_CONNECT_ARGS)
     try:
         yield engine
     finally:
@@ -880,18 +555,9 @@ async def oracle18c_async_engine(
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def oracle23ai_async_engine(
-    oracle23ai_url: str, oracle_23ai_service: OracleService
-) -> AsyncGenerator[AsyncEngine, None]:
-    """Oracle 23c async instance for end-to-end testing.
-
-    Args:
-        oracle23ai_url: Connection URL provided by the oracle23ai_url fixture.
-
-    Returns:
-        Async SQLAlchemy engine instance.
-    """
-    engine = create_async_engine(oracle23ai_url, poolclass=NullPool)
+async def oracle26ai_async_engine(oracle26ai_url: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Provide a session-scoped async SQLAlchemy Engine for Oracle 26ai."""
+    engine = create_async_engine(oracle26ai_url, poolclass=NullPool, connect_args=_ORACLE_CONNECT_ARGS)
     try:
         yield engine
     finally:
@@ -900,11 +566,7 @@ async def oracle23ai_async_engine(
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def mock_async_engine() -> AsyncGenerator[NonCallableMagicMock, None]:
-    """Return a mocked AsyncEngine instance.
-
-    Returns:
-        Mocked Async SQLAlchemy engine instance.
-    """
+    """Return a mocked AsyncEngine instance."""
     mock = cast(NonCallableMagicMock, create_autospec(AsyncEngine, instance=True))
     mock.dialect = create_autospec(Dialect, instance=True)
     mock.dialect.name = "mock"
@@ -912,86 +574,9 @@ async def mock_async_engine() -> AsyncGenerator[NonCallableMagicMock, None]:
     yield mock
 
 
-@pytest.fixture(
-    scope="session",
-    name="async_engine",
-    params=[
-        pytest.param(
-            "aiosqlite_engine",
-            marks=[
-                pytest.mark.aiosqlite,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("sqlite"),
-            ],
-        ),
-        pytest.param(
-            "asyncmy_engine",
-            marks=[
-                pytest.mark.asyncmy,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mysql"),
-            ],
-        ),
-        pytest.param(
-            "asyncpg_engine",
-            marks=[
-                pytest.mark.asyncpg,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "psycopg_async_engine",
-            marks=[
-                pytest.mark.psycopg_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("postgres"),
-            ],
-        ),
-        pytest.param(
-            "cockroachdb_async_engine",
-            marks=[
-                pytest.mark.cockroachdb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("cockroachdb"),
-            ],
-        ),
-        pytest.param(
-            "mssql_async_engine",
-            marks=[
-                pytest.mark.mssql_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mssql"),
-            ],
-        ),
-        pytest.param(
-            "oracle18c_async_engine",
-            marks=[
-                pytest.mark.oracledb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle18"),
-            ],
-        ),
-        pytest.param(
-            "oracle23ai_async_engine",
-            marks=[
-                pytest.mark.oracledb_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("oracle23"),
-            ],
-        ),
-        pytest.param(
-            "mock_async_engine",
-            marks=[
-                pytest.mark.mock_async,
-                pytest.mark.integration,
-                pytest.mark.xdist_group("mock"),
-            ],
-        ),
-    ],
-)
+@pytest.fixture(scope="session", name="async_engine", params=ASYNC_ENGINE_PARAMS)
 def async_engine(request: FixtureRequest) -> AsyncEngine:
-    """Parametrized fixture to provide different async SQLAlchemy engines."""
+    """Parametrized fixture providing async SQLAlchemy engines."""
     return cast(AsyncEngine, request.getfixturevalue(request.param))
 
 
@@ -1000,98 +585,12 @@ async def async_session(
     async_engine: AsyncEngine,
     request: FixtureRequest,
 ) -> AsyncGenerator[AsyncSession, None]:
-    """Provides an async SQLAlchemy session for the parametrized async engine."""
+    """Provide a per-test async SQLAlchemy session with transaction isolation."""
     if "mock_async_engine" in request.fixturenames or getattr(async_engine.dialect, "name", "") == "mock":
         session_mock = create_autospec(AsyncSession, instance=True)
         session_mock.bind = async_engine
         yield session_mock
-    else:
-        # Use improved transaction management to avoid savepoint issues
-        # Spanner uses "spanner+spanner" as dialect name, CockroachDB uses "cockroachdb"
-        dialect_name = async_engine.dialect.name
-        supports_savepoints = not any(
-            dialect_name.startswith(prefix) for prefix in ("sqlite", "duckdb", "spanner", "cockroachdb")
-        )
-
-        if supports_savepoints:
-            # Use savepoint-based isolation for databases that support it
-            connection = await async_engine.connect()
-            transaction = await connection.begin()
-
-            try:
-                # Create session bound to this connection
-                session_factory = async_sessionmaker(bind=connection, expire_on_commit=False)
-                session_instance = session_factory()
-
-                # Create savepoint for test isolation
-                savepoint = await connection.begin_nested()
-
-                try:
-                    yield session_instance
-                finally:
-                    # Cleanup order: session operations first, then transaction management
-                    try:
-                        await session_instance.rollback()  # Rollback any pending changes
-                    except Exception:
-                        pass  # Ignore rollback errors
-                    finally:
-                        try:
-                            await session_instance.close()  # Close session first
-                        except Exception:
-                            pass
-
-                    # Now handle savepoint cleanup
-                    try:
-                        if savepoint.is_active:
-                            await savepoint.rollback()
-                    except Exception:
-                        pass  # Ignore savepoint rollback errors
-
-            finally:
-                # Rollback the main transaction and close connection
-                try:
-                    if transaction.is_active:
-                        await transaction.rollback()
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        await connection.close()
-                    except Exception:
-                        pass
-        else:
-            # For SQLite/DuckDB: use simple transaction-based isolation without savepoints
-            connection = await async_engine.connect()
-            transaction = await connection.begin()
-
-            try:
-                # Create session bound to this connection
-                session_factory = async_sessionmaker(bind=connection, expire_on_commit=False)
-                session_instance = session_factory()
-
-                try:
-                    yield session_instance
-                finally:
-                    # Cleanup: session first, then transaction
-                    try:
-                        await session_instance.rollback()  # Rollback any changes
-                    except Exception:
-                        pass
-                    finally:
-                        try:
-                            await session_instance.close()
-                        except Exception:
-                            pass
-
-            finally:
-                # Always rollback transaction to clean up
-                try:
-                    if transaction.is_active:
-                        await transaction.rollback()
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        await connection.close()
-                    except Exception:
-                        pass
+        return
+    with_ctx = isolated_async_session(async_engine)
+    async with with_ctx as session_instance:
+        yield session_instance

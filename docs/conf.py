@@ -350,6 +350,8 @@ html_theme_options = {
         },
     ],
 }
+if _docs_announcement := os.getenv("ADVANCED_ALCHEMY_DOCS_ANNOUNCEMENT", "").strip():
+    html_theme_options["announcement"] = _docs_announcement
 
 
 def setup(app: Sphinx) -> dict[str, bool]:

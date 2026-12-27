@@ -101,3 +101,19 @@ def test_obstore_unsignable_store_includes_protocol_in_error(tmp_path: Any) -> N
     backend = ObstoreBackend(key="local_obstore", fs=f"file://{tmp_path}")
     with pytest.raises(NotImplementedError, match=r"protocol='file'"):
         backend.sign("sample.txt")
+
+
+def test_stored_object_subclass_cache_ok_semantics() -> None:
+    """StoredObject subclasses respect SQLAlchemy's explicit cache_ok opt-in semantics."""
+    from sqlalchemy.exc import SAWarning
+    from sqlalchemy.sql.cache_key import NO_CACHE
+
+    class ImplicitStoredObject(StoredObject):
+        pass
+
+    class NoCacheStoredObject(StoredObject):
+        cache_ok = False
+
+    with pytest.warns(SAWarning):
+        assert ImplicitStoredObject(backend=UNREGISTERED_KEY)._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]
+    assert NoCacheStoredObject(backend=UNREGISTERED_KEY)._static_cache_key is NO_CACHE  # pyright: ignore[reportPrivateUsage]

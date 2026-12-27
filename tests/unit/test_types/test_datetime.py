@@ -105,3 +105,40 @@ def test_process_result_value() -> None:
     already_aware = dt.datetime(2026, 1, 1, 12, 0, 0, 654321, tzinfo=dt.timezone.utc)
     res2 = t.process_result_value(already_aware, dialect)
     assert res2 == already_aware
+
+
+def test_datetime_utc_cache_key_repr_and_fsp_validation() -> None:
+    """DateTimeUTC validates fsp bounds, discriminates cache keys, and emits reconstructable repr()."""
+    for bad_fsp in (-1, 7, 9, True, False):
+        with pytest.raises(ValueError, match="fsp"):
+            DateTimeUTC(fsp=bad_fsp)  # type: ignore[arg-type]
+
+    dt_default = DateTimeUTC()
+    dt_fsp0 = DateTimeUTC(fsp=0)
+    dt_fsp6 = DateTimeUTC(fsp=6)
+    dt_prec6 = DateTimeUTC(precision=6)
+    dt_naive = DateTimeUTC(fsp=6, timezone=False)
+
+    assert dt_default._static_cache_key != dt_fsp0._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert dt_fsp0._static_cache_key != dt_fsp6._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert dt_fsp6._static_cache_key == dt_prec6._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert dt_fsp6._static_cache_key != dt_naive._static_cache_key  # pyright: ignore[reportPrivateUsage]
+    assert "_static_cache_key" not in dt_fsp6.__dict__
+
+    assert repr(dt_default) == "DateTimeUTC(timezone=True)"
+    assert repr(dt_fsp6) == "DateTimeUTC(fsp=6, timezone=True)"
+    assert repr(dt_naive) == "DateTimeUTC(fsp=6, timezone=False)"
+
+
+def test_datetime_utc_fsp_rejects_float_string_and_bool_precision() -> None:
+    """DateTimeUTC validates both fsp and precision strictly as integers in 0..6."""
+    for kwargs in (
+        {"fsp": 3.5},
+        {"fsp": "3"},
+        {"precision": 2.5},
+        {"precision": "2"},
+        {"fsp": 1, "precision": True},
+        {"fsp": True, "precision": 1},
+    ):
+        with pytest.raises(ValueError, match="must be an integer between 0 and 6"):
+            DateTimeUTC(**kwargs)  # type: ignore[arg-type]
