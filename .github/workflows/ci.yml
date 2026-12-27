@@ -2,7 +2,7 @@ name: Tests And Linting
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
   push:
     branches:
       - main
