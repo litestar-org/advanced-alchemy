@@ -133,8 +133,8 @@ class AlembicCommands:
 
     Uses the engine from ``sqlalchemy_config.get_engine()`` without disposing
     caller-owned engines when running against the bundled ``env.py`` templates.
-    To share an active connection—or run migrations from inside an already
-    running asyncio event loop via ``await connection.run_sync(...)``—assign
+    To share an active connection, or run migrations from inside an already
+    running asyncio event loop via ``await connection.run_sync(...)``, assign
     the synchronous SQLAlchemy ``Connection`` to
     ``self.config.attributes["connection"]`` before invoking a command.
     """

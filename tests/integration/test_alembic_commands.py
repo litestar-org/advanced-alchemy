@@ -391,7 +391,6 @@ def test_alembic_postgres_async_pooled_engine_survives_across_event_loops(
         engine_config=EngineConfig(pool_size=1, max_overflow=0),
     )
     engine = sqlalchemy_config.get_engine()
-    pool_before = engine.sync_engine.pool
     version_table = sqlalchemy_config.alembic_config.version_table_name
     table_names = ("pg_pool_preserve_first", "pg_pool_preserve_second")
 
@@ -433,7 +432,6 @@ def test_alembic_postgres_async_pooled_engine_survives_across_event_loops(
         with pytest.raises(RuntimeError, match="simulated pg migration failure"):
             migration_commands.upgrade(revision="head")
 
-        # Fix rev2 and re-run on a new event loop: the failed run must also have detached cleanly.
         rev2_path.write_text(rev2_original, encoding="utf-8")
         _add_create_table_to_revision(rev2_path, table_names[1])
         migration_commands.upgrade(revision="head")
