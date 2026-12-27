@@ -1789,3 +1789,17 @@ def test_alembic_env_templates_omit_deprecated_future_flag(template_name: str) -
     template_path = Path(__file__).parents[2] / "advanced_alchemy" / "alembic" / "templates" / template_name / "env.py"
     contents = template_path.read_text(encoding="utf-8")
     assert "future=True" not in contents
+
+
+@pytest.mark.parametrize("template_name", ["asyncio", "sync"])
+def test_alembic_script_templates_omit_autocommit_block(template_name: str) -> None:
+    """Verify Alembic script.py.mako templates do not wrap migrations in autocommit_block()."""
+    template_path = (
+        Path(__file__).parents[2] / "advanced_alchemy" / "alembic" / "templates" / template_name / "script.py.mako"
+    )
+    contents = template_path.read_text(encoding="utf-8")
+    assert "autocommit_block" not in contents
+    assert "schema_upgrades()" in contents
+    assert "data_upgrades()" in contents
+    assert "data_downgrades()" in contents
+    assert "schema_downgrades()" in contents
