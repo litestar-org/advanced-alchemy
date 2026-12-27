@@ -102,6 +102,7 @@ from advanced_alchemy.repository._util import (
     get_abstract_loader_options,
     model_from_dict,
     partial_model_from_dict,
+    statement_can_yield_empty_page,
 )
 from advanced_alchemy.repository.memory import (
     SQLAlchemyAsyncMockRepository,
@@ -5168,54 +5169,54 @@ async def test_async_query_repository_basic_short_circuits_when_count_is_zero(
     assert calls == 1
 
 
+@pytest.mark.parametrize("use_query_repo", [True, False], ids=["query", "model"])
 @pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
-def test_sync_query_repository_window_skips_fallback_on_empty_first_page(
+def test_sync_repository_window_skips_fallback_on_empty_first_page(
     offset_sync_repo: _SyncOffsetItemRepository,
     offset: int | None,
+    use_query_repo: bool,
 ) -> None:
-    repo = SQLAlchemySyncQueryRepository(session=offset_sync_repo.session)
+    session = offset_sync_repo.session
+    repo = SQLAlchemySyncQueryRepository(session=session) if use_query_repo else offset_sync_repo
     statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
     if offset is not None:
         statement = statement.offset(offset)
-    calls = 0
-    original_execute = repo.execute
 
-    def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
-        nonlocal calls
-        calls += 1
-        return original_execute(stmt, execution_options=execution_options)
-
-    with patch.object(repo, "execute", side_effect=counting_execute):
-        items, total = repo.get_many_and_count(statement, count_with_window_function=True)
+    with patch.object(session, "execute", wraps=session.execute) as execute:
+        items, total = repo.get_many_and_count(statement=statement, count_with_window_function=True)
 
     assert items == []
     assert total == 0
-    assert calls == 1
+    execute.assert_called_once()
 
 
+@pytest.mark.parametrize("use_query_repo", [True, False], ids=["query", "model"])
 @pytest.mark.parametrize("offset", [None, 0], ids=["no-offset", "zero-offset"])
-async def test_async_query_repository_window_skips_fallback_on_empty_first_page(
+async def test_async_repository_window_skips_fallback_on_empty_first_page(
     offset_async_repo: _AsyncOffsetItemRepository,
     offset: int | None,
+    use_query_repo: bool,
 ) -> None:
-    repo = SQLAlchemyAsyncQueryRepository(session=offset_async_repo.session)
+    session = offset_async_repo.session
+    repo = SQLAlchemyAsyncQueryRepository(session=session) if use_query_repo else offset_async_repo
     statement = select(_OffsetItem).where(_OffsetItem.id > 999).limit(10)
     if offset is not None:
         statement = statement.offset(offset)
-    calls = 0
-    original_execute = repo.execute
 
-    async def counting_execute(stmt: Any, execution_options: Any = None) -> Any:
-        nonlocal calls
-        calls += 1
-        return await original_execute(stmt, execution_options=execution_options)
-
-    with patch.object(repo, "execute", side_effect=counting_execute):
-        items, total = await repo.get_many_and_count(statement, count_with_window_function=True)
+    with patch.object(session, "execute", wraps=session.execute) as execute:
+        items, total = await repo.get_many_and_count(statement=statement, count_with_window_function=True)
 
     assert items == []
     assert total == 0
-    assert calls == 1
+    execute.assert_awaited_once()
+
+
+def test_statement_can_yield_empty_page_with_fetch() -> None:
+    statement = select(_OffsetItem)
+
+    assert statement_can_yield_empty_page(statement.fetch(0))
+    assert not statement_can_yield_empty_page(statement.fetch(1))
+    assert statement_can_yield_empty_page(statement.fetch(1, percent=True))
 
 
 def test_sync_query_repository_window_falls_back_for_dynamic_bindparam_limit(
