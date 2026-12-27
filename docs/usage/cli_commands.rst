@@ -59,6 +59,12 @@ Everyday Migration Flow
 
    Both :class:`~advanced_alchemy.alembic.commands.AlembicCommandConfig` and the generated ``env.py`` load ``alembic_postgresql_enum`` inside ``contextlib.suppress(ModuleNotFoundError)`` when the target dialect is PostgreSQL, so no manual configuration is required.
 
+.. note:: **Programmatic migrations and engine lifecycle**
+
+   When invoking :class:`~advanced_alchemy.alembic.commands.AlembicCommands` programmatically, the generated ``sync`` and ``asyncio`` ``env.py`` templates reuse the engine supplied via ``config.engine`` without calling ``dispose()`` on it (preserving in-memory SQLite databases and caller-owned connection pools). For pooled async engines executed under ``asyncio.run()``, the template detaches the migration connection in a ``finally`` block so it closes cleanly inside the transient event loop without returning a closed-loop connection to the pool.
+
+   To share an active connection or run migrations from inside an already-running asyncio event loop (matching Alembic's connection-sharing cookbook pattern), set ``alembic_commands.config.attributes["connection"]`` to an active synchronous SQLAlchemy ``Connection`` (for async engines, bridge via ``await connection.run_sync(...)``) before calling commands such as ``upgrade()``. Existing projects initialized with older templates can update their ``migrations/env.py`` similarly when running migrations programmatically.
+
 Checking Configs and Schema Drift in CI
 ---------------------------------------
 
