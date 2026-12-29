@@ -680,27 +680,38 @@ test("formatPrCloseComment formats status-specific close notices and suppresses 
     repoName: "advanced-alchemy",
   });
   assert.ok(unknown.includes("@alice-dev"));
+  assert.ok(unknown.includes("We use a vouching system here."));
+  assert.ok(unknown.includes("https://github.com/litestar-org/advanced-alchemy/issues"));
   assert.ok(unknown.includes("https://github.com/litestar-org/advanced-alchemy/discussions"));
+  assert.ok(unknown.includes("https://discord.gg/litestar"));
+  assert.ok(unknown.includes("https://github.com/litestar-org/advanced-alchemy/blob/main/AI_POLICY.md"));
+  assert.ok(unknown.includes("https://github.com/litestar-org/advanced-alchemy/blob/main/CONTRIBUTING.rst"));
   assert.ok(unknown.includes("!vouch"));
   assert.ok(unknown.includes(td.VOUCH_AUTOCLOSED_MARKER));
 
   const expired = td.formatPrCloseComment({ status: "expired", username: "alice" });
   assert.ok(expired.includes("temporary vouch has expired"));
+  assert.ok(expired.includes("https://github.com/litestar-org/advanced-alchemy/issues"));
+  assert.ok(expired.includes("https://github.com/litestar-org/advanced-alchemy/discussions"));
+  assert.ok(expired.includes("https://discord.gg/litestar"));
   assert.ok(expired.includes(td.VOUCH_AUTOCLOSED_MARKER));
 
   const wrongRepo = td.formatPrCloseComment({ status: "wrong_repo", username: "alice", repoName: "advanced-alchemy" });
-  assert.ok(wrongRepo.includes("scoped to a different repository"));
+  assert.ok(wrongRepo.includes("scoped to another repository"));
   assert.ok(wrongRepo.includes("`advanced-alchemy`"));
+  assert.ok(wrongRepo.includes("https://discord.gg/litestar"));
 
   const wrongIssue = td.formatPrCloseComment({ status: "wrong_issue", username: "alice", requiredIssue: 997 });
   assert.ok(wrongIssue.includes("scoped to issue #997"));
   assert.ok(wrongIssue.includes("Closes #997"));
+  assert.ok(wrongIssue.includes("https://discord.gg/litestar"));
 
   const wrongIssueMissingNum = td.formatPrCloseComment({ status: "wrong_issue", username: "alice", requiredIssue: "" });
-  assert.ok(wrongIssueMissingNum.includes("require a maintainer vouch first"));
+  assert.ok(wrongIssueMissingNum.includes("We use a vouching system here."));
 
   const invalid = td.formatPrCloseComment({ status: "invalid", username: "alice" });
-  assert.ok(invalid.includes("could not be validated"));
+  assert.ok(invalid.includes("couldn't be validated"));
+  assert.ok(invalid.includes("https://discord.gg/litestar"));
 
   const untrustedBot = td.formatPrCloseComment({ status: "untrusted_bot", username: "evil-agent[bot]" });
   assert.ok(untrustedBot.includes("unapproved bot accounts"));

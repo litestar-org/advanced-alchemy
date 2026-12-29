@@ -969,13 +969,17 @@ function formatPrCloseComment({
   const reqIssue = parsePositiveInt(requiredIssue, null);
   const owner = isValidRepoName(String(repoOwner || "").trim()) ? String(repoOwner).trim() : "litestar-org";
   const repo = isValidRepoName(String(repoName || "").trim()) ? String(repoName).trim() : "advanced-alchemy";
+  const issuesUrl = `https://github.com/${owner}/${repo}/issues`;
   const discussionsUrl = `https://github.com/${owner}/${repo}/discussions`;
+  const aiPolicyUrl = `https://github.com/${owner}/${repo}/blob/main/AI_POLICY.md`;
+  const contributingUrl = `https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.rst`;
+  const discordUrl = "https://discord.gg/litestar";
 
   if (cleanStatus === "expired") {
     return [
-      `Thanks for the contribution, @${handle.username}. Your previous temporary vouch has expired, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      `Thanks for the contribution, @${handle.username}. Your temporary vouch has expired, so this PR was closed automatically. Don't worry, your branch is still intact on your fork.`,
       "",
-      "Ask a maintainer to extend your vouch with `!vouch` on this pull request, and it will be reopened automatically.",
+      `Ping a maintainer on the related [issue](${issuesUrl}), in [GitHub Discussions](${discussionsUrl}), or on [Discord](${discordUrl}) to comment \`!vouch\` here. Once they do, this PR will reopen automatically.`,
       "",
       VOUCH_AUTOCLOSED_MARKER,
     ].join("\n");
@@ -983,9 +987,9 @@ function formatPrCloseComment({
 
   if (cleanStatus === "wrong_repo") {
     return [
-      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to a different repository, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to another repository, so this PR was closed automatically. Don't worry, your branch is still intact on your fork.`,
       "",
-      `Ask a maintainer for \`${repo}\` to comment \`!vouch\` on this pull request, and it will be reopened automatically.`,
+      `Ping a maintainer for \`${repo}\` on the related [issue](${issuesUrl}), in [GitHub Discussions](${discussionsUrl}), or on [Discord](${discordUrl}) to comment \`!vouch\` here. Once they do, this PR will reopen automatically.`,
       "",
       VOUCH_AUTOCLOSED_MARKER,
     ].join("\n");
@@ -993,9 +997,9 @@ function formatPrCloseComment({
 
   if (cleanStatus === "wrong_issue" && reqIssue != null) {
     return [
-      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to issue #${reqIssue}, and this pull request did not reference #${reqIssue} in its title or description, so it was closed automatically.`,
+      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to issue #${reqIssue}, and this PR didn't reference #${reqIssue} in its title or description, so it was closed automatically. Don't worry, your branch is still intact on your fork.`,
       "",
-      `Update the title or description to reference #${reqIssue} (for example \`Closes #${reqIssue}\` or \`fix(#${reqIssue}): ...\`), then ask a maintainer to reopen this pull request or open a new one referencing #${reqIssue}.`,
+      `Add \`#${reqIssue}\` to the title or description (for example \`Closes #${reqIssue}\` or \`fix(#${reqIssue}): ...\`), then ping a maintainer on #${reqIssue} or [Discord](${discordUrl}) to reopen this PR, or open a new one referencing #${reqIssue}.`,
       "",
       VOUCH_AUTOCLOSED_MARKER,
     ].join("\n");
@@ -1003,22 +1007,26 @@ function formatPrCloseComment({
 
   if (cleanStatus === "invalid") {
     return [
-      `Thanks for the contribution, @${handle.username}. Your vouch entry could not be validated, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      `Thanks for the contribution, @${handle.username}. Your vouch entry couldn't be validated, so this PR was closed automatically. Don't worry, your branch is still intact on your fork.`,
       "",
-      "Ask a maintainer to refresh your vouch with `!vouch` on this pull request, and it will be reopened automatically.",
+      `Ping a maintainer on the related [issue](${issuesUrl}), in [GitHub Discussions](${discussionsUrl}), or on [Discord](${discordUrl}) to refresh it with \`!vouch\` here. Once they do, this PR will reopen automatically.`,
       "",
       VOUCH_AUTOCLOSED_MARKER,
     ].join("\n");
   }
 
   return [
-    `Thanks for opening this pull request, @${handle.username}. Pull requests from outside contributors require a maintainer vouch first, so this PR was closed automatically (your branch is still intact on your fork).`,
+    `Thanks for putting this together, @${handle.username}. We use a vouching system here. This means that without an existing vouch, we auto-close PRs from outside contributors. Don't worry, your branch is still intact on your fork.`,
     "",
-    "To get vouched:",
-    `- Discuss the change with maintainers on an issue, in [GitHub Discussions](${discussionsUrl}), or on [Discord](https://discord.gg/litestar).`,
-    "- Once a maintainer comments `!vouch` on this pull request, it will be reopened automatically. If they vouch you on an issue or discussion instead, ask a maintainer to reopen this PR or open a new one from your branch.",
+    `We'd rather talk through a change with you first than review a PR opened cold. Using AI tools to help write code is fine if you understand the changes, explain them yourself, and follow our [AI Policy](${aiPolicyUrl}).`,
     "",
-    "See `CONTRIBUTING.rst` for setup and contribution guidelines.",
+    "To get vouched and reopen this PR:",
+    "",
+    `1. Create or comment on an [issue](${issuesUrl}), start a thread in [GitHub Discussions](${discussionsUrl}), or reach out on [Discord](${discordUrl}). Share what you're fixing or building and how you plan to approach it.`,
+    "2. Once a maintainer comments `!vouch` here, this PR will reopen automatically. If they vouch you on an issue or discussion instead, ask them to reopen this PR or open a new one from your branch.",
+    '3. Link the related issue in the description (for example `Closes #<issue>`) and use a Conventional Commit title. On personal forks, leaving "Allow edits by maintainers" checked lets us help with small fixes or rebases.',
+    "",
+    `For local setup and tests, check [CONTRIBUTING.rst](${contributingUrl}).`,
     "",
     VOUCH_AUTOCLOSED_MARKER,
   ].join("\n");

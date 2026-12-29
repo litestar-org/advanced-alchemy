@@ -11,10 +11,13 @@ Code contributions
 ------------------
 
 .. important::
-   Pull requests from outside contributors require a maintainer vouch. Before opening a pull request, discuss your
-   change with maintainers on `Discord <https://discord.gg/litestar>`_, in an issue, or in
-   `GitHub Discussions <https://github.com/litestar-org/advanced-alchemy/discussions>`_ so a maintainer can add a
-   temporary vouch for your GitHub account. Unvouched external pull requests are closed automatically until vouched.
+   We use a vouching system here, so PRs from outside contributors without an existing vouch are closed automatically.
+   Before opening a PR, talk through the problem and your approach on an
+   `issue <https://github.com/litestar-org/advanced-alchemy/issues>`_, in
+   `GitHub Discussions <https://github.com/litestar-org/advanced-alchemy/discussions>`_, or on
+   `Discord <https://discord.gg/litestar>`_. Using AI tools to help write code is fine if you understand the changes,
+   explain them yourself, and follow our
+   `AI Policy <https://github.com/litestar-org/advanced-alchemy/blob/main/AI_POLICY.md>`_.
 
 Workflow
 ++++++++
