@@ -1,0 +1,331 @@
+# Checks whether external pull request authors are vouched in VOUCHED.td and
+# automatically closes unvouched pull requests with instructions for getting
+# vouched. Requires a repository Actions event policy permitting
+# `pull_request_target` strictly for this workflow path.
+# Temporary workflow intended for removal once GitHub adds built-in PR access
+# for vetted external contributors without granting write access.
+name: "Vouch - Check PR"
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] - checks out only .github/workflows/vouch from default branch
+    types:
+      - opened
+      - reopened
+
+concurrency:
+  group: vouch-check-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  check:
+    name: Check contributor vouch status
+    if: vars.VOUCH_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out vouch helper from default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/workflows/vouch
+          sparse-checkout-cone-mode: false
+
+      - name: Check author permissions and resolve config
+        id: prepare
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          VOUCH_REPO_SECRET: ${{ secrets.VOUCH_REPO }}
+          VOUCH_REPO_OWNER_SECRET: ${{ secrets.VOUCH_REPO_OWNER }}
+          VOUCH_REPO_VAR: ${{ vars.VOUCH_REPO }}
+          VOUCH_FILE: ${{ vars.VOUCH_FILE }}
+          VOUCH_TRUSTED_BOTS: ${{ vars.VOUCH_TRUSTED_BOTS }}
+        with:
+          script: |
+            const td = require("./.github/workflows/vouch/trustdown.js");
+            const pr = context.payload.pull_request;
+            if (!pr || pr.state !== "open") {
+              core.setOutput("should_check", "false");
+              return;
+            }
+
+            const author = String(pr.user?.login || "").trim();
+            if (!author) {
+              core.setOutput("should_check", "false");
+              return;
+            }
+
+            if (td.isTrustedBot(author, process.env.VOUCH_TRUSTED_BOTS)) {
+              core.info(`Trusted bot ${author}; skipping vouch check.`);
+              core.setOutput("should_check", "false");
+              return;
+            }
+
+            if (pr.user?.type === "Bot" || author.toLowerCase().endsWith("[bot]")) {
+              core.info(`Unapproved bot ${author}; scheduling auto-close.`);
+              core.setOutput("should_check", "true");
+              core.setOutput("needs_list", "false");
+              core.setOutput("preset_status", "untrusted_bot");
+              core.setOutput("author", author);
+              core.setOutput("referenced_issues", "[]");
+              core.setOutput("can_nudge_maintainer_edits", "false");
+              core.setOutput("same_repo", "true");
+              core.setOutput("vouch_owner", "");
+              core.setOutput("vouch_repo", "");
+              core.setOutput("vouch_file", "");
+              return;
+            }
+
+            let isCollaborator = false;
+            try {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                username: author,
+              });
+              const role = String(data.role_name || "").toLowerCase();
+              isCollaborator =
+                role === "admin" ||
+                role === "maintain" ||
+                role === "write" ||
+                role === "triage" ||
+                data.permission === "admin" ||
+                data.permission === "write";
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+            }
+
+            if (isCollaborator) {
+              core.info(`Repository collaborator ${author}; skipping vouch check.`);
+              core.setOutput("should_check", "false");
+              return;
+            }
+
+            const currentRepoSlug = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const referenced = new Set(
+              td.extractReferencedIssues(`${pr.title || ""}\n${pr.body || ""}`, context.repo),
+            );
+            try {
+              const query = `query($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $number) {
+                    closingIssuesReferences(first: 20) {
+                      nodes {
+                        number
+                        repository { nameWithOwner }
+                      }
+                    }
+                  }
+                }
+              }`;
+              const res = await github.graphql(query, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                number: pr.number,
+              });
+              for (const node of res.repository.pullRequest.closingIssuesReferences.nodes || []) {
+                if (
+                  node &&
+                  typeof node.number === "number" &&
+                  node.repository &&
+                  String(node.repository.nameWithOwner || "").toLowerCase() === currentRepoSlug
+                ) {
+                  referenced.add(node.number);
+                }
+              }
+            } catch (err) {
+              core.info(`Could not query closingIssuesReferences for #${pr.number}: ${err.message}`);
+            }
+
+            const isPersonalFork =
+              pr.head?.repo?.owner?.type === "User" &&
+              String(pr.head?.repo?.full_name || "").toLowerCase() !==
+                String(pr.base?.repo?.full_name || "").toLowerCase();
+            const canNudgeMaintainerEdits =
+              context.payload.action === "opened" &&
+              isPersonalFork &&
+              pr.maintainer_can_modify === false;
+
+            const rawRepo = (process.env.VOUCH_REPO_SECRET || process.env.VOUCH_REPO_VAR || "").trim();
+            const rawOwner = (process.env.VOUCH_REPO_OWNER_SECRET || "").trim();
+            const { owner, repo, sameRepo } = td.resolveVouchTarget(
+              rawRepo,
+              context.repo.owner,
+              context.repo.repo,
+              rawOwner,
+            );
+            if (!sameRepo) {
+              if (owner.toLowerCase() !== context.repo.owner.toLowerCase()) {
+                core.setSecret(owner);
+              }
+              core.setSecret(repo);
+              core.setSecret(`${owner}/${repo}`);
+            }
+            const defaultFile = sameRepo ? ".github/VOUCHED.td" : "VOUCHED.td";
+            const filePath = (process.env.VOUCH_FILE || "").trim() || defaultFile;
+
+            core.setOutput("should_check", "true");
+            core.setOutput("needs_list", "true");
+            core.setOutput("preset_status", "");
+            core.setOutput("author", author);
+            core.setOutput("referenced_issues", JSON.stringify(Array.from(referenced)));
+            core.setOutput("can_nudge_maintainer_edits", canNudgeMaintainerEdits ? "true" : "false");
+            core.setOutput("same_repo", sameRepo ? "true" : "false");
+            core.setOutput("vouch_owner", owner);
+            core.setOutput("vouch_repo", repo);
+            core.setOutput("vouch_file", filePath);
+
+      - name: Check read credentials
+        id: creds
+        if: steps.prepare.outputs.should_check == 'true' && steps.prepare.outputs.needs_list == 'true' && steps.prepare.outputs.same_repo == 'false'
+        env:
+          HAS_READ_APP: ${{ secrets.VOUCH_READ_APP_ID != '' && secrets.VOUCH_READ_APP_PRIVATE_KEY != '' }}
+          HAS_WRITE_APP: ${{ secrets.VOUCH_APP_ID != '' && secrets.VOUCH_APP_PRIVATE_KEY != '' }}
+          IS_PRIVATE: ${{ vars.VOUCH_PRIVATE_REPO == 'true' }}
+        run: |
+          echo "use_read_app=$HAS_READ_APP" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_READ_APP" != "true" ] && [ "$IS_PRIVATE" = "true" ] && [ "$HAS_WRITE_APP" = "true" ]; then
+            echo "use_fallback_app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_fallback_app=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint read-only token (dedicated reader app)
+        id: read_token
+        if: steps.creds.outputs.use_read_app == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.VOUCH_READ_APP_ID }}
+          private-key: ${{ secrets.VOUCH_READ_APP_PRIVATE_KEY }}
+          owner: ${{ steps.prepare.outputs.vouch_owner }}
+          repositories: ${{ steps.prepare.outputs.vouch_repo }}
+          permission-contents: read
+
+      - name: Mint read-only token (fallback app, read scope only)
+        id: fallback_token
+        if: steps.creds.outputs.use_fallback_app == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.VOUCH_APP_ID }}
+          private-key: ${{ secrets.VOUCH_APP_PRIVATE_KEY }}
+          owner: ${{ steps.prepare.outputs.vouch_owner }}
+          repositories: ${{ steps.prepare.outputs.vouch_repo }}
+          permission-contents: read
+
+      - name: Check vouch status in memory
+        id: check_vouch
+        if: steps.prepare.outputs.should_check == 'true' && steps.prepare.outputs.needs_list == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          AUTHOR: ${{ steps.prepare.outputs.author }}
+          REFERENCED_ISSUES: ${{ steps.prepare.outputs.referenced_issues }}
+          VOUCH_OWNER: ${{ steps.prepare.outputs.vouch_owner }}
+          VOUCH_REPO: ${{ steps.prepare.outputs.vouch_repo }}
+          VOUCH_FILE: ${{ steps.prepare.outputs.vouch_file }}
+        with:
+          github-token: ${{ steps.read_token.outputs.token || steps.fallback_token.outputs.token || secrets.GITHUB_TOKEN }}
+          script: |
+            const td = require("./.github/workflows/vouch/trustdown.js");
+            let content = "";
+            try {
+              const { data } = await github.rest.repos.getContent({
+                owner: process.env.VOUCH_OWNER,
+                repo: process.env.VOUCH_REPO,
+                path: process.env.VOUCH_FILE,
+              });
+              if (Array.isArray(data) || typeof data.content !== "string") {
+                core.setFailed("Configured vouch list path does not point to a file.");
+                return;
+              }
+              content = Buffer.from(data.content.replace(/\n/g, ""), "base64").toString("utf8");
+            } catch (err) {
+              if (err.status === 404) {
+                core.setFailed("Configured vouch list file not found.");
+                return;
+              }
+              throw err;
+            }
+
+            const referencedIssues = JSON.parse(process.env.REFERENCED_ISSUES || "[]");
+            const records = td.parseTrustdown(content);
+            const result = td.checkEntry(records, process.env.AUTHOR, {
+              now: new Date(),
+              repoName: context.repo.repo,
+              referencedIssues,
+            });
+
+            core.info(`Vouch check status: ${result.status}.`);
+            core.setOutput("status", result.status);
+            core.setOutput(
+              "required_issue",
+              result.details && result.details.issue != null ? String(result.details.issue) : "",
+            );
+
+      - name: Enforce vouch status
+        if: steps.prepare.outputs.should_check == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          AUTHOR: ${{ steps.prepare.outputs.author }}
+          PRESET_STATUS: ${{ steps.prepare.outputs.preset_status }}
+          VOUCH_STATUS: ${{ steps.check_vouch.outputs.status }}
+          REQUIRED_ISSUE: ${{ steps.check_vouch.outputs.required_issue }}
+          CAN_NUDGE_MAINTAINER_EDITS: ${{ steps.prepare.outputs.can_nudge_maintainer_edits }}
+        with:
+          script: |
+            const td = require("./.github/workflows/vouch/trustdown.js");
+            const pullNumber = context.payload.pull_request.number;
+            const author = process.env.AUTHOR;
+            const status = (process.env.PRESET_STATUS || process.env.VOUCH_STATUS || "unknown").trim();
+
+            const { data: livePr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pullNumber,
+            });
+            if (livePr.state !== "open") {
+              core.info(`PR #${pullNumber} is already ${livePr.state}; skipping.`);
+              return;
+            }
+
+            if (status === "vouched") {
+              core.info(`PR #${pullNumber} author is vouched; keeping open.`);
+              if (process.env.CAN_NUDGE_MAINTAINER_EDITS === "true") {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pullNumber,
+                  body: td.formatMaintainerEditsReminder(author),
+                });
+              }
+              return;
+            }
+
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pullNumber,
+              state: "closed",
+            });
+
+            const commentBody = td.formatPrCloseComment({
+              status,
+              username: author,
+              requiredIssue: process.env.REQUIRED_ISSUE,
+              repoOwner: context.repo.owner,
+              repoName: context.repo.repo,
+            });
+            if (commentBody) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pullNumber,
+                body: commentBody,
+              });
+            }
+            core.info(`Closed PR #${pullNumber} (vouch status: ${status}).`);

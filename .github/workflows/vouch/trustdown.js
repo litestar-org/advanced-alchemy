@@ -21,11 +21,20 @@ const DEFAULT_HEADER = [
   "#   expires:YYYY-MM-DD         UTC expiry date (inclusive through 23:59:59Z)",
   "#   expires:YYYY-MM-DDTHH:MMZ  Exact UTC expiry timestamp (for hour windows)",
   "#   repo:<name>                Limit vouch to one repository (omit for org-wide)",
-  "#   issue:#1234                Limit !open-pr to issue #1234",
+  "#   issue:#1234                Limit vouch to issue #1234",
   "#   once                       Remove entry automatically when the PR merges",
   "#   by:<actor>                 Who added the entry (e.g. github:cofin)",
   "",
 ].join("\n");
+
+const VOUCH_AUTOCLOSED_MARKER = "<!-- vouch-autoclosed -->";
+const TRUSTED_BOTS = new Set([
+  "all-contributors[bot]",
+  "dependabot[bot]",
+  "github-actions[bot]",
+  "pre-commit-ci[bot]",
+  "renovate[bot]",
+]);
 
 const GITHUB_USERNAME_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 const PLATFORM_RE = /^[a-z0-9_-]{1,32}$/;
@@ -72,7 +81,7 @@ function resolveVouchTarget(rawRepo, defaultOwner, defaultRepo, rawOwner = "") {
     repo = String(defaultRepo || "").trim();
   } else if (repoInput.includes("/")) {
     if (!REPO_SLUG_RE.test(repoInput)) {
-      throw new Error(`Invalid repository slug: ${JSON.stringify(rawRepo)}`);
+      throw new Error("Invalid vouch list repository slug.");
     }
     [owner, repo] = repoInput.split("/");
   } else {
@@ -505,9 +514,19 @@ function findEntry(records, username, { defaultPlatform = "github" } = {}) {
   return vouchMatch;
 }
 
+function stripHtmlComments(text) {
+  let cleaned = String(text || "");
+  let prev;
+  do {
+    prev = cleaned;
+    cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, " ");
+  } while (cleaned !== prev);
+  return cleaned;
+}
+
 function extractReferencedIssues(text, { owner = "", repo = "" } = {}) {
   const found = new Set();
-  const source = String(text || "");
+  const source = stripHtmlComments(text);
   const targetSlug = owner && repo ? `${String(owner).trim()}/${String(repo).trim()}`.toLowerCase() : "";
   const issueRe = /(?:^|[\s([,])(?:([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+))?#(\d+)\b|https:\/\/github\.com\/([a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+)\/issues\/(\d+)\b/g;
   for (const match of source.matchAll(issueRe)) {
@@ -738,7 +757,7 @@ function parseCommandComment(body) {
         continue;
       }
       const issueToken = token.match(/^(?:issue[:=])?#(\d+)$/i) || token.match(/^issue[:=](\d+)$/i);
-      if (issueToken && issue === null) {
+      if (issueToken && issue === null && Number(issueToken[1]) > 0) {
         issue = Number(issueToken[1]);
         continue;
       }
@@ -883,27 +902,313 @@ function formatCoAuthorLine(name, email) {
   return `Co-authored-by: ${cleanName} <${cleanEmail}>`;
 }
 
+function parseTrustedBots(raw) {
+  const bots = new Set(TRUSTED_BOTS);
+  for (const token of String(raw || "").split(/[\s,]+/)) {
+    const clean = token.trim().toLowerCase();
+    if (clean) {
+      bots.add(clean);
+    }
+  }
+  return bots;
+}
+
+function isTrustedBot(username, extraBots = "") {
+  const normalized = String(username || "").trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  const allowlist = extraBots ? parseTrustedBots(extraBots) : TRUSTED_BOTS;
+  return allowlist.has(normalized);
+}
+
+function hasVouchAutoclosedComment(comments) {
+  for (const comment of comments || []) {
+    const login = String(comment?.user?.login || "").trim().toLowerCase();
+    if (login !== "github-actions[bot]") {
+      continue;
+    }
+    if (String(comment.body || "").includes(VOUCH_AUTOCLOSED_MARKER)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatMaintainerEditsReminder(username) {
+  const handle = validateUsername(username);
+  return (
+    `@${handle.username} "Allow edits by maintainers" is currently off on this pull request. ` +
+    "Turning it on in the right-hand sidebar lets maintainers help with small fixes or rebases if needed."
+  );
+}
+
+function formatPrCloseComment({
+  status,
+  username,
+  requiredIssue = null,
+  repoOwner = "litestar-org",
+  repoName = "advanced-alchemy",
+} = {}) {
+  const cleanStatus = String(status || "unknown").trim().toLowerCase();
+  if (cleanStatus === "denounced") {
+    return null;
+  }
+
+  if (cleanStatus === "untrusted_bot") {
+    return [
+      "Automated pull requests from unapproved bot accounts are closed automatically on this repository.",
+      "",
+      "If this integration should be allowed, ask a maintainer to review it.",
+      "",
+      VOUCH_AUTOCLOSED_MARKER,
+    ].join("\n");
+  }
+
+  const handle = validateUsername(username);
+  const reqIssue = parsePositiveInt(requiredIssue, null);
+  const owner = isValidRepoName(String(repoOwner || "").trim()) ? String(repoOwner).trim() : "litestar-org";
+  const repo = isValidRepoName(String(repoName || "").trim()) ? String(repoName).trim() : "advanced-alchemy";
+  const discussionsUrl = `https://github.com/${owner}/${repo}/discussions`;
+
+  if (cleanStatus === "expired") {
+    return [
+      `Thanks for the contribution, @${handle.username}. Your previous temporary vouch has expired, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      "",
+      "Ask a maintainer to extend your vouch with `!vouch` on this pull request, and it will be reopened automatically.",
+      "",
+      VOUCH_AUTOCLOSED_MARKER,
+    ].join("\n");
+  }
+
+  if (cleanStatus === "wrong_repo") {
+    return [
+      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to a different repository, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      "",
+      `Ask a maintainer for \`${repo}\` to comment \`!vouch\` on this pull request, and it will be reopened automatically.`,
+      "",
+      VOUCH_AUTOCLOSED_MARKER,
+    ].join("\n");
+  }
+
+  if (cleanStatus === "wrong_issue" && reqIssue != null) {
+    return [
+      `Thanks for the contribution, @${handle.username}. Your current vouch is scoped to issue #${reqIssue}, and this pull request did not reference #${reqIssue} in its title or description, so it was closed automatically.`,
+      "",
+      `Update the title or description to reference #${reqIssue} (for example \`Closes #${reqIssue}\` or \`fix(#${reqIssue}): ...\`), then ask a maintainer to reopen this pull request or open a new one referencing #${reqIssue}.`,
+      "",
+      VOUCH_AUTOCLOSED_MARKER,
+    ].join("\n");
+  }
+
+  if (cleanStatus === "invalid") {
+    return [
+      `Thanks for the contribution, @${handle.username}. Your vouch entry could not be validated, so this pull request was closed automatically (your branch is still intact on your fork).`,
+      "",
+      "Ask a maintainer to refresh your vouch with `!vouch` on this pull request, and it will be reopened automatically.",
+      "",
+      VOUCH_AUTOCLOSED_MARKER,
+    ].join("\n");
+  }
+
+  return [
+    `Thanks for opening this pull request, @${handle.username}. Pull requests from outside contributors require a maintainer vouch first, so this PR was closed automatically (your branch is still intact on your fork).`,
+    "",
+    "To get vouched:",
+    `- Discuss the change with maintainers on an issue, in [GitHub Discussions](${discussionsUrl}), or on [Discord](https://discord.gg/litestar).`,
+    "- Once a maintainer comments `!vouch` on this pull request, it will be reopened automatically. If they vouch you on an issue or discussion instead, ask a maintainer to reopen this PR or open a new one from your branch.",
+    "",
+    "See `CONTRIBUTING.rst` for setup and contribution guidelines.",
+    "",
+    VOUCH_AUTOCLOSED_MARKER,
+  ].join("\n");
+}
+
+function formatVouchReply({
+  username,
+  expires = null,
+  once = true,
+  orgWide = false,
+  scopedIssue = null,
+  currentIssue = null,
+  pendingApproval = false,
+  mode = "direct",
+  reopened = false,
+  reopenFailed = false,
+  onOpenPr = false,
+  maintainerCanModifyMissing = false,
+} = {}) {
+  const handle = validateUsername(username);
+  const scoped = parsePositiveInt(scopedIssue, null);
+  const current = parsePositiveInt(currentIssue, null);
+  const cleanExpires = String(expires || "").trim();
+  if (cleanExpires && !isValidExpiryValue(cleanExpires)) {
+    throw new Error(`Invalid expiry value: ${JSON.stringify(expires)}`);
+  }
+
+  const meta = [];
+  if (cleanExpires) {
+    const expText = cleanExpires.endsWith("Z") ? cleanExpires : `${cleanExpires} UTC`;
+    meta.push(`until ${expText}`);
+  } else {
+    meta.push("no expiry");
+  }
+  meta.push(once ? "removed after merge" : "kept after merge");
+  if (scoped != null) {
+    meta.push(`issue #${scoped} only`);
+  }
+  if (orgWide) {
+    meta.push("org-wide");
+  }
+
+  const normalizedMode = String(mode || "direct").trim().toLowerCase() === "open-pr" ? "open-pr" : "direct";
+
+  if (normalizedMode === "open-pr") {
+    let where;
+    if (scoped != null) {
+      where = current === scoped ? "here" : `on #${scoped}`;
+    } else if (current != null) {
+      where = once ? "here" : "here (or on another issue)";
+    } else {
+      where = "on the relevant issue";
+    }
+
+    const header = pendingApproval
+      ? `Opened a vouch update PR for @${handle.username} (${meta.join(", ")}). Once it merges, push your branch to your fork and comment ${where} with:`
+      : `Vouched @${handle.username} (${meta.join(", ")}). Push your branch to your fork, then comment ${where} with:`;
+
+    const exampleIssue = scoped != null ? scoped : current;
+    const exampleBranch = exampleIssue != null ? `fix-${exampleIssue}` : "fix-1234";
+    const closesTarget =
+      scoped != null
+        ? `#${scoped}`
+        : current != null && once
+          ? `#${current}`
+          : "#<issue>";
+    const closesRef = closesTarget === "#<issue>" ? "that issue" : closesTarget;
+
+    return [
+      header,
+      "",
+      "```text",
+      "!open-pr <branch> <type(scope): short summary>",
+      "```",
+      "",
+      `Example: \`!open-pr ${exampleBranch} fix(scope): short summary\``,
+      "",
+      "- Lines below the first line become the PR description.",
+      `- \`Closes ${closesTarget}\` is added unless your description already references ${closesRef} (for example \`Part of ${closesTarget}\` or multiple \`Closes #...\` lines), along with a \`Co-authored-by\` line.`,
+      "- New commits pushed to your branch update the draft PR automatically. CI runs once a maintainer approves the workflows.",
+    ].join("\n");
+  }
+
+  if (reopened) {
+    const lines = [
+      `Vouched @${handle.username} (${meta.join(", ")}) and reopened this pull request.`,
+      "",
+      "- New commits pushed to your fork branch update this pull request automatically.",
+      "- CI runs once a maintainer approves the workflows (push a commit or re-run workflows if commits were added while the PR was closed).",
+    ];
+    if (scoped != null) {
+      lines.push(
+        `- Make sure the PR title or description references #${scoped} (for example \`Closes #${scoped}\` or \`Part of #${scoped}\`).`,
+      );
+    }
+    if (maintainerCanModifyMissing) {
+      lines.push(
+        '- Consider enabling "Allow edits by maintainers" in the right-hand sidebar so maintainers can help with small fixes or rebases.',
+      );
+    }
+    return lines.join("\n");
+  }
+
+  if (onOpenPr && !pendingApproval) {
+    const lines = [
+      `Vouched @${handle.username} (${meta.join(", ")}). This pull request is already open.`,
+      "",
+      "- New commits pushed to your fork branch update this pull request automatically.",
+      "- CI runs once a maintainer approves the workflows.",
+    ];
+    if (scoped != null) {
+      lines.push(
+        `- Make sure the PR title or description references #${scoped} (for example \`Closes #${scoped}\` or \`Part of #${scoped}\`).`,
+      );
+    }
+    if (maintainerCanModifyMissing) {
+      lines.push(
+        '- Consider enabling "Allow edits by maintainers" in the right-hand sidebar so maintainers can help with small fixes or rebases.',
+      );
+    }
+    return lines.join("\n");
+  }
+
+  let header;
+  if (reopenFailed) {
+    header =
+      `Vouched @${handle.username} (${meta.join(", ")}). This pull request could not be reopened automatically ` +
+      "(the fork branch may have been deleted or changed). Push your branch to your fork and open a new pull request directly against `main`.";
+  } else if (pendingApproval) {
+    header =
+      `Opened a vouch update PR for @${handle.username} (${meta.join(", ")}). ` +
+      "Once it merges, push your branch to your fork and open a pull request directly against `main`.";
+  } else {
+    header =
+      `Vouched @${handle.username} (${meta.join(", ")}). ` +
+      "Push your branch to your fork and open a pull request directly against `main`.";
+  }
+
+  const lines = [
+    header,
+    "",
+    "- Use a Conventional Commit title (for example `fix(scope): short summary`).",
+  ];
+  if (scoped != null) {
+    lines.push(
+      `- Include \`#${scoped}\` in the PR title or description (for example \`Closes #${scoped}\` or \`Part of #${scoped}\`) so the vouch check matches this issue.`,
+    );
+  } else if (current != null) {
+    lines.push(
+      `- Reference #${current} in the PR description if this fixes or relates to it (for example \`Closes #${current}\` or \`Part of #${current}\`).`,
+    );
+  } else {
+    lines.push("- Reference the related issue in the PR description if applicable (for example `Closes #<issue>`).");
+  }
+  lines.push(
+    '- Keep "Allow edits by maintainers" checked on personal forks if you would like maintainers to help with small fixes. CI runs once a maintainer approves the workflows.',
+  );
+  return lines.join("\n");
+}
+
 module.exports = {
   DEFAULT_HEADER,
+  TRUSTED_BOTS,
+  VOUCH_AUTOCLOSED_MARKER,
   buildDetails,
   canModifyEntry,
   checkEntry,
   extractReferencedIssues,
   extractVouchedAuthor,
   formatCoAuthorLine,
+  formatMaintainerEditsReminder,
+  formatPrCloseComment,
   formatTrustdown,
+  formatVouchReply,
+  hasVouchAutoclosedComment,
   isExpired,
+  isTrustedBot,
   isValidConventionalTitle,
   parseCommandComment,
   parseOpenPrCommand,
   parsePositiveInt,
   parseTrustdown,
+  parseTrustedBots,
   pruneExpired,
   removeUser,
   resolveExpiry,
   resolveVouchTarget,
   sanitizeReason,
   shouldRemoveOnMerge,
+  stripHtmlComments,
   stripVouchedAuthorMarkers,
   upsertEntry,
   validateBranchName,

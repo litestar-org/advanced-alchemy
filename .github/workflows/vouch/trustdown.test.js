@@ -281,6 +281,14 @@ test("checkEntry enforces status, expiry, repo scope, issue references, denounce
     "invalid",
   );
   assert.equal(
+    td.checkEntry(records, "multi", { now: FIXED_NOW, repoName: "advanced-alchemy" }).status,
+    "vouched",
+  );
+  assert.equal(
+    td.checkEntry(records, "multi", { now: FIXED_NOW, repoName: "litestar" }).status,
+    "wrong_repo",
+  );
+  assert.equal(
     td.checkEntry(records, "dual", { now: FIXED_NOW, repoName: "advanced-alchemy" }).status,
     "denounced",
   );
@@ -464,6 +472,17 @@ test("parseCommandComment parses !vouch, !unvouch, !denounce variants and ignore
     reason: "core helper",
   });
 
+  assert.deepEqual(td.parseCommandComment("!unvouch"), {
+    action: "unvouch",
+    user: null,
+    duration: "",
+    issue: null,
+    permanent: false,
+    keepAfterMerge: false,
+    orgWide: false,
+    reason: "",
+  });
+
   assert.deepEqual(td.parseCommandComment("!unvouch @alice"), {
     action: "unvouch",
     user: "alice",
@@ -476,6 +495,50 @@ test("parseCommandComment parses !vouch, !unvouch, !denounce variants and ignore
   });
 
   assert.equal(td.parseCommandComment("!unvouch extra stuff"), null);
+
+  assert.deepEqual(td.parseCommandComment("!vouch @alice days:7 issue:42 #0 ignored"), {
+    action: "vouch",
+    user: "alice",
+    duration: "days:7",
+    issue: 42,
+    permanent: false,
+    keepAfterMerge: false,
+    orgWide: false,
+    reason: "#0 ignored",
+  });
+
+  assert.deepEqual(td.parseCommandComment("!vouch @alice #0 reason"), {
+    action: "vouch",
+    user: "alice",
+    duration: "",
+    issue: null,
+    permanent: false,
+    keepAfterMerge: false,
+    orgWide: false,
+    reason: "#0 reason",
+  });
+
+  assert.deepEqual(td.parseCommandComment("!vouch @alice until:2027-01-31"), {
+    action: "vouch",
+    user: "alice",
+    duration: "until:2027-01-31",
+    issue: null,
+    permanent: false,
+    keepAfterMerge: false,
+    orgWide: false,
+    reason: "",
+  });
+
+  assert.deepEqual(td.parseCommandComment("!denounce drive-by spam"), {
+    action: "denounce",
+    user: null,
+    duration: "",
+    issue: null,
+    permanent: false,
+    keepAfterMerge: false,
+    orgWide: false,
+    reason: "drive-by spam",
+  });
 
   assert.deepEqual(td.parseCommandComment("!denounce @spammer drive-by spam"), {
     action: "denounce",
@@ -553,13 +616,173 @@ test("stripVouchedAuthorMarkers, extractVouchedAuthor, and formatCoAuthorLine pr
   assert.equal(td.formatCoAuthorLine("", "alice@example.com"), null);
 });
 
-test("extractReferencedIssues handles #num, same-repo references, and filters foreign repos", () => {
+test("extractReferencedIssues handles #num, same-repo references, filters foreign repos, and strips HTML comments", () => {
   const text =
     "Fixes #4321, relates to (#99) and litestar-org/advanced-alchemy#7 and other-org/other-repo#88 and " +
-    "https://github.com/litestar-org/advanced-alchemy/issues/55 and https://github.com/other-org/other-repo/issues/66 foo#888";
+    "https://github.com/litestar-org/advanced-alchemy/issues/55 and https://github.com/other-org/other-repo/issues/66 foo#888\n" +
+    "<!--\nExamples: Fixes #1111 or Closes #1234\n-->\n" +
+    "<!-- inline #2222 -->";
   assert.deepEqual(td.extractReferencedIssues(text), [7, 55, 66, 88, 99, 4321]);
   assert.deepEqual(
     td.extractReferencedIssues(text, { owner: "litestar-org", repo: "advanced-alchemy" }),
     [7, 55, 99, 4321],
   );
+  assert.deepEqual(
+    td.extractReferencedIssues("<!-- Examples: Fixes #4321 or Closes #1234 -->\n\n## Description\n\nFix typo."),
+    [],
+  );
+});
+
+test("isTrustedBot allows known repository bots plus optional extra allowlist", () => {
+  assert.equal(td.isTrustedBot("dependabot[bot]"), true);
+  assert.equal(td.isTrustedBot("Dependabot[bot]"), true);
+  assert.equal(td.isTrustedBot("pre-commit-ci[bot]"), true);
+  assert.equal(td.isTrustedBot("renovate[bot]"), true);
+  assert.equal(td.isTrustedBot("all-contributors[bot]"), true);
+  assert.equal(td.isTrustedBot("github-actions[bot]"), true);
+  assert.equal(td.isTrustedBot("random-ai-agent[bot]"), false);
+  assert.equal(td.isTrustedBot("litestar-vouch[bot]"), false);
+  assert.equal(td.isTrustedBot("litestar-vouch[bot]", "litestar-vouch[bot], custom-ci[bot]"), true);
+  assert.equal(td.isTrustedBot("CUSTOM-CI[BOT]", "litestar-vouch[bot], custom-ci[bot]"), true);
+  assert.equal(td.isTrustedBot("alice"), false);
+  assert.equal(td.isTrustedBot(""), false);
+});
+
+test("hasVouchAutoclosedComment only trusts github-actions[bot]", () => {
+  assert.equal(td.hasVouchAutoclosedComment([]), false);
+  assert.equal(
+    td.hasVouchAutoclosedComment([
+      { user: { login: "external-user" }, body: `Please reopen ${td.VOUCH_AUTOCLOSED_MARKER}` },
+    ]),
+    false,
+  );
+  assert.equal(
+    td.hasVouchAutoclosedComment([
+      { user: { login: "github-actions[bot]" }, body: "Some unrelated comment" },
+    ]),
+    false,
+  );
+  assert.equal(
+    td.hasVouchAutoclosedComment([
+      { user: { login: "github-actions[bot]" }, body: `Closed.\n\n${td.VOUCH_AUTOCLOSED_MARKER}` },
+    ]),
+    true,
+  );
+});
+
+test("formatPrCloseComment formats status-specific close notices and suppresses denounced replies", () => {
+  assert.equal(td.formatPrCloseComment({ status: "denounced", username: "spammer" }), null);
+
+  const unknown = td.formatPrCloseComment({
+    status: "unknown",
+    username: "Alice-Dev",
+    repoOwner: "litestar-org",
+    repoName: "advanced-alchemy",
+  });
+  assert.ok(unknown.includes("@alice-dev"));
+  assert.ok(unknown.includes("https://github.com/litestar-org/advanced-alchemy/discussions"));
+  assert.ok(unknown.includes("!vouch"));
+  assert.ok(unknown.includes(td.VOUCH_AUTOCLOSED_MARKER));
+
+  const expired = td.formatPrCloseComment({ status: "expired", username: "alice" });
+  assert.ok(expired.includes("temporary vouch has expired"));
+  assert.ok(expired.includes(td.VOUCH_AUTOCLOSED_MARKER));
+
+  const wrongRepo = td.formatPrCloseComment({ status: "wrong_repo", username: "alice", repoName: "advanced-alchemy" });
+  assert.ok(wrongRepo.includes("scoped to a different repository"));
+  assert.ok(wrongRepo.includes("`advanced-alchemy`"));
+
+  const wrongIssue = td.formatPrCloseComment({ status: "wrong_issue", username: "alice", requiredIssue: 997 });
+  assert.ok(wrongIssue.includes("scoped to issue #997"));
+  assert.ok(wrongIssue.includes("Closes #997"));
+
+  const wrongIssueMissingNum = td.formatPrCloseComment({ status: "wrong_issue", username: "alice", requiredIssue: "" });
+  assert.ok(wrongIssueMissingNum.includes("require a maintainer vouch first"));
+
+  const invalid = td.formatPrCloseComment({ status: "invalid", username: "alice" });
+  assert.ok(invalid.includes("could not be validated"));
+
+  const untrustedBot = td.formatPrCloseComment({ status: "untrusted_bot", username: "evil-agent[bot]" });
+  assert.ok(untrustedBot.includes("unapproved bot accounts"));
+  assert.ok(!untrustedBot.includes("@evil-agent"));
+  assert.ok(untrustedBot.includes(td.VOUCH_AUTOCLOSED_MARKER));
+});
+
+test("formatMaintainerEditsReminder mentions the author and sidebar setting", () => {
+  const reminder = td.formatMaintainerEditsReminder("@Alice-Dev");
+  assert.ok(reminder.includes("@alice-dev"));
+  assert.ok(reminder.includes("Allow edits by maintainers"));
+});
+
+test("formatVouchReply renders direct-PR instructions, reopened PRs, open PRs, and open-pr mode", () => {
+  const directIssue = td.formatVouchReply({
+    username: "Alice-Dev",
+    expires: "2027-01-11",
+    once: true,
+    currentIssue: 997,
+  });
+  assert.ok(directIssue.includes("Vouched @alice-dev (until 2027-01-11 UTC, removed after merge)."));
+  assert.ok(directIssue.includes("open a pull request directly against `main`"));
+  assert.ok(directIssue.includes("Closes #997"));
+  assert.ok(!directIssue.includes("!open-pr"));
+
+  const directScoped = td.formatVouchReply({
+    username: "alice",
+    expires: "2027-01-11T12:00Z",
+    once: true,
+    scopedIssue: 997,
+  });
+  assert.ok(directScoped.includes("until 2027-01-11T12:00Z, removed after merge, issue #997 only"));
+  assert.ok(directScoped.includes("Include `#997` in the PR title or description"));
+
+  const directReopened = td.formatVouchReply({
+    username: "alice",
+    expires: "2027-01-11",
+    once: true,
+    reopened: true,
+    maintainerCanModifyMissing: true,
+  });
+  assert.ok(directReopened.includes("Vouched @alice (until 2027-01-11 UTC, removed after merge) and reopened this pull request."));
+  assert.ok(directReopened.includes("CI runs once a maintainer approves the workflows"));
+  assert.ok(directReopened.includes("Allow edits by maintainers"));
+
+  const directReopenFailed = td.formatVouchReply({
+    username: "alice",
+    expires: null,
+    once: false,
+    orgWide: true,
+    reopenFailed: true,
+  });
+  assert.ok(directReopenFailed.includes("no expiry, kept after merge, org-wide"));
+  assert.ok(directReopenFailed.includes("could not be reopened automatically"));
+
+  const directOnOpenPr = td.formatVouchReply({
+    username: "alice",
+    expires: "2027-01-11",
+    once: true,
+    onOpenPr: true,
+    scopedIssue: 997,
+  });
+  assert.ok(directOnOpenPr.includes("This pull request is already open."));
+  assert.ok(directOnOpenPr.includes("#997"));
+
+  const directPending = td.formatVouchReply({
+    username: "alice",
+    expires: "2027-01-11",
+    pendingApproval: true,
+  });
+  assert.ok(directPending.includes("Opened a vouch update PR for @alice"));
+
+  const openPrMode = td.formatVouchReply({
+    username: "alice",
+    expires: "2027-01-11",
+    once: true,
+    currentIssue: 5433,
+    mode: "open-pr",
+  });
+  assert.ok(openPrMode.includes("!open-pr <branch> <type(scope): short summary>"));
+  assert.ok(openPrMode.includes("!open-pr fix-5433 fix(scope): short summary"));
+  assert.ok(openPrMode.includes("Closes #5433"));
+
+  assert.throws(() => td.formatVouchReply({ username: "alice", expires: "not-a-date" }));
 });
