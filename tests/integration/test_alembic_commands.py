@@ -29,6 +29,7 @@ from advanced_alchemy.alembic import commands
 from advanced_alchemy.alembic.utils import drop_all, dump_tables
 from advanced_alchemy.config.asyncio import AlembicAsyncConfig
 from advanced_alchemy.config.sync import AlembicSyncConfig
+from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.litestar import EngineConfig, SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.utils.fixtures import open_fixture_sync
 from advanced_alchemy.utils.sync_tools import async_
@@ -515,6 +516,509 @@ async def test_alembic_async_uses_shared_connection_attribute_in_running_loop(tm
             assert list(result.scalars().all()) == ["shared_async_001"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.sqlite
+@pytest.mark.xdist_group("sqlite")
+def test_alembic_use_connection_sync_managed_and_shared(tmp_project_dir: Path) -> None:
+    """Sync ``use_connection()`` should run migrations, preserve the engine, and clean up attributes."""
+    sqlalchemy_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="use connection sync", rev_id="use_sync_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "use_sync_items")
+
+        with migration_commands.use_connection() as cmds:
+            assert cmds is migration_commands
+            assert isinstance(cmds.config.attributes["connection"], Connection)
+            cmds.current()
+            cmds.upgrade(revision="head")
+
+        assert "connection" not in migration_commands.config.attributes
+        assert engine.pool is pool_before
+
+        with engine.connect() as connection:
+            with migration_commands.use_connection(connection) as cmds:
+                assert cmds.config.attributes["connection"] is connection
+                cmds.current()
+            assert not connection.closed
+            assert "connection" not in migration_commands.config.attributes
+            tables = set(inspect(connection).get_table_names())
+            versions = list(connection.execute(text("SELECT version_num FROM alembic_versions")).scalars().all())
+            assert {"use_sync_items", "alembic_versions"} <= tables
+            assert versions == ["use_sync_001"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.aiosqlite
+@pytest.mark.xdist_group("sqlite")
+async def test_alembic_use_connection_async_in_running_loop(tmp_project_dir: Path) -> None:
+    """Async ``use_connection()`` should run commands inside an active event loop without manual ``run_sync``."""
+    sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.sync_engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        output = StringIO()
+        migration_commands.config.output_buffer = output
+
+        async with migration_commands.use_connection() as cmds:
+            assert isinstance(cmds, commands.AsyncAlembicCommands)
+            assert cmds.config is migration_commands.config
+            assert cmds.sqlalchemy_config is sqlalchemy_config
+            assert cmds.config.attributes["connection"] is cmds.connection.sync_connection
+            await cmds.list_templates()
+            await cmds.init(directory="migrations")
+            script = await cmds.revision(message="use connection async", rev_id="use_async_001")
+            assert script is not None
+            assert not isinstance(script, list)
+            rev_file = AsyncPath(script.path)
+            rev_source = await rev_file.read_text(encoding="utf-8")
+            await rev_file.write_text(
+                rev_source.replace(
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                    (
+                        'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                        '    op.create_table("use_async_items", sa.Column("id", sa.Integer(), primary_key=True))'
+                    ),
+                ).replace(
+                    'def schema_downgrades() -> None:\n    """schema downgrade migrations go here."""\n    pass',
+                    (
+                        'def schema_downgrades() -> None:\n    """schema downgrade migrations go here."""\n'
+                        '    op.drop_table("use_async_items")'
+                    ),
+                ),
+                encoding="utf-8",
+            )
+            await cmds.upgrade(revision="head")
+            await cmds.current()
+            await cmds.history(indicate_current=True)
+            await cmds.heads()
+            await cmds.branches()
+            await cmds.ensure_version()
+            await cmds.show("head")
+            await cmds.downgrade(revision="base")
+            await cmds.upgrade(revision="head")
+
+        assert "connection" not in migration_commands.config.attributes
+        assert engine.sync_engine.pool is pool_before
+
+        with pytest.raises(ImproperConfigurationError, match="after exiting"):
+            await cmds.current()
+
+        async with engine.connect() as connection:
+            async with migration_commands.use_connection(connection) as shared_cmds:
+                assert shared_cmds.connection is connection
+                await shared_cmds.stamp(revision="use_async_001")
+            assert not connection.closed
+            assert "connection" not in migration_commands.config.attributes
+            tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+            result = await connection.execute(text("SELECT version_num FROM alembic_versions"))
+            assert {"use_async_items", "alembic_versions"} <= tables
+            assert list(result.scalars().all()) == ["use_async_001"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.aiosqlite
+@pytest.mark.xdist_group("sqlite")
+async def test_alembic_use_connection_async_pooled_and_sync_inside_run_sync(tmp_project_dir: Path) -> None:
+    """Pooled async engines stay usable in the same loop, and sync ``use_connection(sync_conn)`` works in ``run_sync``."""
+    database = tmp_project_dir / "use_conn_pooled.db"
+    sqlalchemy_config = SQLAlchemyAsyncConfig(
+        connection_string=f"sqlite+aiosqlite:///{database}",
+        engine_config=EngineConfig(poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0),
+    )
+    engine = sqlalchemy_config.get_engine()
+    pool_before = engine.sync_engine.pool
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="pooled async ctx", rev_id="pool_ctx_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), "pool_ctx_items")
+
+        async with migration_commands.use_connection() as cmds:
+            await cmds.upgrade(revision="head")
+
+        assert engine.sync_engine.pool is pool_before
+        assert "connection" not in migration_commands.config.attributes
+
+        def _sync_check(sync_conn: Connection) -> None:
+            with migration_commands.use_connection(sync_conn) as sync_cmds:
+                assert sync_cmds.config.attributes["connection"] is sync_conn
+                sync_cmds.current()
+            assert "connection" not in migration_commands.config.attributes
+
+        async with engine.connect() as connection:
+            await connection.run_sync(_sync_check)
+            tables = set(await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names()))
+            result = await connection.execute(text("SELECT version_num FROM alembic_versions"))
+            assert {"pool_ctx_items", "alembic_versions"} <= tables
+            assert list(result.scalars().all()) == ["pool_ctx_001"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.xdist_group("sqlite")
+@pytest.mark.parametrize(
+    "async_mode",
+    [
+        pytest.param(False, id="sync", marks=[pytest.mark.sqlite, pytest.mark.integration]),
+        pytest.param(True, id="async", marks=[pytest.mark.aiosqlite, pytest.mark.integration]),
+    ],
+)
+async def test_alembic_use_connection_cleans_up_on_exception(tmp_project_dir: Path, async_mode: bool) -> None:
+    """Exiting ``use_connection()`` on an exception must restore attributes and leave the pool healthy."""
+    database = tmp_project_dir / f"use_conn_err_{async_mode}.db"
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if async_mode:
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string=f"sqlite+aiosqlite:///{database}",
+            engine_config=EngineConfig(poolclass=AsyncAdaptedQueuePool, pool_size=1, max_overflow=0),
+        )
+    else:
+        sqlalchemy_config = SQLAlchemySyncConfig(connection_string=f"sqlite:///{database}")
+
+    engine = sqlalchemy_config.get_engine()
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="failing migration", rev_id="err_ctx_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        rev_path = Path(script.path)
+        async_rev_path = AsyncPath(script.path)
+        rev_original = await async_rev_path.read_text(encoding="utf-8")
+        await async_rev_path.write_text(
+            rev_original.replace(
+                'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n    pass',
+                (
+                    'def schema_upgrades() -> None:\n    """schema upgrade migrations go here."""\n'
+                    '    raise RuntimeError("boom in migration")'
+                ),
+            ),
+            encoding="utf-8",
+        )
+
+        sentinel_prev = object()
+        migration_commands.config.attributes["connection"] = sentinel_prev
+
+        if async_mode:
+            with pytest.raises(RuntimeError, match="boom in migration"):
+                async with migration_commands.use_connection() as async_cmds:
+                    await async_cmds.upgrade(revision="head")
+            assert migration_commands.config.attributes["connection"] is sentinel_prev
+            migration_commands.config.attributes.pop("connection")
+
+            await async_rev_path.write_text(rev_original, encoding="utf-8")
+            _add_create_table_to_revision(rev_path, "recovered_async_items")
+            async with migration_commands.use_connection() as async_cmds:
+                await async_cmds.upgrade(revision="head")
+            assert "connection" not in migration_commands.config.attributes
+            assert isinstance(engine, AsyncEngine)
+            async with engine.connect() as conn:
+                tables = set(await conn.run_sync(lambda sc: inspect(sc).get_table_names()))
+                assert "recovered_async_items" in tables
+        else:
+            with pytest.raises(RuntimeError, match="boom in migration"):
+                with migration_commands.use_connection() as sync_cmds:
+                    sync_cmds.upgrade(revision="head")
+            assert migration_commands.config.attributes["connection"] is sentinel_prev
+            migration_commands.config.attributes.pop("connection")
+
+            await async_rev_path.write_text(rev_original, encoding="utf-8")
+            _add_create_table_to_revision(rev_path, "recovered_sync_items")
+            with migration_commands.use_connection() as sync_cmds:
+                sync_cmds.upgrade(revision="head")
+            assert "connection" not in migration_commands.config.attributes
+            assert isinstance(engine, Engine)
+            with engine.connect() as conn:
+                assert "recovered_sync_items" in set(inspect(conn).get_table_names())
+    finally:
+        if isinstance(engine, AsyncEngine):
+            await engine.dispose()
+        else:
+            engine.dispose()
+
+
+@pytest.mark.unit
+async def test_alembic_use_connection_nested_and_reuse() -> None:
+    """Nested contexts restore outer bindings and sequential reuse of a context object succeeds."""
+    sync_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    sync_engine = sync_config.get_engine()
+    async_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    async_engine = async_config.get_engine()
+
+    try:
+        sync_cmds = commands.AlembicCommands(sync_config)
+        sync_cmds.config.attributes["connection"] = None
+        with sync_engine.connect() as outer_conn, sync_engine.connect() as inner_conn:
+            with sync_cmds.use_connection(outer_conn):
+                assert sync_cmds.config.attributes["connection"] is outer_conn
+                with sync_cmds.use_connection(inner_conn):
+                    assert sync_cmds.config.attributes["connection"] is inner_conn
+                assert sync_cmds.config.attributes["connection"] is outer_conn
+            assert "connection" in sync_cmds.config.attributes
+            assert sync_cmds.config.attributes["connection"] is None
+        sync_cmds.config.attributes.pop("connection")
+
+        reusable_sync = sync_cmds.use_connection()
+        with reusable_sync:
+            assert isinstance(sync_cmds.config.attributes.get("connection"), Connection)
+        assert "connection" not in sync_cmds.config.attributes
+        with reusable_sync:
+            assert isinstance(sync_cmds.config.attributes.get("connection"), Connection)
+        assert "connection" not in sync_cmds.config.attributes
+
+        async_cmds = commands.AlembicCommands(async_config)
+        async with async_engine.connect() as outer_async, async_engine.connect() as inner_async:
+            async with async_cmds.use_connection(outer_async) as outer_proxy:
+                assert async_cmds.config.attributes["connection"] is outer_async.sync_connection
+                async with async_cmds.use_connection(inner_async) as inner_proxy:
+                    assert async_cmds.config.attributes["connection"] is inner_async.sync_connection
+                    assert inner_proxy.connection is inner_async
+                assert async_cmds.config.attributes["connection"] is outer_async.sync_connection
+                assert outer_proxy.connection is outer_async
+            assert "connection" not in async_cmds.config.attributes
+
+        reusable_async = async_cmds.use_connection()
+        async with reusable_async as first_proxy:
+            assert async_cmds.config.attributes["connection"] is first_proxy.connection.sync_connection
+        assert "connection" not in async_cmds.config.attributes
+        async with reusable_async as second_proxy:
+            assert async_cmds.config.attributes["connection"] is second_proxy.connection.sync_connection
+            with pytest.raises(ImproperConfigurationError, match="after exiting"):
+                await first_proxy.current()
+        assert "connection" not in async_cmds.config.attributes
+    finally:
+        sync_engine.dispose()
+        await async_engine.dispose()
+
+
+@pytest.mark.unit
+async def test_alembic_use_connection_validation_errors() -> None:
+    """Invalid connection/engine combinations and re-entry raise ``ImproperConfigurationError``."""
+    sync_config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    sync_engine = sync_config.get_engine()
+    async_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    async_engine = async_config.get_engine()
+
+    try:
+        sync_cmds = commands.AlembicCommands(sync_config)
+        async_cmds = commands.AlembicCommands(async_config)
+
+        with pytest.raises(ImproperConfigurationError, match="Use 'async with' instead"):
+            with async_cmds.use_connection():
+                pass
+
+        with pytest.raises(ImproperConfigurationError, match="Use 'with' instead"):
+            async with sync_cmds.use_connection():
+                pass
+
+        with sync_engine.connect() as sync_conn:
+            with pytest.raises(ImproperConfigurationError, match="Use 'with' instead"):
+                async with async_cmds.use_connection(sync_conn):
+                    pass
+
+        closed_sync = sync_engine.connect()
+        closed_sync.close()
+        with pytest.raises(ImproperConfigurationError, match="closed SQLAlchemy Connection"):
+            with sync_cmds.use_connection(closed_sync):
+                pass
+
+        with pytest.raises(ImproperConfigurationError, match="Expected a synchronous SQLAlchemy Connection"):
+            with sync_cmds.use_connection("not-a-connection"):  # type: ignore[arg-type]
+                pass
+
+        async with async_engine.connect() as active_async:
+            with pytest.raises(ImproperConfigurationError, match="Use 'async with' instead"):
+                with sync_cmds.use_connection(active_async):
+                    pass
+        with pytest.raises(ImproperConfigurationError, match="closed SQLAlchemy AsyncConnection"):
+            async with async_cmds.use_connection(active_async):
+                pass
+
+        unstarted_async = async_engine.connect()
+        with pytest.raises(ImproperConfigurationError, match="has not been started"):
+            async with async_cmds.use_connection(unstarted_async):
+                pass
+
+        with pytest.raises(ImproperConfigurationError, match="Expected an asynchronous SQLAlchemy AsyncConnection"):
+            async with async_cmds.use_connection("not-a-connection"):  # type: ignore[arg-type]
+                pass
+
+        sync_ctx = sync_cmds.use_connection()
+        with sync_ctx:
+            with pytest.raises(ImproperConfigurationError, match="already active"):
+                with sync_ctx:
+                    pass
+        assert "connection" not in sync_cmds.config.attributes
+
+        async_ctx = async_cmds.use_connection()
+        async with async_ctx:
+            with pytest.raises(ImproperConfigurationError, match="already active"):
+                async with async_ctx:
+                    pass
+        assert "connection" not in async_cmds.config.attributes
+
+        sync_cmds.config.engine = None  # type: ignore[assignment]
+        with pytest.raises(ImproperConfigurationError, match="not configured"):
+            with sync_cmds.use_connection():
+                pass
+
+        async_cmds.config.engine = None  # type: ignore[assignment]
+        with pytest.raises(ImproperConfigurationError, match="not configured"):
+            async with async_cmds.use_connection():
+                pass
+    finally:
+        sync_engine.dispose()
+        await async_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "driver",
+    [
+        pytest.param(
+            "psycopg",
+            marks=[pytest.mark.psycopg_sync, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+        pytest.param(
+            "asyncpg",
+            marks=[pytest.mark.asyncpg, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+        pytest.param(
+            "psycopg_async",
+            marks=[pytest.mark.psycopg_async, pytest.mark.integration, pytest.mark.xdist_group("postgres")],
+        ),
+    ],
+)
+async def test_alembic_use_connection_postgres_startup_and_transactional_rollback(
+    request: FixtureRequest,
+    tmp_project_dir: Path,
+    driver: str,
+) -> None:
+    """PostgreSQL ``use_connection()`` supports transactional rollback and pooled startup migrations."""
+    sqlalchemy_config: SQLAlchemySyncConfig | SQLAlchemyAsyncConfig
+    if driver == "asyncpg":
+        url = cast(str, request.getfixturevalue("postgres_asyncpg_url"))
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(pool_size=1, max_overflow=0),
+        )
+    elif driver == "psycopg_async":
+        url = cast(str, request.getfixturevalue("postgres_psycopg_url"))
+        sqlalchemy_config = SQLAlchemyAsyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(pool_size=1, max_overflow=0),
+        )
+    else:
+        url = cast(str, request.getfixturevalue("postgres_psycopg_url"))
+        sqlalchemy_config = SQLAlchemySyncConfig(
+            connection_string=url,
+            engine_config=EngineConfig(pool_size=1, max_overflow=0),
+        )
+
+    engine = sqlalchemy_config.get_engine()
+    version_table = sqlalchemy_config.alembic_config.version_table_name
+    table_name = "use_conn_pg_items"
+
+    async def _cleanup() -> None:
+        if isinstance(engine, AsyncEngine):
+            async with engine.begin() as conn:
+                await conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+                await conn.execute(text(f"DROP TABLE IF EXISTS {version_table}"))
+        else:
+            with engine.begin() as conn:
+                conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+                conn.execute(text(f"DROP TABLE IF EXISTS {version_table}"))
+
+    await _cleanup()
+
+    try:
+        migration_commands = commands.AlembicCommands(sqlalchemy_config)
+        migration_commands.init(directory="migrations")
+        script = migration_commands.revision(message="pg use connection", rev_id="pg_ctx_001")
+        assert script is not None
+        assert not isinstance(script, list)
+        _add_create_table_to_revision(Path(script.path), table_name)
+
+        def _abort_fixture() -> None:
+            msg = "rollback fixture"
+            raise RuntimeError(msg)
+
+        if isinstance(engine, AsyncEngine):
+            async_pool_before = engine.sync_engine.pool
+
+            with pytest.raises(RuntimeError, match="rollback fixture"):
+                async with engine.begin() as async_tx_conn:
+                    async with migration_commands.use_connection(async_tx_conn) as async_cmds:
+                        await async_cmds.upgrade(revision="head")
+                    assert async_tx_conn.in_transaction()
+                    inside_tables = set(await async_tx_conn.run_sync(lambda sc: inspect(sc).get_table_names()))
+                    assert {table_name, version_table} <= inside_tables
+                    _abort_fixture()
+
+            assert "connection" not in migration_commands.config.attributes
+            async with engine.connect() as async_conn:
+                rolled_back_tables = set(await async_conn.run_sync(lambda sc: inspect(sc).get_table_names()))
+                assert table_name not in rolled_back_tables
+                assert version_table not in rolled_back_tables
+
+            async with migration_commands.use_connection() as async_cmds:
+                await async_cmds.upgrade(revision="head")
+
+            assert engine.sync_engine.pool is async_pool_before
+            assert "connection" not in migration_commands.config.attributes
+            async with engine.connect() as async_conn:
+                persisted_tables = set(await async_conn.run_sync(lambda sc: inspect(sc).get_table_names()))
+                result = await async_conn.execute(text(f"SELECT version_num FROM {version_table}"))
+                assert {table_name, version_table} <= persisted_tables
+                assert list(result.scalars().all()) == ["pg_ctx_001"]
+        else:
+            sync_pool_before = engine.pool
+
+            with pytest.raises(RuntimeError, match="rollback fixture"):
+                with engine.begin() as sync_tx_conn:
+                    with migration_commands.use_connection(sync_tx_conn) as sync_cmds:
+                        sync_cmds.upgrade(revision="head")
+                    assert sync_tx_conn.in_transaction()
+                    assert {table_name, version_table} <= set(inspect(sync_tx_conn).get_table_names())
+                    _abort_fixture()
+
+            assert "connection" not in migration_commands.config.attributes
+            with engine.connect() as sync_conn:
+                rolled_back_tables = set(inspect(sync_conn).get_table_names())
+                assert table_name not in rolled_back_tables
+                assert version_table not in rolled_back_tables
+
+            with migration_commands.use_connection() as sync_cmds:
+                sync_cmds.upgrade(revision="head")
+
+            assert engine.pool is sync_pool_before
+            assert "connection" not in migration_commands.config.attributes
+            with engine.connect() as sync_conn:
+                persisted_tables = set(inspect(sync_conn).get_table_names())
+                versions = list(sync_conn.execute(text(f"SELECT version_num FROM {version_table}")).scalars().all())
+                assert {table_name, version_table} <= persisted_tables
+                assert versions == ["pg_ctx_001"]
+    finally:
+        await _cleanup()
+        if isinstance(engine, AsyncEngine):
+            await engine.dispose()
+        else:
+            engine.dispose()
 
 
 @pytest.mark.xdist_group("sqlite")
