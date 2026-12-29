@@ -322,6 +322,8 @@ class DocsArtifactVerifier:
 
         if llms_path.is_file() and llms_path.stat().st_size > 0:
             llms_text = llms_path.read_text(encoding="utf-8")
+            if "\x00" in llms_text:
+                violations.append(ArtifactViolation("nul-byte", str(llms_path), "NUL byte detected in llms.txt"))
             violations.extend(
                 ArtifactViolation(
                     "llms.txt",
@@ -343,6 +345,10 @@ class DocsArtifactVerifier:
 
         if llms_full_path.is_file() and llms_full_path.stat().st_size > 0:
             full_text = llms_full_path.read_text(encoding="utf-8")
+            if "\x00" in full_text:
+                violations.append(
+                    ArtifactViolation("nul-byte", str(llms_full_path), "NUL byte detected in llms-full.txt")
+                )
             violations.extend(
                 ArtifactViolation(
                     "llms-full.txt",
@@ -396,14 +402,23 @@ class DocsArtifactVerifier:
             if rel_parts and rel_parts[0] in {"_static", "_modules"}:
                 continue
 
-            raw_html = html_file.read_text(encoding="utf-8", errors="ignore")
+            raw_bytes = html_file.read_bytes()
+            if b"\x00" in raw_bytes:
+                violations.append(
+                    ArtifactViolation(
+                        "nul-byte",
+                        str(html_file),
+                        f"NUL byte detected in {html_file.name}",
+                    )
+                )
+            raw_html = raw_bytes.decode("utf-8", errors="ignore")
             inspector = _HtmlPageInspector()
             inspector.feed(raw_html)
             resolved_html = html_file.resolve()
             page_ids[resolved_html] = inspector.element_ids
             page_hrefs[resolved_html] = inspector.hrefs
 
-            size_bytes = html_file.stat().st_size
+            size_bytes = len(raw_bytes)
             if rel_parts and rel_parts[0] == "reference":
                 rel_posix = "/".join(rel_parts)
                 reference_overrides = dict(self.config.reference_html_byte_overrides)

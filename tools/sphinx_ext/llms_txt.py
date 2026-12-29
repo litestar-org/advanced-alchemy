@@ -686,7 +686,7 @@ class SphinxLlmsGenerator:
 
     def _render_inline_node(self, node: nodes.Node, *, docname: str) -> str:
         if isinstance(node, nodes.Text):
-            return str(node).replace("¶", "")
+            return node.astext().replace("¶", "")
         if isinstance(node, (nodes.literal, nodes.title_reference)):
             text = self._clean_whitespace(node.astext())
             return f"`{text}`" if text else ""
