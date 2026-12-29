@@ -101,6 +101,21 @@ def test_doctree_link_and_admonition_rendering() -> None:
     assert "> **Warning**: Detach cached instances before lazy loading." in rendered
 
 
+def test_doctree_inline_text_unescapes_docutils_null_sentinel() -> None:
+    """Verify inline Docutils Text nodes render via astext() without leaking NUL escape markers."""
+    generator = SphinxLlmsGenerator(LlmsConfig(site_title="Advanced Alchemy", site_tagline="Companion"))
+    doc = new_document("test")
+
+    para = nodes.paragraph()
+    para += nodes.literal("", "typing.Literal")
+    para += nodes.Text("\x00 ['off', 'auto']")
+    doc += para
+
+    rendered = generator.render_doctree(doc)
+    assert "\x00" not in rendered
+    assert "`typing.Literal`['off', 'auto']" in rendered
+
+
 def test_doctree_api_desc_signature_rendering() -> None:
     """Verify sphinx.addnodes.desc renders symbol heading, signature block, and content."""
     generator = SphinxLlmsGenerator(LlmsConfig(site_title="Advanced Alchemy", site_tagline="Companion"))

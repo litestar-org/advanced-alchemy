@@ -203,3 +203,39 @@ def test_verifier_detects_fragile_literalinclude_lines(tmp_path: Path) -> None:
     verifier = DocsArtifactVerifier(build_dir=build_dir, docs_dir=docs_dir)
     violations = verifier.check_html_and_rst_budgets()
     assert any(v.category == "literalinclude" for v in violations)
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "payload"),
+    [
+        ("llms.txt", b"# Advanced Alchemy\n\n## Usage Guides\n\n## API Reference\n\x00"),
+        ("llms-full.txt", b"SQLAlchemyAsyncRepository SQLAlchemyAsyncRepositoryService alchemy\x00"),
+        ("usage/guide.html", b"<html><body><p>ok\x00</p></body></html>"),
+    ],
+)
+def test_verifier_rejects_nul_bytes_in_text_outputs_only(tmp_path: Path, rel_path: str, payload: bytes) -> None:
+    """Verify NUL-byte checks fail on llms and HTML text outputs while ignoring binary .inv caches."""
+    (tmp_path / "llms.txt").write_text("## Usage Guides\n## API Reference\n", encoding="utf-8")
+    (tmp_path / "llms-full.txt").write_text(
+        "SQLAlchemyAsyncRepository SQLAlchemyAsyncRepositoryService alchemy\n",
+        encoding="utf-8",
+    )
+    usage_dir = tmp_path / "usage"
+    usage_dir.mkdir()
+    (usage_dir / "guide.html").write_text("<html><body><p>ok</p></body></html>", encoding="utf-8")
+    _write_synthetic_objects_inv(
+        tmp_path / "objects.inv",
+        [("advanced_alchemy.exceptions", "py:module", "reference/exceptions.html", "-")],
+    )
+    cache_dir = tmp_path / ".doctrees" / "__intersphinx_cache__"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "python.inv").write_bytes(b"# Sphinx inventory version 2\n\x00binary")
+
+    verifier = DocsArtifactVerifier(build_dir=tmp_path)
+    assert [v for v in verifier.check_llms_files() if v.category == "nul-byte"] == []
+    assert [v for v in verifier.check_html_and_rst_budgets() if v.category == "nul-byte"] == []
+
+    target = tmp_path / rel_path
+    target.write_bytes(payload)
+    violations = verifier.check_llms_files() + verifier.check_html_and_rst_budgets()
+    assert any(v.category == "nul-byte" and v.target == str(target) for v in violations)
