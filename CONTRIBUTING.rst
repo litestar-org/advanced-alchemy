@@ -10,6 +10,15 @@ Setting up the environment
 Code contributions
 ------------------
 
+.. important::
+   We use a vouching system here, so PRs from outside contributors without an existing vouch are closed automatically.
+   Before opening a PR, talk through the problem and your approach on an
+   `issue <https://github.com/litestar-org/advanced-alchemy/issues>`_, in
+   `GitHub Discussions <https://github.com/litestar-org/advanced-alchemy/discussions>`_, or on
+   `Discord <https://discord.gg/litestar>`_. Using AI tools to help write code is fine if you understand the changes,
+   explain them yourself, and follow our
+   `AI Policy <https://github.com/litestar-org/advanced-alchemy/blob/main/AI_POLICY.md>`_.
+
 Workflow
 ++++++++
 
@@ -21,10 +30,13 @@ Workflow
    automatically via pre-commit before each commit, or manually to apply formatting fixes.
 6. Commit your changes to git
 7. Push the changes to your fork
-8. Open a `pull request <https://docs.github.com/en/pull-requests>`_. Give the pull request a descriptive title
-   indicating what it changes. If it has a corresponding open issue, the issue number should be included in the title as
-   well. For example a pull request that fixes issue ``bug: Increased stack size making it impossible to find needle #100``
-   could be titled ``fix(#100): Make needles easier to find by applying fire to haystack``
+8. Open a `pull request <https://docs.github.com/en/pull-requests>`_ directly on GitHub once vouched (if you opened one
+   before being vouched, a maintainer commenting ``!vouch`` on the closed pull request will reopen it automatically).
+   Keep "Allow edits by maintainers" enabled on personal forks if you would like maintainers to help with small fixes.
+   Give the pull request a descriptive title indicating what it changes. If it has a corresponding open issue, the issue
+   number should be included in the title as well. For example a pull request that fixes issue
+   ``bug: Increased stack size making it impossible to find needle #100`` could be titled
+   ``fix(#100): Make needles easier to find by applying fire to haystack``
 
 .. tip:: Pull requests and commits all need to follow the
     `Conventional Commit format <https://www.conventionalcommits.org>`_

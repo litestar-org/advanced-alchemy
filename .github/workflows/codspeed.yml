@@ -11,6 +11,7 @@ on:
       - "uv.lock"
       - ".github/workflows/codspeed.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "advanced_alchemy/**"
       - "tests/benchmarks/**"
