@@ -222,19 +222,19 @@ async def test_dto_instrumented_attribute_key(
 def test_write_dto_for_model_field_unsupported_default() -> None:
     """Ensure genuinely unrecognized default objects raise ValueError."""
 
-    class _UnsupportedDefault:
+    class UnsupportedDefault:
         is_scalar = False
         is_callable = False
         is_sequence = False
         is_sentinel = False
         is_clause_element = False
 
-    class _ColumnStub:
-        default = _UnsupportedDefault()
+    class ColumnStub:
+        default = UnsupportedDefault()
         nullable = False
 
     with pytest.raises(ValueError, match="Unexpected default type"):
-        _detect_defaults(_ColumnStub())  # type: ignore[arg-type]
+        _detect_defaults(ColumnStub())  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

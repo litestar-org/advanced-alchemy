@@ -596,10 +596,10 @@ async def test_sqlalchemy_store_sync_works_with_routing_session(tmp_path: Any) -
 
     reset_routing_context()
 
-    class _StoreBase(DeclarativeBase):
+    class StoreBase(DeclarativeBase):
         pass
 
-    class _StoreModel(_StoreBase, StoreModelMixin):
+    class StoreModel(StoreBase, StoreModelMixin):
         __tablename__ = "routing_kv_store"
 
     db_path = tmp_path / "store.db"
@@ -612,8 +612,8 @@ async def test_sqlalchemy_store_sync_works_with_routing_session(tmp_path: Any) -
     )
     sync_cfg = SQLAlchemySyncConfig(routing_config=routing_cfg)
     engine = sync_cfg.get_engine()
-    _StoreBase.metadata.create_all(engine)
-    store = SQLAlchemyStore(config=sync_cfg, model=_StoreModel)
+    StoreBase.metadata.create_all(engine)
+    store = SQLAlchemyStore(config=sync_cfg, model=StoreModel)
     try:
         await store.set("k1", b"hello", expires_in=60)
         assert await store.get("k1") == b"hello"

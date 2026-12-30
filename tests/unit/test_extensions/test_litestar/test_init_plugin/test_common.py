@@ -202,13 +202,13 @@ def test_init_plugin_does_not_mutate_module_signature_namespace() -> None:
     class CustomSentinel:
         pass
 
-    class _CustomSyncConfig(SQLAlchemySyncConfig):
+    class CustomSyncConfig(SQLAlchemySyncConfig):
         @property
         def signature_namespace(self) -> dict[str, Any]:
             return {**super().signature_namespace, "CustomSentinel": CustomSentinel}
 
     before_keys = set(init_plugin_module.signature_namespace_values.keys())
-    config = _CustomSyncConfig(connection_string="sqlite://")
+    config = CustomSyncConfig(connection_string="sqlite://")
     app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=config)])
 
     assert app.signature_namespace["CustomSentinel"] is CustomSentinel
