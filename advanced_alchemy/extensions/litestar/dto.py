@@ -1,8 +1,9 @@
 import logging
-from collections.abc import Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property, singledispatchmethod
+from inspect import Signature, signature
 from typing import (
     Any,
     ClassVar,
@@ -20,7 +21,7 @@ from litestar.dto.data_structures import DTOFieldDefinition
 from litestar.dto.field import DTO_FIELD_META_KEY, DTOField, Mark, extract_dto_field
 from litestar.types.empty import Empty
 from litestar.typing import FieldDefinition
-from litestar.utils.signature import ParsedSignature
+from litestar.utils.signature import ParsedSignature, get_fn_type_hints
 from sqlalchemy import Column, inspect, orm, sql
 from sqlalchemy.ext.associationproxy import AssociationProxy, AssociationProxyExtensionType
 from sqlalchemy.ext.hybrid import HybridExtensionType, hybrid_property
@@ -259,18 +260,18 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
             msg = f"Unexpected descriptor type '{orm_descriptor}' for '{extension_type}'"
             raise NotImplementedError(msg)
 
-        getter_sig = ParsedSignature.from_fn(orm_descriptor.fget, {})  # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType,reportAttributeAccessIssue]
+        getter_return_type = cls._parse_getter_return_type(orm_descriptor.fget, {})  # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType,reportAttributeAccessIssue]
 
         field_defs = [
             DTOFieldDefinition.from_field_definition(
                 field_definition=replace(
-                    getter_sig.return_type,
+                    getter_return_type,
                     name=orm_descriptor.__name__,
                     default=Empty,
                 ),
                 default_factory=None,
                 dto_field=cls._extract_dto_field(
-                    getter_sig.return_type,
+                    getter_return_type,
                     orm_descriptor.info,
                     default_mark=Mark.READ_ONLY,
                 ),
@@ -279,8 +280,7 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
         ]
 
         if orm_descriptor.fset is not None:  # pyright: ignore[reportUnknownMemberType]
-            setter_sig = ParsedSignature.from_fn(orm_descriptor.fset, {})  # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType]
-            setter_param = next(iter(setter_sig.parameters.values()))
+            setter_param = cls._parse_setter_param(orm_descriptor.fset, {})  # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType]
             field_defs.append(
                 DTOFieldDefinition.from_field_definition(
                     field_definition=replace(
@@ -343,8 +343,7 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
                     continue
 
                 try:
-                    sig = ParsedSignature.from_fn(func, resolved_namespace)
-                    properties[name] = replace(sig.return_type, name=name)
+                    properties[name] = replace(cls._parse_getter_return_type(func, resolved_namespace), name=name)
                 except (AttributeError, TypeError, ValueError) as e:
                     logger.debug(
                         "could not parse type hint for property %s.%s: %s, using Any type",
@@ -561,6 +560,19 @@ class SQLAlchemyDTO(AbstractDTO[T], Generic[T]):
         if annotated.mark is None and default_mark is not None:
             return replace(annotated, mark=default_mark)
         return annotated
+
+    @staticmethod
+    def _parse_getter_return_type(func: Callable[..., Any], namespace: dict[str, Any]) -> FieldDefinition:
+        """Parse a getter return type without requiring a typed ``self`` parameter."""
+        return ParsedSignature.from_signature(Signature(), get_fn_type_hints(func, namespace=namespace)).return_type
+
+    @staticmethod
+    def _parse_setter_param(func: Callable[..., Any], namespace: dict[str, Any]) -> FieldDefinition:
+        """Parse a hybrid property setter value parameter without requiring a typed ``self`` parameter."""
+        func_signature = signature(func)
+        value_signature = func_signature.replace(parameters=tuple(func_signature.parameters.values())[1:])
+        parsed = ParsedSignature.from_signature(value_signature, get_fn_type_hints(func, namespace=namespace))
+        return next(iter(parsed.parameters.values()))
 
 
 def _detect_defaults(elem: ElementType) -> tuple[Any, Any]:

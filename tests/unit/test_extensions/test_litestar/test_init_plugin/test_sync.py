@@ -52,6 +52,7 @@ from advanced_alchemy.extensions.litestar.plugins.init.config.sync import (
     autocommit_handler_maker,
     default_before_send_handler,
 )
+from tests.unit.test_extensions.test_litestar.conftest import LITESTAR_NO_LOGGING_KWARGS
 
 if TYPE_CHECKING:
     from typing import Any, Callable
@@ -134,7 +135,7 @@ async def test_create_all(monkeypatch: MonkeyPatch) -> None:
 def test_before_send_handler_success_response(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler=autocommit_before_send_handler)
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -150,7 +151,7 @@ def test_before_send_handler_success_response(create_scope: Callable[..., Scope]
 def test_before_send_handler_success_response_autocommit(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler="autocommit")
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -166,7 +167,7 @@ def test_before_send_handler_success_response_autocommit(create_scope: Callable[
 def test_before_send_handler_error_response(create_scope: Callable[..., Scope]) -> None:
     """Test that the session is committed given a success response."""
     config = SQLAlchemySyncConfig(connection_string="sqlite://", before_send_handler=autocommit_before_send_handler)
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -186,7 +187,7 @@ def test_autocommit_handler_maker_redirect_response(create_scope: Callable[..., 
         connection_string="sqlite://",
         before_send_handler=autocommit_redirect_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -206,7 +207,7 @@ def test_autocommit_handler_maker_commit_statuses(create_scope: Callable[..., Sc
         connection_string="sqlite://",
         before_send_handler=custom_autocommit_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -226,7 +227,7 @@ def test_autocommit_handler_maker_rollback_statuses(create_scope: Callable[..., 
         connection_string="sqlite://",
         before_send_handler=custom_autocommit_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     http_scope = create_scope(app=app)
     set_aa_scope_state(http_scope, config.session_scope_key, mock_session)
@@ -478,7 +479,7 @@ def test_autocommit_handler_rollback_failure_still_closes(create_scope: Callable
         connection_string="sqlite://",
         before_send_handler=autocommit_before_send_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     mock_session.rollback.side_effect = RuntimeError("rollback failed")
     http_scope = create_scope(app=app)
@@ -507,7 +508,7 @@ def test_autocommit_handler_commit_failure_propagates_and_closes(
         connection_string="sqlite://",
         before_send_handler=autocommit_before_send_handler,
     )
-    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], logging_config=None)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config)], **LITESTAR_NO_LOGGING_KWARGS)
     mock_session = MagicMock(spec=Session)
     mock_session.commit.side_effect = RuntimeError("commit failed")
     http_scope = create_scope(app=app)

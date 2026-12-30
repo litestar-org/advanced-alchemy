@@ -37,6 +37,7 @@ from advanced_alchemy.extensions.litestar._utils import (
     set_aa_scope_state,
 )
 from advanced_alchemy.extensions.litestar.plugins.init import plugin as init_plugin_module
+from tests.unit.test_extensions.test_litestar.conftest import LITESTAR_NO_LOGGING_KWARGS
 
 
 def test_litestar_is_async_context(tmp_path: Path) -> None:
@@ -285,7 +286,7 @@ async def test_compressed_stream_disconnect_rolls_back_and_closes_session(
         route_handlers=[download],
         plugins=[SQLAlchemyPlugin(config=config)],
         compression_config=CompressionConfig(backend="gzip"),
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/download", accept_gzip=True)
 
@@ -347,7 +348,7 @@ async def test_compressed_stream_disconnect_preserves_manual_commit(
         route_handlers=[download],
         plugins=[SQLAlchemyPlugin(config=config)],
         compression_config=CompressionConfig(backend="gzip"),
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/download", accept_gzip=True)
 
@@ -411,7 +412,7 @@ async def test_session_used_in_stream_body_is_closed_on_exit(
 
             return Stream(body())
 
-    app = Litestar(route_handlers=[download], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[download], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = _http_scope(create_scope, "/download")
     body_sent = asyncio.Event()
     chunks: list[bytes] = []
@@ -466,7 +467,7 @@ async def test_compressed_stream_error_before_first_chunk_closes_session(
         route_handlers=[download],
         plugins=[SQLAlchemyPlugin(config=config)],
         compression_config=CompressionConfig(backend="gzip"),
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/download", accept_gzip=True)
 
@@ -515,7 +516,7 @@ async def test_cancelled_request_cleans_up_async_session(
         await never.wait()
         return {"status": "ok"}
 
-    app = Litestar(route_handlers=[slow], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[slow], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = _http_scope(create_scope, "/slow")
 
     async def receive() -> ReceiveMessage:
@@ -593,7 +594,7 @@ async def test_async_autocommit_cancel_during_commit_rolls_back(
         db_session.commit = cancelled_commit  # type: ignore[method-assign]
         return {"status": "ok"}
 
-    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = _http_scope(create_scope, "/save")
     sent: list[Message] = []
 
@@ -665,7 +666,7 @@ async def test_async_autocommit_cancel_during_close_finishes_closing(
         db_session.close = cancelled_first_close  # type: ignore[method-assign]
         return {"status": "ok"}
 
-    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = _http_scope(create_scope, "/save")
 
     async def receive() -> ReceiveMessage:
@@ -746,7 +747,7 @@ async def test_sync_before_send_cancel_does_not_double_close_session(
         db_session.close = tracked_close  # type: ignore[method-assign]
         return {"status": "ok"}
 
-    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[save], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = _http_scope(create_scope, "/save")
 
     async def receive() -> ReceiveMessage:
@@ -796,7 +797,7 @@ async def test_websocket_exit_without_close_rolls_back_and_closes_session(
         )
         await db_session.execute(text("SELECT 1"))
 
-    app = Litestar(route_handlers=[ws_handler], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(route_handlers=[ws_handler], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS)
     scope = create_scope(type="websocket", scheme="ws", path="/ws")
     raw_scope = cast("dict[str, Any]", scope)
     raw_scope["method"] = None
@@ -857,7 +858,7 @@ async def test_exit_cleanup_handles_mixed_async_and_sync_configs(
         route_handlers=[download],
         plugins=[SQLAlchemyInitPlugin(config=[async_config, sync_config])],
         compression_config=CompressionConfig(backend="gzip"),
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/download", accept_gzip=True)
 
@@ -915,7 +916,7 @@ async def test_exit_cleanup_continues_after_sync_to_thread_error(
         route_handlers=[download],
         plugins=[SQLAlchemyInitPlugin(config=[sync_config, async_config])],
         compression_config=CompressionConfig(backend="gzip"),
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/download", accept_gzip=True)
 
@@ -968,7 +969,7 @@ async def test_exit_cleanup_closes_second_config_when_first_commit_fails(
     app = Litestar(
         route_handlers=[save],
         plugins=[SQLAlchemyInitPlugin(config=[first_config, second_config])],
-        logging_config=None,
+        **LITESTAR_NO_LOGGING_KWARGS,
     )
     scope = _http_scope(create_scope, "/save")
 
@@ -1021,7 +1022,9 @@ async def test_exit_cleanup_skips_allocation_and_cancel_scope_when_no_session_re
         await db_session.execute(text("SELECT 1"))
         return {"ok": "true"}
 
-    app = Litestar(route_handlers=[no_db, with_db], plugins=[SQLAlchemyPlugin(config=config)], logging_config=None)
+    app = Litestar(
+        route_handlers=[no_db, with_db], plugins=[SQLAlchemyPlugin(config=config)], **LITESTAR_NO_LOGGING_KWARGS
+    )
     scope = _http_scope(create_scope, path)
     if seed_unrelated:
         set_aa_scope_state(scope, "other_plugin", "keep")

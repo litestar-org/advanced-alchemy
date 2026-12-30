@@ -4,16 +4,19 @@ import subprocess
 import sys
 import threading
 from types import ModuleType
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 from unittest.mock import patch
 
+import msgspec
 import pytest
-from litestar import get
+from litestar import Litestar, get, post
 from litestar.config.app import AppConfig
+from litestar.params import JSONBody
 from litestar.plugins import InitPluginProtocol, SerializationPlugin
 from litestar.status_codes import HTTP_200_OK
 from litestar.testing import RequestFactory, create_test_client
 from litestar.typing import FieldDefinition
+from pydantic import BaseModel
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -24,8 +27,8 @@ from advanced_alchemy.extensions.litestar import (
     SQLAlchemyInitPlugin,
     SQLAlchemySerializationPlugin,
 )
-from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
-from advanced_alchemy.service.pagination import OffsetPagination
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
+from advanced_alchemy.service.pagination import CursorPagination, OffsetPagination
 from advanced_alchemy.typing import _UUIDUtilsStub
 
 
@@ -231,6 +234,7 @@ from typing import Dict, List, Set, Tuple, Type, List
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from litestar import Litestar, get, post
+from litestar.params import JSONBody
 from advanced_alchemy.extensions.litestar import SQLAlchemySerializationPlugin
 
 class Base(DeclarativeBase):
@@ -241,7 +245,7 @@ class A(Base):
     a: Mapped[str]
 
 @post("/a")
-def post_handler(data: A) -> A:
+def post_handler(data: JSONBody[A]) -> A:
     return data
 
 @get("/a")
@@ -459,3 +463,88 @@ if has_numpy:
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+class _OpenAPIItemStruct(msgspec.Struct):
+    name: str
+
+
+class _OpenAPIItemModel(BaseModel):
+    name: str
+
+
+def _resolve_openapi_schema(document: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    if "$ref" not in node:
+        return node
+    component_name = node["$ref"].rsplit("/", 1)[-1]
+    return document["components"]["schemas"][component_name]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_keys", "expected_item_key"),
+    [
+        ("/offset-struct", {"items", "limit", "offset", "total"}, "name"),
+        ("/offset-pydantic", {"items", "limit", "offset", "total"}, "name"),
+        (
+            "/cursor-struct",
+            {"items", "limit", "next_cursor", "previous_cursor", "has_next", "has_previous"},
+            "name",
+        ),
+        ("/offset-orm", {"items", "limit", "offset", "total"}, "first_name"),
+    ],
+)
+def test_openapi_pagination_schemas(path: str, expected_keys: set[str], expected_item_key: str) -> None:
+    """Verify OpenAPI schemas for offset and cursor pagination containers across Litestar 2.x and 3.0."""
+
+    @get("/offset-struct", sync_to_thread=False)
+    def offset_struct() -> OffsetPagination[_OpenAPIItemStruct]:
+        raise NotImplementedError
+
+    @get("/offset-pydantic", sync_to_thread=False)
+    def offset_pydantic() -> OffsetPagination[_OpenAPIItemModel]:
+        raise NotImplementedError
+
+    @get("/cursor-struct", sync_to_thread=False)
+    def cursor_struct() -> CursorPagination[_OpenAPIItemStruct]:
+        raise NotImplementedError
+
+    @get("/offset-orm", sync_to_thread=False)
+    def offset_orm() -> OffsetPagination[User]:
+        raise NotImplementedError
+
+    app = Litestar(
+        route_handlers=[offset_struct, offset_pydantic, cursor_struct, offset_orm],
+        plugins=[SQLAlchemySerializationPlugin()],
+    )
+    document = app.openapi_schema.to_schema()
+    response_schema_node = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    resolved = _resolve_openapi_schema(document, response_schema_node)
+
+    assert resolved["type"] == "object"
+    assert expected_keys.issubset(resolved["properties"].keys())
+    items_schema = resolved["properties"]["items"]
+    assert items_schema["type"] == "array"
+    item_schema = _resolve_openapi_schema(document, items_schema["items"])
+    assert expected_item_key in item_schema["properties"]
+
+
+def test_openapi_sqlalchemy_dto_request_and_response_schemas() -> None:
+    """Verify OpenAPI request and response schemas for SQLAlchemyDTO across Litestar 2.x and 3.0."""
+    write_dto = SQLAlchemyDTO[Annotated[User, SQLAlchemyDTOConfig(exclude={"id", "created_at", "updated_at"})]]
+    return_dto = SQLAlchemyDTO[User]
+
+    @post("/users", dto=write_dto, return_dto=return_dto, sync_to_thread=False)
+    def create_user(data: JSONBody[User]) -> User:
+        return data
+
+    app = Litestar(route_handlers=[create_user], plugins=[SQLAlchemySerializationPlugin()])
+    document = app.openapi_schema.to_schema()
+    operation = document["paths"]["/users"]["post"]
+    req_schema = _resolve_openapi_schema(document, operation["requestBody"]["content"]["application/json"]["schema"])
+    res_schema = _resolve_openapi_schema(
+        document, operation["responses"]["201"]["content"]["application/json"]["schema"]
+    )
+
+    assert "first_name" in req_schema["properties"]
+    assert "id" not in req_schema["properties"]
+    assert {"id", "first_name", "created_at", "updated_at"}.issubset(res_schema["properties"].keys())

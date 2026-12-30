@@ -8,8 +8,7 @@ from litestar import Litestar
 from litestar.controller import Controller
 from litestar.di import NamedDependency, Provide
 from litestar.handlers.http_handlers.decorators import delete, get, patch, post
-from litestar.pagination import OffsetPagination
-from litestar.params import PathParameter, QueryParameter
+from litestar.params import JSONBody, PathParameter, QueryParameter
 from pydantic import BaseModel as _BaseModel
 from pydantic import TypeAdapter
 from sqlalchemy import ForeignKey
@@ -21,6 +20,7 @@ from advanced_alchemy.config import AsyncSessionConfig
 from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 from advanced_alchemy.filters import LimitOffsetFilter
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository
+from advanced_alchemy.service import OffsetPagination
 
 
 class BaseModel(_BaseModel):
@@ -118,7 +118,7 @@ class AuthorController(Controller):
     async def create_author(
         self,
         authors_repo: NamedDependency[AuthorRepository],
-        data: AuthorCreate,
+        data: JSONBody[AuthorCreate],
     ) -> Author:
         """Create a new author."""
         obj = await authors_repo.add(
@@ -150,7 +150,7 @@ class AuthorController(Controller):
     async def update_author(
         self,
         authors_repo: NamedDependency[AuthorRepository],
-        data: AuthorUpdate,
+        data: JSONBody[AuthorUpdate],
         author_id: Annotated[
             UUID,
             PathParameter(
