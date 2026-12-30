@@ -693,9 +693,12 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                         changed = True
                 if update_remote:
                     self._update_relationship(value, data)
-            elif update_remote and relationship.direction is ONETOMANY:
-                if self._sync_remote_child(value, data, attr_pairs):
-                    changed = True
+            elif (
+                update_remote
+                and relationship.direction is ONETOMANY
+                and self._sync_remote_child(value, data, attr_pairs)
+            ):
+                changed = True
         return changed
 
     def _set_defaults(self, data: ModelT) -> None:
