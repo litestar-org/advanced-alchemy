@@ -360,7 +360,9 @@ async def test_create_session_maker_preserves_custom_sync_sessionmaker() -> None
             assert not event.contains(session_disabled.sync_session, "before_flush", touch_updated_timestamp)
             assert event.contains(session_disabled.sync_session, "after_commit", AsyncCacheListener.after_commit)
 
-        assert not event.contains(custom_maker, "before_flush", touch_updated_timestamp)
+        assert callable(custom_maker)
+        with custom_maker() as plain_session:
+            assert touch_updated_timestamp not in plain_session.dispatch.before_flush
     finally:
         await engine_enabled.dispose()
         await engine_disabled.dispose()
