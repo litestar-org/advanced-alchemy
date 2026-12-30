@@ -7,9 +7,22 @@ from typing import Any, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
-from sqlalchemy import Boolean, ColumnElement, Dialect, ForeignKey, Integer, Select, create_engine, literal, select
+from sqlalchemy import (
+    Boolean,
+    Column,
+    ColumnElement,
+    Dialect,
+    ForeignKey,
+    Integer,
+    Select,
+    Table,
+    create_engine,
+    literal,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+from sqlalchemy.ext.declarative import AbstractConcreteBase, ConcreteBase
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, WriteOnlyMapped, mapped_column, relationship
 
 from advanced_alchemy.exceptions import DuplicateKeyError, IntegrityError, MultipleResultsFoundError
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
@@ -863,3 +876,248 @@ async def test_mock_repository_duplicate_detection_with_custom_equality(
     second = await _add_item(repo, CustomEqItem(id=2, name="same"), is_async=is_async)
     assert second.id == 2
     assert await _call_repo(repo, "count", is_async=is_async) == 2
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_add_matches_sql_for_new_and_related_rows(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Owner(Base):
+        __tablename__ = "sql_match_owners"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[Item]] = relationship()
+        profile: Mapped[Optional[Profile]] = relationship(uselist=False)
+
+    class Item(Base):
+        __tablename__ = "sql_match_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sql_match_owners.id"))
+
+    class Profile(Base):
+        __tablename__ = "sql_match_profiles"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("sql_match_owners.id"))
+
+    owners = _make_mock_repo(Owner, is_async=is_async)
+    items = _make_mock_repo(Item, is_async=is_async)
+    profiles = _make_mock_repo(Profile, is_async=is_async)
+
+    first = await _add_item(owners, Owner(items=[Item(), Item()]), is_async=is_async)
+    second = await _add_item(owners, Owner(), is_async=is_async)
+    assert [first.id, second.id] == [1, 2]
+    assert sorted(item.id for item in first.items) == [1, 2]
+    assert all(item.owner_id == 1 for item in first.items)
+
+    profile = await _add_item(profiles, Profile(id=7, owner_id=1), is_async=is_async)
+    third = await _add_item(owners, Owner(id=3, profile=profile), is_async=is_async)
+    assert third.id == 3
+    assert profile.owner_id == 3
+
+    zero_profile = await _add_item(profiles, Profile(id=8, owner_id=1), is_async=is_async)
+    zero_owner = await _add_item(owners, Owner(id=0, profile=zero_profile), is_async=is_async)
+    assert zero_owner.id == 0
+    assert zero_profile.owner_id == 0
+
+    item = await _add_item(items, Item(id=10, owner_id=2), is_async=is_async)
+    await _add_item(items, Item(id=20), is_async=is_async)
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(owners, Owner(id=4, profile=profile, items=[item, Item(id=20)]), is_async=is_async)
+    assert item.owner_id == 2
+    assert profile.owner_id == 3
+    assert await _call_repo(owners, "get_or_none", 4, is_async=is_async) is None
+
+    # Duplicate keys within a single add() cascade must also be rejected cleanly.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(owners, Owner(id=5, items=[Item(id=30), Item(id=30)]), is_async=is_async)
+    assert await _call_repo(owners, "get_or_none", 5, is_async=is_async) is None
+    assert await _call_repo(items, "get_or_none", 30, is_async=is_async) is None
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_generated_ids_are_shared_across_inheritance(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Employee(Base):
+        __tablename__ = "shared_id_employees"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        type: Mapped[str]
+        __mapper_args__ = {"polymorphic_identity": "employee", "polymorphic_on": "type"}
+
+    class Manager(Employee):
+        __tablename__ = "shared_id_managers"
+
+        id: Mapped[int] = mapped_column(ForeignKey("shared_id_employees.id"), primary_key=True)
+        __mapper_args__ = {"polymorphic_identity": "manager"}
+
+    employees = _make_mock_repo(Employee, is_async=is_async)
+    managers = _make_mock_repo(Manager, is_async=is_async)
+
+    employee = await _add_item(employees, Employee(), is_async=is_async)
+    manager = await _add_item(managers, Manager(), is_async=is_async)
+    next_employee = await _add_item(employees, Employee(), is_async=is_async)
+
+    assert [employee.id, manager.id, next_employee.id] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_callable_default_runs_once_per_add(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    calls = 0
+
+    def _none_default() -> Optional[str]:
+        nonlocal calls
+        calls += 1
+        return None
+
+    class DefaultCountItem(Base):
+        __tablename__ = "default_count_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        note: Mapped[Optional[str]] = mapped_column(default=_none_default, nullable=True)
+
+    repo = _make_mock_repo(DefaultCountItem, is_async=is_async)
+    created = await _add_item(repo, DefaultCountItem(), is_async=is_async)
+    assert created.id == 1
+    assert created.note is None
+    assert calls == 1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_prepare_new_edge_cases(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    # 1. Explicit Python default takes precedence over autoincrement=True PK.
+    class ExplicitDefaultPk(Base):
+        __tablename__ = "explicit_default_pk"
+
+        id: Mapped[int] = mapped_column(primary_key=True, default=lambda: 99, autoincrement=True)
+
+    # 2. Multi-hop unidirectional FK-as-PK chain propagates keys to a fixed point.
+    class ChainUser(Base):
+        __tablename__ = "chain_users"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class ChainProfile(Base):
+        __tablename__ = "chain_profiles"
+
+        user_id: Mapped[int] = mapped_column(ForeignKey("chain_users.id"), primary_key=True)
+        user: Mapped[ChainUser] = relationship()
+
+    class ChainSettings(Base):
+        __tablename__ = "chain_settings"
+
+        profile_id: Mapped[int] = mapped_column(ForeignKey("chain_profiles.user_id"), primary_key=True)
+        profile: Mapped[ChainProfile] = relationship()
+
+    # 3. Concrete table inheritance uses independent ID spaces per concrete table.
+    class AbstractItem(AbstractConcreteBase, Base):
+        strict_attrs = True
+
+    class ConcreteAlpha(AbstractItem):
+        __tablename__ = "concrete_alpha"
+        __mapper_args__ = {"polymorphic_identity": "alpha", "concrete": True}
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class ConcreteParent(ConcreteBase, Base):
+        __tablename__ = "concrete_parent"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class ConcreteChild(ConcreteParent):
+        __tablename__ = "concrete_child"
+        __mapper_args__ = {"polymorphic_identity": "child", "concrete": True}
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    # 4. WriteOnlyMapped and excluded FK columns do not crash add().
+    class WriteOnlyOwner(Base):
+        __tablename__ = "write_only_owners"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: WriteOnlyMapped[WriteOnlyItem] = relationship()
+
+    class WriteOnlyItem(Base):
+        __tablename__ = "write_only_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("write_only_owners.id"), nullable=True)
+
+    class ExcludedChildOwner(Base):
+        __tablename__ = "excluded_child_owners"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[ExcludedChild]] = relationship()
+
+    excluded_child_table = Table(
+        "excluded_children",
+        Base.metadata,
+        Column("id", Integer, primary_key=True),
+        Column("owner_id", Integer, ForeignKey("excluded_child_owners.id"), nullable=True),
+    )
+
+    class ExcludedChild(Base):
+        __table__ = excluded_child_table
+        __mapper_args__ = {"exclude_properties": ["owner_id"]}
+
+    explicit_repo = _make_mock_repo(ExplicitDefaultPk, is_async=is_async)
+    explicit_row = await _add_item(explicit_repo, ExplicitDefaultPk(), is_async=is_async)
+    assert explicit_row.id == 99
+
+    settings_repo = _make_mock_repo(ChainSettings, is_async=is_async)
+    first_settings = await _add_item(
+        settings_repo,
+        ChainSettings(profile=ChainProfile(user=ChainUser())),
+        is_async=is_async,
+    )
+    second_settings = await _add_item(
+        settings_repo,
+        ChainSettings(profile=ChainProfile(user=ChainUser())),
+        is_async=is_async,
+    )
+    assert first_settings.profile_id == 1
+    assert second_settings.profile_id == 2
+    assert (await _call_repo(settings_repo, "get", 1, is_async=is_async)) is first_settings
+    assert (await _call_repo(settings_repo, "get", 2, is_async=is_async)) is second_settings
+
+    alpha_repo = _make_mock_repo(ConcreteAlpha, is_async=is_async)
+    a1 = await _add_item(alpha_repo, ConcreteAlpha(), is_async=is_async)
+    a2 = await _add_item(alpha_repo, ConcreteAlpha(), is_async=is_async)
+    assert [a1.id, a2.id] == [1, 2]
+
+    c_parent_repo = _make_mock_repo(ConcreteParent, is_async=is_async)
+    c_child_repo = _make_mock_repo(ConcreteChild, is_async=is_async)
+    cp1 = await _add_item(c_parent_repo, ConcreteParent(), is_async=is_async)
+    cc1 = await _add_item(c_child_repo, ConcreteChild(), is_async=is_async)
+    assert [cp1.id, cc1.id] == [1, 1]
+
+    wo_repo = _make_mock_repo(WriteOnlyOwner, is_async=is_async)
+    wo = await _add_item(wo_repo, WriteOnlyOwner(), is_async=is_async)
+    assert wo.id == 1
+
+    ex_owner_repo = _make_mock_repo(ExcludedChildOwner, is_async=is_async)
+    ex_owner = await _add_item(ex_owner_repo, ExcludedChildOwner(children=[ExcludedChild()]), is_async=is_async)
+    assert ex_owner.id == 1
+    assert ex_owner.children[0].id == 1

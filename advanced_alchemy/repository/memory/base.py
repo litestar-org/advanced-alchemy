@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, 
 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
-from sqlalchemy.exc import NoInspectionAvailable
+from sqlalchemy.exc import InvalidRequestError, NoInspectionAvailable
 from sqlalchemy.orm import InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
 from sqlalchemy.orm.exc import UnmappedClassError
 from sqlalchemy.sql import operators as sql_op
@@ -263,12 +263,16 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
     def add(self, obj: ModelT) -> ModelT:
         self._set_defaults(obj)
         self._update_fks(obj, update_remote=False)
+        return self._add_prepared(obj)
+
+    def _add_prepared(self, obj: ModelT) -> ModelT:
         added = super().add(obj)
+        key = self.key(added)
         try:
             self._update_fks(added)
         except Exception:
             with contextlib.suppress(KeyError):
-                self.remove(self.key(added))
+                self.remove(key)
             raise
         return added
 
@@ -302,15 +306,22 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
         ref_mapper = object_mapper(ref)
         data_mapper = object_mapper(data)
         for relationship in data_mapper.relationships:
+            if relationship.lazy in {"write_only", "dynamic"}:
+                continue
             local = next(iter(relationship.local_columns))
             remote = next(iter(relationship.remote_side))
             if not local.key or not remote.key:
                 msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
                 raise AdvancedAlchemyError(msg)
-            local_attr = data_mapper.get_property_by_column(local).key
-            remote_attr = (
-                relationship.mapper.get_property_by_column(remote).key if relationship.secondary is None else remote.key
-            )
+            try:
+                local_attr = data_mapper.get_property_by_column(local).key
+                remote_attr = (
+                    relationship.mapper.get_property_by_column(remote).key
+                    if relationship.secondary is None
+                    else remote.key
+                )
+            except InvalidRequestError:
+                continue
             value = getattr(data, relationship.key)
             if not value and relationship.mapper.class_ is ref_mapper.class_:
                 if relationship.uselist:
@@ -320,7 +331,7 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 else:
                     setattr(data, relationship.key, ref)
 
-    def _update_fks(self, data: ModelT, *, update_remote: bool = True) -> None:  # pragma: no cover
+    def _update_fks(self, data: ModelT, *, update_remote: bool = True) -> bool:  # pragma: no cover
         """Update foreign key fields according to their corresponding relationships.
 
         Args:
@@ -328,35 +339,60 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
             update_remote: Whether to also propagate foreign keys and back-references
                 to related instances. Set to ``False`` before duplicate-key validation
                 so a rejected insert does not mutate existing related objects.
+
+        Returns:
+            ``True`` if any foreign key attribute value was changed.
         """
+        changed = False
         ref_mapper = object_mapper(data)
         for relationship in ref_mapper.relationships:
+            if relationship.lazy in {"write_only", "dynamic"}:
+                continue
             if value := getattr(data, relationship.key):
                 local = next(iter(relationship.local_columns))
                 remote = next(iter(relationship.remote_side))
                 if not local.key or not remote.key:
                     msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
                     raise AdvancedAlchemyError(msg)
-                local_attr = ref_mapper.get_property_by_column(local).key
-                remote_attr = (
-                    relationship.mapper.get_property_by_column(remote).key
-                    if relationship.secondary is None
-                    else remote.key
-                )
+                try:
+                    local_attr = ref_mapper.get_property_by_column(local).key
+                    remote_attr = (
+                        relationship.mapper.get_property_by_column(remote).key
+                        if relationship.secondary is None
+                        else remote.key
+                    )
+                except InvalidRequestError:
+                    continue
                 if relationship.uselist:
                     if not update_remote:
                         continue
                     for elem in value:
-                        if local_value := getattr(data, local_attr):
+                        if (local_value := getattr(data, local_attr)) is not None and getattr(
+                            elem, remote_attr, MISSING
+                        ) != local_value:
                             setattr(elem, remote_attr, local_value)
+                            changed = True
                         self._update_relationship(elem, data)
                     if isinstance(value, list):
                         setattr(data, relationship.key, type(value)(set(value)))  # pyright: ignore[reportUnknownArgumentType]
                 else:
-                    if (update_remote or local.foreign_keys) and (remote_value := getattr(value, remote_attr)):
-                        setattr(data, local_attr, remote_value)
+                    if relationship.direction.name == "MANYTOONE":
+                        if (remote_value := getattr(value, remote_attr)) is not None and getattr(
+                            data, local_attr, MISSING
+                        ) != remote_value:
+                            setattr(data, local_attr, remote_value)
+                            changed = True
+                    elif (
+                        update_remote
+                        and relationship.direction.name == "ONETOMANY"
+                        and (local_value := getattr(data, local_attr)) is not None
+                        and getattr(value, remote_attr, MISSING) != local_value
+                    ):
+                        setattr(value, remote_attr, local_value)
+                        changed = True
                     if update_remote:
                         self._update_relationship(value, data)
+        return changed
 
     def _set_defaults(self, data: ModelT) -> None:
         """Set fields with dynamic defaults.
@@ -388,30 +424,134 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
 
 class SQLAlchemyMultiStore(MultiStore[ModelT]):
     def add(self, identity: Any, obj: ModelT) -> ModelT:
-        relations = list(self._new_instances(obj))
-        ordered_relations = [
-            *(rel for rel in relations if rel is obj),
-            *(rel for rel in relations if rel is not obj),
-        ]
-        added: list[tuple[Any, Any]] = []
-        added_relations: list[ModelT] = []
+        new = self._prepare_new(obj)
+        added: list[tuple[SQLAlchemyInMemoryStore[ModelT], str]] = []
         try:
-            for relation in ordered_relations:
-                instance_type = self.identity(relation)
-                store = self.store(instance_type)
-                if store.get_or_none(store.key(relation)) is relation:
-                    continue
-                store.add(relation)
-                added.append((instance_type, store.key(relation)))
-                added_relations.append(relation)
-            for relation in added_relations:
+            for store, key, relation in new:
+                store._add_prepared(relation)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                added.append((store, key))
+            for _, _, relation in new:
                 self._set_relationships_for_fks(relation)
         except Exception:
-            for instance_type, key in reversed(added):
+            for store, key in reversed(added):
                 with contextlib.suppress(KeyError):
-                    self.store(instance_type).remove(key)
+                    store.remove(key)
             raise
         return obj
+
+    def _prepare_new(self, obj: ModelT) -> "list[tuple[SQLAlchemyInMemoryStore[ModelT], str, ModelT]]":
+        """Fill in keys on the new instances and reject duplicates before anything is saved.
+
+        Args:
+            obj: The instance being added
+
+        Raises:
+            _DuplicateStoreKeyError: If a key is already stored or used twice
+
+        Returns:
+            The store, key and instance for each new instance
+        """
+        new: list[tuple[SQLAlchemyInMemoryStore[ModelT], ModelT]] = []
+        for relation in self._new_instances(obj):
+            store = cast("SQLAlchemyInMemoryStore[ModelT]", self.store(self.identity(relation)))
+            if store.get_or_none(store.key(relation)) is not relation:
+                new.append((store, relation))
+        for store, relation in new:
+            store._set_defaults(relation)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+        self._set_missing_ids([relation for _, relation in new])
+        new_ids = {id(relation) for _, relation in new}
+        for _ in range(len(new)):
+            changed = False
+            for store, relation in new:
+                if store._update_fks(relation, update_remote=False):  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                    changed = True
+                if self._copy_keys_to_new_children(relation, new_ids):
+                    changed = True
+            if not changed:
+                break
+
+        prepared: list[tuple[SQLAlchemyInMemoryStore[ModelT], str, ModelT]] = []
+        seen: set[tuple[Any, str]] = set()
+        for store, relation in new:
+            key = store.key(relation)
+            seen_key = (self.identity(relation), key)
+            if relation in store or seen_key in seen:
+                raise _DuplicateStoreKeyError(key)
+            seen.add(seen_key)
+            prepared.append((store, key, relation))
+        return prepared
+
+    @staticmethod
+    def _shared_id_root(mapper: "Mapper[Any]") -> "Mapper[Any]":
+        """Return the topmost non-concrete mapper sharing a table and ID space with ``mapper``."""
+        root = mapper
+        while root.inherits is not None and not root.concrete:
+            root = root.inherits
+        return root
+
+    def _set_missing_ids(self, new: "list[ModelT]") -> None:
+        """Give new rows the next free integer ID, like the database would.
+
+        Models that share a base table via single- or joined-table inheritance share one set of IDs.
+
+        Args:
+            new: The instances being added
+        """
+        for relation in new:
+            mapper = self._shared_id_root(object_mapper(relation))
+            column = cast("Optional[Column[Any]]", getattr(mapper.local_table, "autoincrement_column", None))
+            if column is None:
+                continue
+            attr_name = mapper.get_property_by_column(column).key
+            if getattr(relation, attr_name) is not None:
+                continue
+            rows = [row for row in new if self._shared_id_root(object_mapper(row)) is mapper]
+            for model in mapper.self_and_descendants:
+                if model.class_ in self._store and self._shared_id_root(model) is mapper:
+                    rows.extend(self.store(model.class_).get_all())
+            max_id = max(
+                (val for row in rows if isinstance(val := getattr(row, attr_name), int)),
+                default=0,
+            )
+            setattr(relation, attr_name, max(max_id, 0) + 1)
+
+    @staticmethod
+    def _copy_keys_to_new_children(parent: ModelT, new_ids: set[int]) -> bool:
+        """Copy the parent key to its new children, leaving stored children alone.
+
+        Args:
+            parent: The instance that owns the children
+            new_ids: ``id()`` of every instance being added
+
+        Returns:
+            ``True`` if any child foreign key attribute was changed.
+        """
+        changed = False
+        mapper = object_mapper(parent)
+        for relationship in mapper.relationships:
+            if (
+                relationship.direction.name != "ONETOMANY"
+                or relationship.viewonly
+                or relationship.lazy in {"write_only", "dynamic"}
+            ):
+                continue
+            value: Any = getattr(parent, relationship.key)
+            if not value:
+                continue
+            for child in value if relationship.uselist else [value]:
+                if id(child) not in new_ids:
+                    continue
+                for local, remote in relationship.local_remote_pairs or ():
+                    try:
+                        local_attr = mapper.get_property_by_column(local).key
+                        remote_attr = relationship.mapper.get_property_by_column(remote).key
+                    except InvalidRequestError:
+                        continue
+                    parent_key = getattr(parent, local_attr)
+                    if parent_key is not None and getattr(child, remote_attr, MISSING) != parent_key:
+                        setattr(child, remote_attr, parent_key)
+                        changed = True
+        return changed
 
     @staticmethod
     def _new_instances(instance: ModelT) -> "Iterable[ModelT]":
