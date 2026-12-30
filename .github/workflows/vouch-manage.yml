@@ -171,6 +171,49 @@ jobs:
               }
               isAdmin = role.isAdmin;
 
+              const isNotFound = (err) =>
+                Boolean(err) &&
+                (err.status === 404 ||
+                  (Array.isArray(err.errors) && err.errors.some((e) => e && e.type === "NOT_FOUND")));
+              const normalizeNewlines = (value) => String(value || "").replace(/\r\n?/g, "\n");
+              let liveBody = null;
+              try {
+                if (context.eventName === "issue_comment") {
+                  const { data: liveComment } = await github.rest.issues.getComment({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    comment_id: comment.id,
+                  });
+                  liveBody = typeof liveComment.body === "string" ? liveComment.body : "";
+                } else if (context.eventName === "discussion_comment") {
+                  const result = await github.graphql(
+                    `query($id: ID!) {
+                      node(id: $id) {
+                        ... on DiscussionComment {
+                          body
+                        }
+                      }
+                    }`,
+                    { id: comment.node_id },
+                  );
+                  liveBody = result.node && typeof result.node.body === "string" ? result.node.body : null;
+                }
+              } catch (err) {
+                if (!isNotFound(err)) {
+                  throw err;
+                }
+              }
+              if (liveBody === null) {
+                core.info("Triggering comment was deleted while queued; skipping.");
+                core.setOutput("should_run", "false");
+                return;
+              }
+              if (normalizeNewlines(liveBody) !== normalizeNewlines(comment.body)) {
+                core.info("Triggering comment was edited while queued; skipping.");
+                core.setOutput("should_run", "false");
+                return;
+              }
+
               if (!parsed.user) {
                 const target = context.payload.issue || context.payload.discussion;
                 const login = target.user.login;
@@ -506,13 +549,26 @@ jobs:
               ? "open-pr"
               : "direct";
 
+            const isNotFound = (err) =>
+              Boolean(err) &&
+              (err.status === 404 ||
+                (Array.isArray(err.errors) && err.errors.some((e) => e && e.type === "NOT_FOUND")));
+
             if (context.eventName === "issue_comment") {
-              await github.rest.reactions.createForIssueComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: context.payload.comment.id,
-                content: "+1",
-              });
+              try {
+                await github.rest.reactions.createForIssueComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: context.payload.comment.id,
+                  content: "+1",
+                });
+              } catch (err) {
+                if (isNotFound(err)) {
+                  core.info("Triggering comment was deleted; skipping reaction.");
+                } else {
+                  throw err;
+                }
+              }
               if (isVouch) {
                 const isPr = Boolean(context.payload.issue.pull_request);
                 const currentIssue = isPr ? null : context.payload.issue.number;
@@ -596,14 +652,22 @@ jobs:
                 });
               }
             } else if (context.eventName === "discussion_comment") {
-              await github.graphql(
-                `mutation($subjectId: ID!) {
-                  addReaction(input: { subjectId: $subjectId, content: THUMBS_UP }) {
-                    reaction { content }
-                  }
-                }`,
-                { subjectId: context.payload.comment.node_id },
-              );
+              try {
+                await github.graphql(
+                  `mutation($subjectId: ID!) {
+                    addReaction(input: { subjectId: $subjectId, content: THUMBS_UP }) {
+                      reaction { content }
+                    }
+                  }`,
+                  { subjectId: context.payload.comment.node_id },
+                );
+              } catch (err) {
+                if (isNotFound(err)) {
+                  core.info("Triggering discussion comment was deleted; skipping reaction.");
+                } else {
+                  throw err;
+                }
+              }
               if (isVouch) {
                 const body = td.formatVouchReply({
                   username: process.env.TARGET_LOGIN,
