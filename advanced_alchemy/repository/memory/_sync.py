@@ -371,7 +371,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
     ) -> ModelT:
         pk_value = self.get_primary_key_value(data)
         self._find_or_raise_not_found(pk_value)
-        return self.__collection__().update(data)
+        return self._update_and_relink(data)
 
     def update_many(
         self,
@@ -385,7 +385,7 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
         uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> List[ModelT]:
-        return [self.__collection__().update(obj) for obj in data if obj in self.__collection__()]
+        return [self._update_and_relink(obj) for obj in data if obj in self.__collection__()]
 
     def delete(
         self,
@@ -563,6 +563,11 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
             alternative="get_many",
         )
         return self.get_many(*filters, **kwargs)
+
+    def _update_and_relink(self, data: ModelT) -> ModelT:
+        updated = self.__collection__().update(data)
+        self.__database__.relink_relationships(updated)
+        return updated
 
     def _get_store_key(self, pk_value: PrimaryKeyType) -> str:
         """Generate a store key from a primary key value.
