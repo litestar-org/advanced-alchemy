@@ -557,18 +557,18 @@ def test_service_group_definition_validation_errors() -> None:
     """Reject mixed sync/async, non-class, and unresolvable annotations at subclass creation."""
     with pytest.raises(ImproperConfigurationError, match="cannot mix async and sync"):
 
-        class _MixedGroup(ServiceGroup):
+        class MixedGroup(ServiceGroup):
             async_svc: AsyncRoleService
             sync_svc: SyncRoleService
 
     with pytest.raises(ImproperConfigurationError, match="must resolve to a service class"):
 
-        class _NonClassGroup(ServiceGroup):
+        class NonClassGroup(ServiceGroup):
             bad_field: Union[int, str]  # type: ignore[misc]
 
     with pytest.raises(ImproperConfigurationError, match="Unable to resolve service annotation"):
 
-        class _MissingSymbolGroup(ServiceGroup):
+        class MissingSymbolGroup(ServiceGroup):
             bad_field: "UndefinedServiceSymbol"  # type: ignore[name-defined]  # noqa: F821
 
 

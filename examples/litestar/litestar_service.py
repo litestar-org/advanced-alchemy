@@ -4,7 +4,7 @@ from uuid import UUID
 
 from litestar import Controller, Litestar, delete, get, patch, post
 from litestar.di import NamedDependency
-from litestar.params import PathParameter, SkipValidation
+from litestar.params import JSONBody, PathParameter, SkipValidation
 from pydantic import BaseModel
 from sqlalchemy import ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -86,7 +86,7 @@ class AuthorController(Controller):
     async def create_author(
         self,
         authors_service: NamedDependency[AuthorService],
-        data: AuthorCreate,
+        data: JSONBody[AuthorCreate],
     ) -> Author:
         """Create a new author."""
         obj = await authors_service.create(data)
@@ -112,7 +112,7 @@ class AuthorController(Controller):
     async def update_author(
         self,
         authors_service: NamedDependency[AuthorService],
-        data: AuthorUpdate,
+        data: JSONBody[AuthorUpdate],
         author_id: Annotated[
             UUID,
             PathParameter(

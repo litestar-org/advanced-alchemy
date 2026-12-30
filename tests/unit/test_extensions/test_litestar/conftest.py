@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import os
 import random
 import string
@@ -36,6 +37,10 @@ from advanced_alchemy.alembic.commands import AlembicCommands
 from advanced_alchemy.config.common import GenericSQLAlchemyConfig
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin, SQLAlchemySyncConfig
 
+LITESTAR_NO_LOGGING_KWARGS: dict[str, Any] = (
+    {"logging_config": None} if "logging_config" in inspect.signature(Litestar.__init__).parameters else {}
+)
+
 
 @pytest.fixture(autouse=True)
 def reload_package() -> Generator[None, None, None]:
@@ -48,13 +53,20 @@ def reload_package() -> Generator[None, None, None]:
     GenericSQLAlchemyConfig._SESSIONMAKER_APP_STATE_KEY_REGISTRY.clear()
 
 
+def _reset_dto_caches() -> None:
+    if hasattr(DTOBackend, "_seen_model_names"):
+        DTOBackend._seen_model_names = set()  # pyright: ignore[reportPrivateUsage]
+    if hasattr(AbstractDTO, "_dto_backends"):
+        AbstractDTO._dto_backends = {}  # pyright: ignore[reportPrivateUsage]
+    if hasattr(AbstractDTO, "_transfer_model_infos"):
+        AbstractDTO._transfer_model_infos.clear()  # pyright: ignore[reportPrivateUsage]
+
+
 @pytest.fixture(autouse=True)
 def reset_cached_dto_backends() -> Generator[None, None, None]:
-    DTOBackend._seen_model_names = set()  # pyright: ignore[reportPrivateUsage]
-    AbstractDTO._dto_backends = {}  # pyright: ignore[reportPrivateUsage]
+    _reset_dto_caches()
     yield
-    DTOBackend._seen_model_names = set()  # pyright: ignore[reportPrivateUsage]
-    AbstractDTO._dto_backends = {}  # pyright: ignore[reportPrivateUsage]
+    _reset_dto_caches()
 
 
 @pytest.fixture(autouse=True)

@@ -1357,14 +1357,14 @@ def test_cli_invalid_pyproject_value_error_exits_cleanly(
 
 
 def _make_fake_console(captured: dict[str, Any]) -> type[Any]:
-    class _FakeConsole:
+    class FakeConsole:
         def __init__(self, locals: dict[str, Any]) -> None:
             captured["locals"] = locals
 
         def interact(self, banner: str = "") -> None:
             captured["banner"] = banner
 
-    return _FakeConsole
+    return FakeConsole
 
 
 def test_shell_command_registered_on_cli_and_litestar_group() -> None:
@@ -1758,7 +1758,7 @@ def test_shell_async_file_config_uses_null_pool_and_supports_run_and_multi_loop(
     config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{db_file}")
     results: list[Any] = []
 
-    class _RunningConsole:
+    class RunningConsole:
         def __init__(self, locals: dict[str, Any]) -> None:
             self._locals = locals
 
@@ -1777,7 +1777,7 @@ def test_shell_async_file_config_uses_null_pool_and_supports_run_and_multi_loop(
             results.append(asyncio.run(_ping()))
 
     cli = add_migration_commands()
-    with patch("code.InteractiveConsole", _RunningConsole):
+    with patch("code.InteractiveConsole", RunningConsole):
         result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
 
     assert result.exit_code == 0, result.output
@@ -1865,7 +1865,7 @@ def test_shell_routing_reuses_primary_engine_and_handles_cross_loop_dispose(
             raise RuntimeError(msg)
         await original_dispose(self, close=False)
 
-    class _InspectConsole:
+    class InspectConsole:
         def __init__(self, locals: dict[str, Any]) -> None:
             self._locals = locals
 
@@ -1877,7 +1877,7 @@ def test_shell_routing_reuses_primary_engine_and_handles_cross_loop_dispose(
     cli = add_migration_commands()
     with (
         patch.object(AsyncEngine, "dispose", _flaky_dispose),
-        patch("code.InteractiveConsole", _InspectConsole),
+        patch("code.InteractiveConsole", InspectConsole),
     ):
         result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
 
@@ -1897,7 +1897,7 @@ def test_shell_run_helper_rejects_active_event_loop_and_closes_coro(cli_runner: 
     config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
     observed_error: list[str] = []
 
-    class _RunningLoopConsole:
+    class RunningLoopConsole:
         def __init__(self, locals: dict[str, Any]) -> None:
             self._locals = locals
 
@@ -1915,7 +1915,7 @@ def test_shell_run_helper_rejects_active_event_loop_and_closes_coro(cli_runner: 
             asyncio.run(_caller())
 
     cli = add_migration_commands()
-    with patch("code.InteractiveConsole", _RunningLoopConsole):
+    with patch("code.InteractiveConsole", RunningLoopConsole):
         result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
 
     assert result.exit_code == 0, result.output
@@ -1938,14 +1938,14 @@ def test_shell_help_and_ipython_discoverability_banner(
     monkeypatch.setitem(sys.modules, "IPython", None)
     captured_banners: list[str] = []
 
-    class _BannerConsole:
+    class BannerConsole:
         def __init__(self, locals: dict[str, Any]) -> None:
             self._locals = locals
 
         def interact(self, banner: str = "") -> None:
             captured_banners.append(banner)
 
-    with patch("code.InteractiveConsole", _BannerConsole):
+    with patch("code.InteractiveConsole", BannerConsole):
         fallback_result = cli_runner.invoke(cli, ["shell"], obj={"configs": [config]})
         plain_result = cli_runner.invoke(cli, ["shell", "--plain"], obj={"configs": [config]})
 

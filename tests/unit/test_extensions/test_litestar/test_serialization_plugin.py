@@ -4,16 +4,19 @@ import subprocess
 import sys
 import threading
 from types import ModuleType
-from typing import Any, Callable
+from typing import Annotated, Any, Callable, cast
 from unittest.mock import patch
 
+import msgspec
 import pytest
-from litestar import get
+from litestar import Litestar, get, post
 from litestar.config.app import AppConfig
+from litestar.params import JSONBody
 from litestar.plugins import InitPluginProtocol, SerializationPlugin
 from litestar.status_codes import HTTP_200_OK
 from litestar.testing import RequestFactory, create_test_client
 from litestar.typing import FieldDefinition
+from pydantic import BaseModel
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -24,8 +27,8 @@ from advanced_alchemy.extensions.litestar import (
     SQLAlchemyInitPlugin,
     SQLAlchemySerializationPlugin,
 )
-from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
-from advanced_alchemy.service.pagination import OffsetPagination
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
+from advanced_alchemy.service.pagination import CursorPagination, OffsetPagination
 from advanced_alchemy.typing import _UUIDUtilsStub
 
 
@@ -231,6 +234,7 @@ from typing import Dict, List, Set, Tuple, Type, List
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from litestar import Litestar, get, post
+from litestar.params import JSONBody
 from advanced_alchemy.extensions.litestar import SQLAlchemySerializationPlugin
 
 class Base(DeclarativeBase):
@@ -241,7 +245,7 @@ class A(Base):
     a: Mapped[str]
 
 @post("/a")
-def post_handler(data: A) -> A:
+def post_handler(data: JSONBody[A]) -> A:
     return data
 
 @get("/a")
@@ -341,7 +345,7 @@ def test_serialization_plugin_create_dto_is_thread_safe(monkeypatch: pytest.Monk
     assert all(dto_cls is results[0] for dto_cls in results)
 
 
-class _SlottedSubPlugin(SQLAlchemySerializationPlugin):
+class SlottedSubPlugin(SQLAlchemySerializationPlugin):
     __slots__ = ("__policy", "items", "unset")
 
     def __init__(self) -> None:
@@ -354,7 +358,7 @@ class _SlottedSubPlugin(SQLAlchemySerializationPlugin):
         return self.__policy
 
 
-class _CustomPluginWithDict(_SlottedSubPlugin):
+class CustomPluginWithDict(SlottedSubPlugin):
     label: str
 
 
@@ -368,16 +372,16 @@ def test_serialization_plugin_supports_deepcopy_pickle_and_uninitialized_subclas
     assert copied.create_dto_for_type(field_def) is not None
     assert restored.create_dto_for_type(field_def) is not None
 
-    class _CustomPlugin(SQLAlchemySerializationPlugin):
+    class CustomPlugin(SQLAlchemySerializationPlugin):
         def __init__(self) -> None:
             self._type_dto_map = {}
 
-    assert _CustomPlugin().create_dto_for_type(field_def) is not None
+    assert CustomPlugin().create_dto_for_type(field_def) is not None
 
 
 @pytest.mark.parametrize("clone", [copy.deepcopy, pytest.param(lambda p: pickle.loads(pickle.dumps(p)), id="pickle")])
 def test_serialization_plugin_preserves_subclass_state(clone: Callable[[Any], Any]) -> None:
-    plugin = _CustomPluginWithDict()
+    plugin = CustomPluginWithDict()
     plugin.label = "primary"
     restored = clone(plugin)
     assert restored.label == "primary"
@@ -405,28 +409,28 @@ def test_serialization_plugin_uuid_utils_states(
 ) -> None:
     """Verify uuid_utils encoder/decoder registration handles installed, uninstalled, and stubbed states."""
 
-    class _FakeUUIDUtils:
+    class FakeUUIDUtils:
         pass
 
     monkeypatch.setattr(aa_typing, "UUID_UTILS_INSTALLED", uuid_installed)
     if use_stub:
         monkeypatch.setattr(aa_typing, "UUIDUtils", _UUIDUtilsStub)
     elif uuid_installed:
-        monkeypatch.setattr(aa_typing, "UUIDUtils", _FakeUUIDUtils)
+        monkeypatch.setattr(aa_typing, "UUIDUtils", FakeUUIDUtils)
 
     app_config = SQLAlchemySerializationPlugin().on_app_init(AppConfig())
     encoders = app_config.type_encoders or {}
     decoders = list(app_config.type_decoders or ())
 
     if expect_active:
-        assert _FakeUUIDUtils in encoders
-        matching = [predicate for predicate, _ in decoders if predicate(_FakeUUIDUtils)]
+        assert FakeUUIDUtils in encoders
+        matching = [predicate for predicate, _ in decoders if predicate(FakeUUIDUtils)]
         assert len(matching) == 1
         assert matching[0](object) is False
     else:
-        assert _FakeUUIDUtils not in encoders
+        assert FakeUUIDUtils not in encoders
         assert _UUIDUtilsStub not in encoders
-        assert not any(predicate(_FakeUUIDUtils) for predicate, _ in decoders)
+        assert not any(predicate(FakeUUIDUtils) for predicate, _ in decoders)
 
 
 def test_serialization_plugin_syncs_lazy_optional_default_encoders() -> None:
@@ -459,3 +463,88 @@ if has_numpy:
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+class OpenAPIItemStruct(msgspec.Struct):
+    name: str
+
+
+class OpenAPIItemModel(BaseModel):
+    name: str
+
+
+def _resolve_openapi_schema(document: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    if "$ref" not in node:
+        return node
+    component_name = node["$ref"].rsplit("/", 1)[-1]
+    return cast("dict[str, Any]", document["components"]["schemas"][component_name])
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_keys", "expected_item_key"),
+    [
+        ("/offset-struct", {"items", "limit", "offset", "total"}, "name"),
+        ("/offset-pydantic", {"items", "limit", "offset", "total"}, "name"),
+        (
+            "/cursor-struct",
+            {"items", "limit", "next_cursor", "previous_cursor", "has_next", "has_previous"},
+            "name",
+        ),
+        ("/offset-orm", {"items", "limit", "offset", "total"}, "first_name"),
+    ],
+)
+def test_openapi_pagination_schemas(path: str, expected_keys: set[str], expected_item_key: str) -> None:
+    """Verify OpenAPI schemas for offset and cursor pagination containers across Litestar 2.x and 3.0."""
+
+    @get("/offset-struct", sync_to_thread=False)
+    def offset_struct() -> OffsetPagination[OpenAPIItemStruct]:
+        raise NotImplementedError
+
+    @get("/offset-pydantic", sync_to_thread=False)
+    def offset_pydantic() -> OffsetPagination[OpenAPIItemModel]:
+        raise NotImplementedError
+
+    @get("/cursor-struct", sync_to_thread=False)
+    def cursor_struct() -> CursorPagination[OpenAPIItemStruct]:
+        raise NotImplementedError
+
+    @get("/offset-orm", sync_to_thread=False)
+    def offset_orm() -> OffsetPagination[User]:
+        raise NotImplementedError
+
+    app = Litestar(
+        route_handlers=[offset_struct, offset_pydantic, cursor_struct, offset_orm],
+        plugins=[SQLAlchemySerializationPlugin()],
+    )
+    document = app.openapi_schema.to_schema()
+    response_schema_node = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    resolved = _resolve_openapi_schema(document, response_schema_node)
+
+    assert resolved["type"] == "object"
+    assert expected_keys.issubset(resolved["properties"].keys())
+    items_schema = resolved["properties"]["items"]
+    assert items_schema["type"] == "array"
+    item_schema = _resolve_openapi_schema(document, items_schema["items"])
+    assert expected_item_key in item_schema["properties"]
+
+
+def test_openapi_sqlalchemy_dto_request_and_response_schemas() -> None:
+    """Verify OpenAPI request and response schemas for SQLAlchemyDTO across Litestar 2.x and 3.0."""
+    write_dto = SQLAlchemyDTO[Annotated[User, SQLAlchemyDTOConfig(exclude={"id", "created_at", "updated_at"})]]
+    return_dto = SQLAlchemyDTO[User]
+
+    @post("/users", dto=write_dto, return_dto=return_dto, sync_to_thread=False)
+    def create_user(data: JSONBody[User]) -> User:
+        return data
+
+    app = Litestar(route_handlers=[create_user], plugins=[SQLAlchemySerializationPlugin()])
+    document = app.openapi_schema.to_schema()
+    operation = document["paths"]["/users"]["post"]
+    req_schema = _resolve_openapi_schema(document, operation["requestBody"]["content"]["application/json"]["schema"])
+    res_schema = _resolve_openapi_schema(
+        document, operation["responses"]["201"]["content"]["application/json"]["schema"]
+    )
+
+    assert "first_name" in req_schema["properties"]
+    assert "id" not in req_schema["properties"]
+    assert {"id", "first_name", "created_at", "updated_at"}.issubset(res_schema["properties"].keys())

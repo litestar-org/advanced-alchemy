@@ -1652,20 +1652,20 @@ def test_scoped_filters_snake_case_query_aliases() -> None:
     }
 
 
-class _LitestarPlainHelper:
+class PlainHelperService:
     """Plain helper service whose async mode cannot be inferred without config."""
 
     def __init__(self, session: Any) -> None:
         self.session = session
 
 
-class _LitestarUndeterminedGroup(ServiceGroup):
+class UndeterminedServiceGroup(ServiceGroup):
     """ServiceGroup composed solely of plain classes without SQLAlchemy base classes."""
 
-    helper: _LitestarPlainHelper
+    helper: PlainHelperService
 
 
-class _LitestarPairGroup(ServiceGroup):
+class PairServiceGroup(ServiceGroup):
     """ServiceGroup with two async services for scoped filter dependency coverage."""
 
     primary: MockAsyncService
@@ -1682,8 +1682,8 @@ def test_dependency_defaults_pagination_override_and_prefix_cloning() -> None:
 
 def test_is_async_provider_target_for_undetermined_group() -> None:
     sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
-    assert _is_async_provider_target(_LitestarUndeterminedGroup, sync_cfg) is False
-    assert _is_async_provider_target(_LitestarUndeterminedGroup, None) is True
+    assert _is_async_provider_target(UndeterminedServiceGroup, sync_cfg) is False
+    assert _is_async_provider_target(UndeterminedServiceGroup, None) is True
 
 
 @pytest.mark.parametrize(
@@ -1723,7 +1723,7 @@ def test_create_service_dependencies_group_prefix_and_empty_branch(
     expected_filter_key: str,
 ) -> None:
     deps = create_service_dependencies(
-        _LitestarPairGroup,
+        PairServiceGroup,
         key="auth",
         filters={"primary": cast(FilterConfig, {"id_filter": int}), "secondary": {}},
         dep_defaults=dep_defaults,
@@ -1734,26 +1734,26 @@ def test_create_service_dependencies_group_prefix_and_empty_branch(
     assert "auth_secondary_filters" not in deps
 
 
-class _LitestarGridBase(DeclarativeBase):
+class FieldFilterBase(DeclarativeBase):
     """Isolated base for Litestar field filtering tests."""
 
 
-class _LitestarGridAuthor(_LitestarGridBase):
+class FieldFilterAuthor(FieldFilterBase):
     """Author model for Litestar field filter tests."""
 
-    __tablename__ = "litestar_grid_author"
+    __tablename__ = "field_filter_author"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100))
-    mentor_id: Mapped[int | None] = mapped_column(ForeignKey("litestar_grid_author.id"), nullable=True)
-    mentor: Mapped[_LitestarGridAuthor | None] = relationship(remote_side=[id])
-    articles: Mapped[list[_LitestarGridArticle]] = relationship(back_populates="author")
+    mentor_id: Mapped[int | None] = mapped_column(ForeignKey("field_filter_author.id"), nullable=True)
+    mentor: Mapped[FieldFilterAuthor | None] = relationship(remote_side=[id])
+    articles: Mapped[list[FieldFilterArticle]] = relationship(back_populates="author")
 
 
-class _LitestarGridArticle(_LitestarGridBase):
+class FieldFilterArticle(FieldFilterBase):
     """Article model for Litestar field filter tests."""
 
-    __tablename__ = "litestar_grid_article"
+    __tablename__ = "field_filter_article"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(150))
@@ -1761,20 +1761,20 @@ class _LitestarGridArticle(_LitestarGridBase):
     views: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(30))
     published_at: Mapped[datetime | None] = mapped_column(nullable=True)
-    author_id: Mapped[int] = mapped_column(ForeignKey("litestar_grid_author.id"))
-    author: Mapped[_LitestarGridAuthor] = relationship(back_populates="articles")
-    author_mentor: Mapped[_LitestarGridAuthor] = relationship(viewonly=True, foreign_keys=[author_id])
+    author_id: Mapped[int] = mapped_column(ForeignKey("field_filter_author.id"))
+    author: Mapped[FieldFilterAuthor] = relationship(back_populates="articles")
+    author_mentor: Mapped[FieldFilterAuthor] = relationship(viewonly=True, foreign_keys=[author_id])
 
 
-class _LitestarGridArticleRepo(SQLAlchemyAsyncRepository[_LitestarGridArticle]):
-    model_type = _LitestarGridArticle
+class FieldFilterArticleRepository(SQLAlchemyAsyncRepository[FieldFilterArticle]):
+    model_type = FieldFilterArticle
 
 
-class _LitestarGridArticleService(SQLAlchemyAsyncRepositoryService[_LitestarGridArticle, _LitestarGridArticleRepo]):
-    repository_type = _LitestarGridArticleRepo
+class FieldFilterArticleService(SQLAlchemyAsyncRepositoryService[FieldFilterArticle, FieldFilterArticleRepository]):
+    repository_type = FieldFilterArticleRepository
 
 
-def _serialize_grid_filters(filters: Sequence[Any]) -> list[dict[str, Any]]:
+def _serialize_field_filters(filters: Sequence[Any]) -> list[dict[str, Any]]:
     serialized: list[dict[str, Any]] = []
     for item in filters:
         if isinstance(item, RelationshipFilter):
@@ -1782,7 +1782,7 @@ def _serialize_grid_filters(filters: Sequence[Any]) -> list[dict[str, Any]]:
                 {
                     "type": "RelationshipFilter",
                     "relationship": item.relationship,
-                    "filters": _serialize_grid_filters(item.filters),
+                    "filters": _serialize_field_filters(item.filters),
                 }
             )
         elif isinstance(item, ComparisonFilter):
@@ -1867,9 +1867,9 @@ def test_litestar_field_filter_group_names_do_not_collide(
 
     @get("/articles")
     async def list_articles(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> list[dict[str, Any]]:
-        return _serialize_grid_filters(filters)
+        return _serialize_field_filters(filters)
 
-    deps = create_service_dependencies(_LitestarGridArticleService, key="articles", filters=config)
+    deps = create_service_dependencies(FieldFilterArticleService, key="articles", filters=config)
     app = Litestar(route_handlers=[list_articles], dependencies=deps, signature_namespace=signature_namespace_values)
     with TestClient(app) as client:
         response = client.get("/articles", params=parameters)
@@ -1896,9 +1896,9 @@ def test_litestar_field_filter_fields_and_sort_fields_openapi_and_parsing() -> N
 
     @get("/articles")
     async def list_articles(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> list[dict[str, Any]]:
-        return _serialize_grid_filters(filters)
+        return _serialize_field_filters(filters)
 
-    deps = create_service_dependencies(_LitestarGridArticleService, key="articles", filters=config)
+    deps = create_service_dependencies(FieldFilterArticleService, key="articles", filters=config)
     app = Litestar(
         route_handlers=[list_articles],
         dependencies=deps,
@@ -1973,7 +1973,7 @@ def test_litestar_field_filters_snake_case_scoped_and_explicit_model() -> None:
         "sort_fields": ["title", "author.name"],
         "alias_generator": "snake_case",
     }
-    aliases = resolve_filter_aliases(config, prefix="posts", model=_LitestarGridArticle)
+    aliases = resolve_filter_aliases(config, prefix="posts", model=FieldFilterArticle)
     assert aliases == {
         "title_contains": "posts_title_contains",
         "author_name_eq": "posts_author_name_eq",
@@ -1981,11 +1981,11 @@ def test_litestar_field_filters_snake_case_scoped_and_explicit_model() -> None:
         "sort_order": "posts_sort_order",
     }
 
-    deps = create_filter_dependencies(config, model=_LitestarGridArticle)
+    deps = create_filter_dependencies(config, model=FieldFilterArticle)
 
     @get("/explicit")
     async def list_explicit(filters: NamedDependency[SkipValidation[list[FilterTypes]]]) -> list[dict[str, Any]]:
-        return _serialize_grid_filters(filters)
+        return _serialize_field_filters(filters)
 
     app = Litestar(route_handlers=[list_explicit], dependencies=deps, debug=True)
     with TestClient(app) as client:
@@ -2011,34 +2011,34 @@ def test_litestar_field_e2e_async_sqlite_prototype() -> None:
     async def seed_database(app: Litestar) -> None:
         engine = db_config.get_engine()
         async with engine.begin() as conn:
-            await conn.run_sync(_LitestarGridBase.metadata.create_all)
+            await conn.run_sync(FieldFilterBase.metadata.create_all)
         async with db_config.get_session() as session:
-            ada = _LitestarGridAuthor(name="Ada")
-            cody = _LitestarGridAuthor(name="Cody")
+            ada = FieldFilterAuthor(name="Ada")
+            cody = FieldFilterAuthor(name="Cody")
             session.add_all(
                 [
-                    _LitestarGridArticle(
+                    FieldFilterArticle(
                         title="SQLAlchemy Basics",
                         views=150,
                         status="draft",
                         published_at=None,
                         author=cody,
                     ),
-                    _LitestarGridArticle(
+                    FieldFilterArticle(
                         title="Advanced SQL Queries",
                         views=420,
                         status="draft",
                         published_at=datetime(2026, 1, 5),
                         author=cody,
                     ),
-                    _LitestarGridArticle(
+                    FieldFilterArticle(
                         title="SQL Indexing Deep Dive",
                         views=900,
                         status="draft",
                         published_at=None,
                         author=ada,
                     ),
-                    _LitestarGridArticle(
+                    FieldFilterArticle(
                         title="Python Packaging",
                         views=300,
                         status="published",
@@ -2051,7 +2051,7 @@ def test_litestar_field_e2e_async_sqlite_prototype() -> None:
 
     @get("/grid")
     async def list_grid(
-        articles_service: NamedDependency[_LitestarGridArticleService],
+        articles_service: NamedDependency[FieldFilterArticleService],
         filters: NamedDependency[SkipValidation[list[FilterTypes]]],
     ) -> dict[str, Any]:
         rows, total = await articles_service.get_many_and_count(*filters)
@@ -2061,7 +2061,7 @@ def test_litestar_field_e2e_async_sqlite_prototype() -> None:
         }
 
     deps = create_service_dependencies(
-        _LitestarGridArticleService,
+        FieldFilterArticleService,
         key="articles_service",
         filters={
             "filter_fields": {
@@ -2160,20 +2160,20 @@ def test_prefixed_filterset_dependencies_do_not_collide() -> None:
 
     from advanced_alchemy.filters import FilterSet
 
-    class _Base(DeclarativeBase):
+    class PrefixedBase(DeclarativeBase):
         pass
 
-    class _PrefixedModel(_Base):
+    class PrefixedModel(PrefixedBase):
         __tablename__ = "prefixed_fs_model"
         id = Column(Integer, primary_key=True)
         name = Column(String(50))
 
-    class _ItemFS(FilterSet[_PrefixedModel]):
+    class ItemFilterSet(FilterSet[PrefixedModel]):
         config = {"pagination_type": "limit_offset", "search": "name"}
 
     deps = {
-        **create_filter_dependencies(_ItemFS, dep_defaults=DependencyDefaults(prefix="primary_")),
-        **create_filter_dependencies(_ItemFS, dep_defaults=DependencyDefaults(prefix="secondary_")),
+        **create_filter_dependencies(ItemFilterSet, dep_defaults=DependencyDefaults(prefix="primary_")),
+        **create_filter_dependencies(ItemFilterSet, dep_defaults=DependencyDefaults(prefix="secondary_")),
     }
 
     @get("/dual-fs", dependencies=deps, sync_to_thread=False)

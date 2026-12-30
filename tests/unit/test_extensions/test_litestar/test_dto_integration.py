@@ -10,9 +10,9 @@ import pytest
 from litestar import get, post
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOField, Mark
-from litestar.dto._backend import _camelize  # type: ignore
 from litestar.dto.field import DTO_FIELD_META_KEY
 from litestar.dto.types import RenameStrategy
+from litestar.params import JSONBody
 from litestar.testing import create_test_client  # type: ignore
 from sqlalchemy import Column, ForeignKey, Integer, String, Table, func, select
 from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
@@ -95,6 +95,13 @@ class Book(Base):
     spam_bar: Mapped[str] = mapped_column(default="Goodbye")
     number_of_reviews: Mapped[Optional[int]] = column_property(
         select(func.count(BookReview.id)).where(BookReview.book_id == id).scalar_subquery(),  # type: ignore
+    )
+
+
+def _camelize(value: str, capitalize_first_letter: bool) -> str:
+    return "".join(
+        word if index == 0 and not capitalize_first_letter else word.capitalize()
+        for index, word in enumerate(value.split("_"))
     )
 
 
@@ -185,7 +192,7 @@ def test_fields_alias_generator_sqlalchemy(
     dto = SQLAlchemyDTO[Annotated[Book, config]]
 
     @post(dto=dto, signature_namespace={"Book": Book})
-    def post_handler(data: Book) -> Book:
+    def post_handler(data: JSONBody[Book]) -> Book:
         return data
 
     @get(dto=dto, signature_namespace={"Book": Book})
@@ -517,6 +524,7 @@ from sqlalchemy.orm import mapped_column
 from sqlalchemy.sql import SQLColumnExpression
 
 from litestar import post
+from litestar.params import JSONBody
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
 from litestar.dto import dto_field
 
@@ -542,7 +550,7 @@ dto = SQLAlchemyDTO[Circle]
 DIAMETER: float = 0
 
 @post("/", dto=dto, sync_to_thread=False)
-def get_handler(data: Circle) -> Circle:
+def get_handler(data: JSONBody[Circle]) -> Circle:
     global DIAMETER
     DIAMETER = data.diameter
     data.id = 1
@@ -681,6 +689,7 @@ from sqlalchemy import create_engine, Column, Integer, Sequence
 from sqlalchemy.orm import DeclarativeBase, Mapped, sessionmaker
 
 from litestar import Litestar, post
+from litestar.params import JSONBody
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
 
 engine = create_engine('sqlite:///:memory:', echo=True)
@@ -700,7 +709,7 @@ class ModelCreateDTO(SQLAlchemyDTO[Model]):
 ModelReturnDTO = SQLAlchemyDTO[Model]
 
 @post("/", dto=ModelCreateDTO, return_dto=ModelReturnDTO)
-def post_handler(data: Model) -> Model:
+def post_handler(data: JSONBody[Model]) -> Model:
     Base.metadata.create_all(engine)
 
     with Session() as session:
@@ -860,12 +869,19 @@ from typing import Dict, List, Set, Tuple, Type, Generator
 from litestar import post
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOData
+from litestar.params import JSONBody
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Mapped, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig, base, repository, service
 
-engine = create_engine("sqlite:///:memory:", echo=True, connect_args={"check_same_thread": False})
+engine = create_engine(
+    "sqlite:///:memory:",
+    echo=True,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
 Session = sessionmaker(bind=engine, expire_on_commit=False)
 
 class Model(base.BigIntBase):
@@ -890,7 +906,7 @@ def provide_service( ) -> Generator[ModelService, None, None]:
 
 
 @post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
-def post_handler(data: DTOData[Model], service: NamedDependency[ModelService]) -> Model:
+def post_handler(data: JSONBody[DTOData[Model]], service: NamedDependency[ModelService]) -> Model:
     return service.create(data, auto_commit=True)
 
     """,
@@ -910,6 +926,7 @@ from typing import Dict, List, Set, Tuple, Type, AsyncGenerator
 from litestar import post
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOData  # noqa: TCH002
+from litestar.params import JSONBody
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Mapped  # noqa: TCH002
 
@@ -941,7 +958,7 @@ async def provide_service( ) -> AsyncGenerator[ModelService, None]:
         await conn.run_sync(AModel.metadata.create_all)
 
 @post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
-async def post_handler(data: DTOData[AModel], service: NamedDependency[ModelService]) -> AModel:
+async def post_handler(data: JSONBody[DTOData[AModel]], service: NamedDependency[ModelService]) -> AModel:
     return await service.create(data, auto_commit=True)
 
     """,
@@ -962,12 +979,19 @@ from litestar import post
 from litestar.di import NamedDependency, Provide
 from litestar.dto import DTOData, DTOField, Mark
 from litestar.dto.field import DTO_FIELD_META_KEY
+from litestar.params import JSONBody
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, column_property, declared_attr, mapped_column, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig, base, repository, service
 
-engine = create_engine("sqlite:///:memory:", echo=True, connect_args={"check_same_thread": False})
+engine = create_engine(
+    "sqlite:///:memory:",
+    echo=True,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
 Session = sessionmaker(bind=engine, expire_on_commit=False)
 
 class Model(base.BigIntBase):
@@ -996,7 +1020,7 @@ def provide_service( ) -> Generator[ModelService, None, None]:
     Model.metadata.drop_all(engine)
 
 @post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
-def post_handler(data: DTOData[Model], service: NamedDependency[ModelService]) -> Model:
+def post_handler(data: JSONBody[DTOData[Model]], service: NamedDependency[ModelService]) -> Model:
     return service.create(data, auto_commit=True)
 
 """,

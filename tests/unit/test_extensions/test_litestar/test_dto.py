@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -12,6 +12,7 @@ from litestar.dto import DTOField, Mark
 from litestar.dto.field import DTO_FIELD_META_KEY, dto_field
 from litestar.enums import MediaType
 from litestar.exceptions import ImproperlyConfiguredException
+from litestar.params import JSONBody
 from litestar.plugins.pydantic import PydanticInitPlugin
 from litestar.serialization import encode_json
 from litestar.testing import RequestFactory, create_test_client
@@ -97,14 +98,19 @@ async def get_model_from_dto(
     asgi_connection: Request[Any, Any, Any],
     raw: bytes,
 ) -> Any:
-    dto_type.create_for_field_definition(
+    create_backend: Any = cast("Any", dto_type).create_for_field_definition
+    body_annotation: Any = cast("Any", JSONBody)[annotation]
+    data_backend: Any = create_backend(
         handler_id=asgi_connection.route_handler.handler_id,
-        field_definition=FieldDefinition.from_kwarg(annotation, name="data"),
+        field_definition=FieldDefinition.from_kwarg(body_annotation, name="data"),
     )
-    dto_type.create_for_field_definition(
+    return_backend: Any = create_backend(
         handler_id=asgi_connection.route_handler.handler_id,
         field_definition=FieldDefinition.from_kwarg(annotation, name="return"),
     )
+    if data_backend is not None:
+        asgi_connection.route_handler._dto_data_backend = data_backend  # type: ignore[attr-defined] # pyright: ignore[reportAttributeAccessIssue,reportPrivateUsage]
+        asgi_connection.route_handler._dto_return_backend = return_backend  # type: ignore[attr-defined] # pyright: ignore[reportAttributeAccessIssue,reportPrivateUsage]
     return dto_type(asgi_connection).decode_bytes(raw)
 
 
@@ -216,19 +222,19 @@ async def test_dto_instrumented_attribute_key(
 def test_write_dto_for_model_field_unsupported_default() -> None:
     """Ensure genuinely unrecognized default objects raise ValueError."""
 
-    class _UnsupportedDefault:
+    class UnsupportedDefault:
         is_scalar = False
         is_callable = False
         is_sequence = False
         is_sentinel = False
         is_clause_element = False
 
-    class _ColumnStub:
-        default = _UnsupportedDefault()
+    class ColumnStub:
+        default = UnsupportedDefault()
         nullable = False
 
     with pytest.raises(ValueError, match="Unexpected default type"):
-        _detect_defaults(_ColumnStub())  # type: ignore[arg-type]
+        _detect_defaults(ColumnStub())  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -1334,6 +1340,7 @@ from typing import Annotated, Any
 
 from litestar import patch
 from litestar.dto import DTOData
+from litestar.params import JSONBody
 from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, attribute_keyed_dict, mapped_column, relationship
 
@@ -1369,7 +1376,7 @@ patch_dto = SQLAlchemyDTO[Annotated[Item, SQLAlchemyDTOConfig(partial=True)]]
 
 
 @patch("/items", dto=patch_dto, sync_to_thread=False)
-def update_item(data: DTOData[Item]) -> dict[str, Any]:
+def update_item(data: JSONBody[DTOData[Item]]) -> dict[str, Any]:
     model = partial_model_from_dict(Item, **data.as_builtins())
     return {
         "tags": sorted(tag.name for tag in model.tags),
@@ -1388,3 +1395,72 @@ def update_item(data: DTOData[Item]) -> dict[str, Any]:
         )
         assert response.status_code == 200
         assert response.json() == {"tags": ["alpha"], "metas": {"env": "prod"}}
+
+
+def test_dto_hybrid_property_with_untyped_self_getter_and_setter(create_module: Callable[[str], ModuleType]) -> None:
+    """Verify hybrid_property getters and setters with untyped self work on Litestar 2.x and 3.0."""
+    module = create_module(
+        """
+from __future__ import annotations
+
+from litestar import post
+from litestar.dto import dto_field
+from litestar.params import JSONBody
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Box(Base):
+    __tablename__ = "untyped_self_hybrid_box"
+    id: Mapped[int] = mapped_column(primary_key=True, info=dto_field("read-only"))
+    side: Mapped[int] = mapped_column(info=dto_field("private"))
+
+    @hybrid_property
+    def doubled(self) -> int:
+        return self.side * 2
+
+    @doubled.inplace.setter
+    def _doubled_setter(self, value: int) -> None:
+        self.side = value // 2
+
+
+box_dto = SQLAlchemyDTO[Box]
+
+
+@post("/boxes", dto=box_dto, sync_to_thread=False)
+def create_box(data: JSONBody[Box]) -> Box:
+    data.id = 1
+    return data
+""",
+    )
+
+    with create_test_client(route_handlers=[module.create_box]) as client:
+        response = client.post("/boxes", json={"doubled": 12})
+        assert response.status_code == 201
+        assert response.json() == {"id": 1, "doubled": 12}
+
+
+def test_dto_untyped_property_preserves_empty_annotation(base: type[DeclarativeBase]) -> None:
+    """Verify untyped @property descriptors keep Empty annotation and are skipped when excluded."""
+
+    class UntypedPropModel(base):  # type: ignore[valid-type, misc]
+        name: Mapped[str] = mapped_column(String(50))
+
+        @property
+        def computed(self):  # type: ignore[no-untyped-def]
+            return self.name
+
+    included_dto = SQLAlchemyDTO[Annotated[UntypedPropModel, SQLAlchemyDTOConfig()]]
+    included_defs = {f.name: f for f in included_dto.generate_field_definitions(UntypedPropModel)}
+    assert "computed" in included_defs
+    assert included_defs["computed"].annotation is Empty
+
+    excluded_dto = SQLAlchemyDTO[Annotated[UntypedPropModel, SQLAlchemyDTOConfig(exclude={"computed"})]]
+    excluded_defs = {f.name: f for f in excluded_dto.generate_field_definitions(UntypedPropModel)}
+    assert "computed" not in excluded_defs

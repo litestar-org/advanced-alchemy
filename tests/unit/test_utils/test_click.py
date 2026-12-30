@@ -33,21 +33,21 @@ def _reload_utils_click(monkeypatch: "pytest.MonkeyPatch", variant: str) -> type
 
     else:
         # Build a lightweight fake rich_click module that exposes all base click attributes
-        class _RichGroupBase(base_click.Group):
+        class RichGroupBase(base_click.Group):
             pass
 
         if variant == "new":
 
             def _rich_group_init(self, *args, aliases=None, **kwargs) -> None:  # type: ignore[no-untyped-def]
                 self.aliases = tuple(aliases or ())
-                _RichGroupBase.__init__(self, *args, **kwargs)
+                RichGroupBase.__init__(self, *args, **kwargs)
 
         else:
 
             def _rich_group_init(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
-                _RichGroupBase.__init__(self, *args, **kwargs)
+                RichGroupBase.__init__(self, *args, **kwargs)
 
-        FakeRichGroup = type("FakeRichGroup", (_RichGroupBase,), {"__init__": _rich_group_init})
+        FakeRichGroup = type("FakeRichGroup", (RichGroupBase,), {"__init__": _rich_group_init})
 
         # Create a module-like object that also inherits base_click's attributes
         class FakeRichClickModule(types.ModuleType):
