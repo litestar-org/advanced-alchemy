@@ -275,8 +275,8 @@ class MissingDependencyError(AdvancedAlchemyError, ImportError):
     def __init__(self, package: str, install_package: Optional[str] = None) -> None:
         super().__init__(
             f"Package {package!r} is not installed but required. You can install it by running "
-            f"'pip install advanced_alchemy[{install_package or package}]' to install advanced_alchemy with the required extra "
-            f"or 'pip install {install_package or package}' to install the package separately",
+            f"'pip install advanced-alchemy[{install_package or package}]' to install advanced_alchemy with the required extra "
+            f"or 'pip install {package}' to install the package separately",
         )
 
 

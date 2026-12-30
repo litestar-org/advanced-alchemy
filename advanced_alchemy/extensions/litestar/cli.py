@@ -1,15 +1,20 @@
 from contextlib import suppress
 from typing import TYPE_CHECKING
 
-from litestar.cli._utils import LitestarGroup  # pyright: ignore
-
-from advanced_alchemy.cli import add_migration_commands
-from advanced_alchemy.utils.cli_tools import click, group
+from advanced_alchemy.exceptions import MissingDependencyError
 
 if TYPE_CHECKING:
+    import click
     from litestar import Litestar
 
     from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyInitPlugin
+
+    database_group: click.Group
+
+__all__ = (
+    "database_group",
+    "get_database_migration_plugin",
+)
 
 
 def get_database_migration_plugin(app: "Litestar") -> "SQLAlchemyInitPlugin":
@@ -33,10 +38,37 @@ def get_database_migration_plugin(app: "Litestar") -> "SQLAlchemyInitPlugin":
     raise ImproperConfigurationError(msg)
 
 
-@group(cls=LitestarGroup, name="database", aliases=["db"])  # pyright: ignore
-def database_group(ctx: "click.Context") -> None:
-    """Manage SQLAlchemy database components."""
-    ctx.obj = {"app": ctx.obj, "configs": get_database_migration_plugin(ctx.obj.app).config}
+def _build_database_group() -> "click.Group":
+    """Construct the Litestar CLI database command group on demand."""
+    try:
+        from litestar.cli._utils import LitestarGroup  # pyright: ignore[reportPrivateImportUsage]
+
+        from advanced_alchemy.cli import add_migration_commands
+        from advanced_alchemy.utils.cli_tools import group
+    except ImportError as exc:
+        raise MissingDependencyError(package="click", install_package="cli") from exc
+
+    @group(cls=LitestarGroup, name="database", aliases=["db"])  # pyright: ignore[reportArgumentType]
+    def database_group(ctx: "click.Context") -> None:
+        """Manage SQLAlchemy database components."""
+        ctx.obj = {"app": ctx.obj, "configs": get_database_migration_plugin(ctx.obj.app).config}
+
+    add_migration_commands(database_group)
+    return database_group
 
 
-add_migration_commands(database_group)
+if not TYPE_CHECKING:
+
+    def __getattr__(attr_name: str) -> object:
+        """Lazily construct the Click database group on first access."""
+        if attr_name == "database_group":
+            db_group = _build_database_group()
+            globals()["database_group"] = db_group
+            return db_group
+        msg = f"module {__name__!r} has no attribute {attr_name!r}"
+        raise AttributeError(msg)
+
+
+def __dir__() -> list[str]:
+    """Return module attributes including the lazily constructed database group."""
+    return sorted(set(globals()).union(__all__))

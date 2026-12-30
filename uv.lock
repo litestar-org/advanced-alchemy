@@ -108,7 +108,7 @@ fsspec = [
     { name = "fsspec", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 litestar = [
-    { name = "litestar", extra = ["cli"] },
+    { name = "litestar" },
 ]
 mssql-python = [
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
@@ -256,6 +256,7 @@ dev = [
     { name = "flask-sqlalchemy" },
     { name = "fsspec", version = "2025.10.0", source = { registry = "https://pypi.org/simple" }, extra = ["s3"], marker = "python_full_version < '3.10'" },
     { name = "fsspec", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, extra = ["s3"], marker = "python_full_version >= '3.10'" },
+    { name = "httpx" },
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -417,6 +418,7 @@ extras = [
     { name = "fastapi", version = "0.163.1", source = { registry = "https://pypi.org/simple" }, extra = ["all"], marker = "python_full_version >= '3.11'" },
     { name = "flask", extra = ["async"] },
     { name = "flask-sqlalchemy" },
+    { name = "httpx" },
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -494,6 +496,7 @@ lint = [
     { name = "types-ujson" },
 ]
 litestar = [
+    { name = "httpx" },
     { name = "litestar", extra = ["cli"] },
 ]
 mssql = [
@@ -632,7 +635,7 @@ requires-dist = [
     { name = "fsspec", marker = "extra == 'fsspec'" },
     { name = "greenlet" },
     { name = "ipython", marker = "extra == 'shell'" },
-    { name = "litestar", extras = ["cli"], marker = "extra == 'litestar'", specifier = ">=2.23.0" },
+    { name = "litestar", marker = "extra == 'litestar'", specifier = ">=2.23.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10' and extra == 'mssql-python'" },
     { name = "obstore", marker = "extra == 'obstore'" },
     { name = "oracledb", marker = "extra == 'oracledb'", specifier = ">=2.4.1" },
@@ -708,6 +711,7 @@ dev = [
     { name = "flask", extras = ["async"] },
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
     { name = "fsspec", extras = ["s3"] },
+    { name = "httpx" },
     { name = "ipython" },
     { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
@@ -804,6 +808,7 @@ extras = [
     { name = "fastapi", extras = ["all"], specifier = ">=0.115.3" },
     { name = "flask", extras = ["async"] },
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
+    { name = "httpx" },
     { name = "ipython" },
     { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
@@ -850,7 +855,10 @@ lint = [
     { name = "types-pyyaml" },
     { name = "types-ujson" },
 ]
-litestar = [{ name = "litestar", extras = ["cli"], specifier = ">=2.23.0" }]
+litestar = [
+    { name = "httpx" },
+    { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
+]
 mssql = [
     { name = "aioodbc", specifier = ">=0.5.0" },
     { name = "pyodbc", specifier = ">=5.2.0" },

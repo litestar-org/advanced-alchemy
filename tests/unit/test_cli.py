@@ -1026,6 +1026,23 @@ invalid_list = ["not_a_config"]
     ("extension_module", "blocked_top_level", "attrs_to_resolve"),
     [
         (
+            "advanced_alchemy.extensions.litestar",
+            ("click", "rich_click", "rich"),
+            (
+                "SQLAlchemyPlugin",
+                "SQLAlchemyInitPlugin",
+                "SQLAlchemySerializationPlugin",
+                "SQLAlchemyAsyncConfig",
+                "SQLAlchemySyncConfig",
+                "SQLAlchemyDTO",
+                "SQLAlchemyDTOConfig",
+                "get_database_migration_plugin",
+                "providers",
+                "session",
+                "store",
+            ),
+        ),
+        (
             "advanced_alchemy.extensions.fastapi",
             ("click", "rich_click", "rich"),
             ("AdvancedAlchemy", "SQLAlchemyAsyncConfig", "get_database_migration_plugin", "providers"),
@@ -1062,6 +1079,52 @@ def test_framework_extensions_do_not_require_optional_cli_packages_on_import(
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_litestar_cli_database_group_lazy_and_missing_dependency() -> None:
+    """Litestar database_group builds lazily and reports CLI install guidance when click is absent."""
+    pytest.importorskip("litestar")
+    script = (
+        "import builtins, importlib\n"
+        "from advanced_alchemy.exceptions import MissingDependencyError\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] == 'click':\n"
+        "        raise ModuleNotFoundError(\"No module named 'click'\")\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "cli_mod = importlib.import_module('advanced_alchemy.extensions.litestar.cli')\n"
+        "assert 'database_group' not in cli_mod.__dict__\n"
+        "assert 'database_group' in dir(cli_mod)\n"
+        "try:\n"
+        "    _ = cli_mod.nonexistent_attr\n"
+        "except AttributeError:\n"
+        "    pass\n"
+        "else:\n"
+        "    raise AssertionError('Expected AttributeError for unknown attribute')\n"
+        "try:\n"
+        "    _ = cli_mod.database_group\n"
+        "except MissingDependencyError as exc:\n"
+        "    msg = str(exc)\n"
+        "    assert 'pip install click' in msg, msg\n"
+        "    assert 'pip install advanced-alchemy[cli]' in msg, msg\n"
+        "else:\n"
+        "    raise AssertionError('Expected MissingDependencyError when click is blocked')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+    cli_mod = __import__("advanced_alchemy.extensions.litestar.cli", fromlist=["database_group"])
+    first = cli_mod.database_group
+    second = cli_mod.database_group
+    assert first is second
+    assert isinstance(first, click.Group)
+    assert first.name == "database"
 
 
 @pytest.mark.parametrize(
