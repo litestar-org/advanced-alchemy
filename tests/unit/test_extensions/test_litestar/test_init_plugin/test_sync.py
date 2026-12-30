@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import random
+import sys
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +21,7 @@ from litestar.testing import (
 )
 from litestar.types.asgi_types import HTTPResponseStartEvent
 from pytest import MonkeyPatch
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -584,3 +587,26 @@ def test_autocommit_handler_logs_websocket_close_failure(
     mock_session.close.assert_called_once()
     mock_session.commit.assert_not_called()
     assert "Session close failed during cleanup" in caplog.text
+
+
+def test_create_all_metadata_logs_error_when_litestar_cli_unavailable(
+    monkeypatch: MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fallback to logger.error when litestar.cli._utils cannot be imported during metadata creation."""
+    config = SQLAlchemySyncConfig(connection_string="sqlite://")
+    fake_metadata = MagicMock()
+    fake_metadata.create_all.side_effect = OperationalError("CREATE TABLE", {}, RuntimeError("db unavailable"))
+    monkeypatch.setitem(sys.modules, "litestar.cli._utils", None)
+
+    with (
+        patch(
+            "advanced_alchemy.extensions.litestar.plugins.init.config.sync.metadata_registry.get",
+            return_value=fake_metadata,
+        ),
+        caplog.at_level(logging.ERROR, logger="advanced_alchemy.extensions.litestar"),
+    ):
+        config.create_all_metadata(MagicMock())
+
+    assert "Could not create target metadata. Reason:" in caplog.text
+    assert "db unavailable" in caplog.text

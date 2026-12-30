@@ -76,7 +76,7 @@ duckdb = ["duckdb>=1.1.2", "duckdb-engine>=0.13.4", "pytz>=2024.2"]
 fastapi = ["fastapi>=0.115.3"]
 flask = ["flask-sqlalchemy>=3.1.1", "flask[async]"]
 fsspec = ["fsspec"]
-litestar = ["litestar[cli]>=2.23.0"]
+litestar = ["litestar>=2.23.0"]
 mssql-python = ["mssql-python ; python_version >= '3.10'"]
 nanoid = ["fastnanoid>=0.4.1"]
 obstore = ["obstore"]
@@ -174,7 +174,7 @@ lint = [
   "types-cryptography",
   "types-passlib",
 ]
-litestar = ["litestar[cli]>=2.23.0"]
+litestar = ["litestar[cli]>=2.23.0", "httpx"]
 mssql-python = ["mssql-python ; python_version >= '3.10'"]
 oracledb = ["oracledb>=2.4.1"]
 psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]

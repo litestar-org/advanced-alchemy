@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
 
-from litestar.cli._utils import console  # pyright: ignore
 from litestar.constants import HTTP_RESPONSE_START
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -20,6 +19,7 @@ from advanced_alchemy.extensions.litestar._utils import (
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import (
     SESSION_SCOPE_KEY,
     SESSION_TERMINUS_ASGI_EVENTS,
+    log_metadata_creation_error,
 )
 from advanced_alchemy.extensions.litestar.plugins.init.config.engine import EngineConfig
 from advanced_alchemy.routing.context import reset_routing_context
@@ -292,7 +292,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             try:
                 await conn.run_sync(metadata_registry.get(self.bind_key).create_all)
             except OperationalError as exc:
-                console.print(f"[bold red] * Could not create target metadata.  Reason: {exc}")
+                log_metadata_creation_error(logger, exc)
 
     def create_app_state_items(self) -> dict[str, Any]:
         """Key/value pairs to be stored in application state.
