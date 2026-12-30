@@ -2882,20 +2882,24 @@ def test_mock_repository_order_by_honors_nulls_placement(sort_order: str, nulls:
     class Repo(SQLAlchemySyncMockRepository[NullableOrderModel]):
         model_type = NullableOrderModel
 
-    repo = Repo(session=MagicMock(spec=Session, bind=MagicMock()))
-    repo.add_many(
-        [
-            NullableOrderModel(id=1, director=None),
-            NullableOrderModel(id=2, director="z"),
-            NullableOrderModel(id=3, director="a"),
-        ]
-    )
+    Repo.__database_clear__()
+    try:
+        repo = Repo(session=MagicMock(spec=Session, bind=MagicMock()))
+        repo.add_many(
+            [
+                NullableOrderModel(id=1, director=None),
+                NullableOrderModel(id=2, director="z"),
+                NullableOrderModel(id=3, director="a"),
+            ]
+        )
 
-    results = repo.list(OrderByFilter("director", sort_order, nulls))  # type: ignore[arg-type]
+        results = repo.list(OrderByFilter("director", sort_order, nulls))  # type: ignore[arg-type]
 
-    expected = [3, 2] if sort_order == "asc" else [2, 3]
-    expected = [1, *expected] if nulls == "first" else [*expected, 1]
-    assert [item.id for item in results] == expected
+        expected = [3, 2] if sort_order == "asc" else [2, 3]
+        expected = [1, *expected] if nulls == "first" else [*expected, 1]
+        assert [item.id for item in results] == expected
+    finally:
+        Repo.__database_clear__()
 
 
 class SearchableTitleModel(base.BigIntBase):

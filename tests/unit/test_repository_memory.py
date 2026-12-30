@@ -7,18 +7,18 @@ from typing import Any, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
-from sqlalchemy import Boolean, ColumnElement, Dialect, Integer, Select, create_engine, literal, select
+from sqlalchemy import Boolean, ColumnElement, Dialect, ForeignKey, Integer, Select, create_engine, literal, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
-from advanced_alchemy.exceptions import MultipleResultsFoundError
+from advanced_alchemy.exceptions import DuplicateKeyError, IntegrityError, MultipleResultsFoundError
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
 from advanced_alchemy.repository._util import DEFAULT_ERROR_MESSAGE_TEMPLATES
 from advanced_alchemy.repository.memory import (
     SQLAlchemyAsyncMockRepository,
     SQLAlchemySyncMockRepository,
 )
-from advanced_alchemy.repository.memory.base import InMemoryFilterEvaluator, MockDialect
+from advanced_alchemy.repository.memory.base import InMemoryFilterEvaluator, InMemoryStore, MockDialect
 
 
 def _make_async_session() -> AsyncSession:
@@ -306,3 +306,560 @@ def test_mock_repository_statement_initialization(
     unmapped_repo = UnmappedRepo(session=session_factory())
     assert isinstance(unmapped_repo.statement, Select)
     assert unmapped_repo.statement.get_final_froms() == []
+
+
+@pytest.fixture
+def clear_mock_databases() -> Iterator[None]:
+    SQLAlchemyAsyncMockRepository.__database_clear__()
+    SQLAlchemySyncMockRepository.__database_clear__()
+    yield
+    SQLAlchemyAsyncMockRepository.__database_clear__()
+    SQLAlchemySyncMockRepository.__database_clear__()
+
+
+async def _add_item(repo: Any, item: Any, *, is_async: bool) -> Any:
+    if is_async:
+        return await repo.add(item)
+    return repo.add(item)
+
+
+async def _call_repo(repo: Any, method: str, *args: Any, is_async: bool, **kwargs: Any) -> Any:
+    result = getattr(repo, method)(*args, **kwargs)
+    if is_async:
+        return await result
+    return result
+
+
+def _make_mock_repo(model_type: type[Any], *, is_async: bool) -> Any:
+    if is_async:
+        return SQLAlchemyAsyncMockRepository(session=_make_async_session(), model_type=model_type)
+    return SQLAlchemySyncMockRepository(session=_make_sync_session(), model_type=model_type)
+
+
+def test_in_memory_store_duplicate_add_still_raises_key_error() -> None:
+    store: InMemoryStore[str] = InMemoryStore()
+    store.add("alpha")
+
+    with pytest.raises(KeyError):
+        store.add("alpha")
+
+
+async def test_async_duplicate_add_matches_sql_repository(
+    async_repos: tuple[AsyncSqlRepo, AsyncMockRepo],
+) -> None:
+    for repo in async_repos:
+        with pytest.raises(DuplicateKeyError) as exc_info:
+            await repo.add(MultipleItem(id=1, name="duplicate", group=1))
+        assert isinstance(exc_info.value, IntegrityError)
+
+    _, mock_repo = async_repos
+    stored = await mock_repo.get(1)
+    assert stored.name == "a"
+    assert await mock_repo.count() == 3
+
+
+def test_sync_duplicate_add_matches_sql_repository(
+    sync_repos: tuple[SyncSqlRepo, SyncMockRepo],
+) -> None:
+    for repo in sync_repos:
+        with pytest.raises(DuplicateKeyError) as exc_info:
+            repo.add(MultipleItem(id=1, name="duplicate", group=1))
+        assert isinstance(exc_info.value, IntegrityError)
+
+    _, mock_repo = sync_repos
+    stored = mock_repo.get(1)
+    assert stored.name == "a"
+    assert mock_repo.count() == 3
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_duplicate_add_composite_pk_and_add_many(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Membership(Base):
+        __tablename__ = "memberships"
+
+        user_id: Mapped[int] = mapped_column(primary_key=True)
+        role_id: Mapped[int] = mapped_column(primary_key=True)
+        label: Mapped[str]
+
+    repo = _make_mock_repo(Membership, is_async=is_async)
+    await _add_item(repo, Membership(user_id=1, role_id=2, label="original"), is_async=is_async)
+
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(repo, Membership(user_id=1, role_id=2, label="duplicate"), is_async=is_async)
+
+    stored = await _call_repo(repo, "get", (1, 2), is_async=is_async)
+    assert stored.label == "original"
+
+    with pytest.raises(DuplicateKeyError):
+        await _call_repo(
+            repo,
+            "add_many",
+            [
+                Membership(user_id=1, role_id=3, label="new"),
+                Membership(user_id=1, role_id=3, label="dup-in-batch"),
+            ],
+            is_async=is_async,
+        )
+    # Mock add_many inserts per item without a transaction, so the first new item remains stored.
+    assert await _call_repo(repo, "count", is_async=is_async) == 2
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_duplicate_pk_from_column_default_raises(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class ConstantPkItem(Base):
+        __tablename__ = "constant_pk_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True, default=1)
+        name: Mapped[str]
+
+    repo = _make_mock_repo(ConstantPkItem, is_async=is_async)
+    first = await _add_item(repo, ConstantPkItem(name="first"), is_async=is_async)
+    assert first.id == 1
+
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(repo, ConstantPkItem(name="second"), is_async=is_async)
+    assert await _call_repo(repo, "count", is_async=is_async) == 1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_does_not_mask_unrelated_key_error_from_default(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    def _broken_default() -> str:
+        config: dict[str, str] = {}
+        return config["missing_config_key"]
+
+    class BrokenDefaultItem(Base):
+        __tablename__ = "broken_default_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        value: Mapped[str] = mapped_column(default=_broken_default)
+
+    repo = _make_mock_repo(BrokenDefaultItem, is_async=is_async)
+
+    with pytest.raises(KeyError, match="missing_config_key"):
+        await _add_item(repo, BrokenDefaultItem(id=1), is_async=is_async)
+    assert await _call_repo(repo, "count", is_async=is_async) == 0
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_does_not_mask_internal_key_error_and_rolls_back(
+    clear_mock_databases: None,
+    monkeypatch: pytest.MonkeyPatch,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "rollback_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "rollback_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("rollback_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children")
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+
+    def _raise_internal_key_error(data: Any) -> None:
+        if isinstance(data, Child):
+            msg = "internal_lookup_failure"
+            raise KeyError(msg)
+
+    monkeypatch.setattr(parent_repo.__database__, "_set_relationships_for_fks", _raise_internal_key_error)
+
+    with pytest.raises(KeyError, match="internal_lookup_failure"):
+        await _add_item(parent_repo, Parent(id=1, children=[Child(id=10)]), is_async=is_async)
+
+    assert await _call_repo(parent_repo, "count", is_async=is_async) == 0
+    assert await _call_repo(child_repo, "count", is_async=is_async) == 0
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_duplicate_root_preserves_cascaded_and_parent_state(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "state_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "state_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("state_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children")
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+
+    parent = await _add_item(parent_repo, Parent(id=1, name="original"), is_async=is_async)
+    child = await _add_item(child_repo, Child(id=10, name="first", parent_id=1), is_async=is_async)
+    assert child.parent is parent
+    assert parent.children == [child]
+
+    # Duplicate root Parent with a new cascaded Child must fail without storing Child(id=20).
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(
+            parent_repo,
+            Parent(id=1, name="duplicate", children=[Child(id=20, name="orphan")]),
+            is_async=is_async,
+        )
+    assert await _call_repo(parent_repo, "count", is_async=is_async) == 1
+    assert await _call_repo(child_repo, "count", is_async=is_async) == 1
+    assert await _call_repo(child_repo, "get_or_none", 20, is_async=is_async) is None
+
+    # Duplicate Child with parent_id must fail without mutating parent.children via back_populates.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(child_repo, Child(id=10, name="dup-child", parent_id=1), is_async=is_async)
+    assert parent.children == [child]
+    assert (await _call_repo(child_repo, "get", 10, is_async=is_async)).name == "first"
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_cascaded_existing_relations_and_upsert_still_succeed(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "cascade_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "cascade_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("cascade_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children")
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+
+    existing_parent = await _add_item(parent_repo, Parent(id=1, name="p1"), is_async=is_async)
+    new_child = await _add_item(
+        child_repo,
+        Child(id=10, name="c1", parent=existing_parent),
+        is_async=is_async,
+    )
+    assert new_child.parent is existing_parent
+    assert new_child.parent_id == 1
+
+    existing_child = await _add_item(child_repo, Child(id=20, name="c2"), is_async=is_async)
+    new_parent = await _add_item(
+        parent_repo,
+        Parent(id=2, name="p2", children=[existing_child]),
+        is_async=is_async,
+    )
+    assert existing_child.parent is new_parent
+    assert existing_child.parent_id == 2
+
+    updated_parent = await _call_repo(
+        parent_repo,
+        "upsert",
+        Parent(id=1, name="p1-updated"),
+        is_async=is_async,
+    )
+    assert updated_parent.name == "p1-updated"
+
+    found, created = await _call_repo(
+        parent_repo,
+        "get_or_upsert",
+        match_fields=["name"],
+        id=1,
+        name="p1-updated",
+        is_async=is_async,
+    )
+    assert created is False
+    assert found.id == 1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_fk_default_and_self_referential_fk_resolve_after_add(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Node(Base):
+        __tablename__ = "self_nodes"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("self_nodes.id"), default=1, nullable=True)
+        parent: Mapped[Optional[Node]] = relationship(remote_side="Node.id")
+
+    repo = _make_mock_repo(Node, is_async=is_async)
+    root = await _add_item(repo, Node(id=1, parent_id=1), is_async=is_async)
+    assert root.parent is root
+
+    child_with_default_fk = await _add_item(repo, Node(id=2), is_async=is_async)
+    assert child_with_default_fk.parent_id == 1
+    assert child_with_default_fk.parent is root
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_same_instance_readd_and_shared_cascade_add_many(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Author(Base):
+        __tablename__ = "shared_authors"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        books: Mapped[list[Book]] = relationship(back_populates="author")
+
+    class Book(Base):
+        __tablename__ = "shared_books"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        title: Mapped[str]
+        author_id: Mapped[Optional[int]] = mapped_column(ForeignKey("shared_authors.id"), nullable=True)
+        author: Mapped[Optional[Author]] = relationship(back_populates="books")
+
+    author_repo = _make_mock_repo(Author, is_async=is_async)
+    book_repo = _make_mock_repo(Book, is_async=is_async)
+
+    author = Author(id=1, name="Ada")
+    book_1 = Book(id=10, title="First", author=author)
+    book_2 = Book(id=20, title="Second", author=author)
+
+    # Adding book_1 cascades author and book_2; add_many must accept the same book_2 instance.
+    await _call_repo(book_repo, "add_many", [book_1, book_2], is_async=is_async)
+    assert await _call_repo(author_repo, "count", is_async=is_async) == 1
+    assert await _call_repo(book_repo, "count", is_async=is_async) == 2
+
+    # Re-adding the exact same stored instance is a no-op, and still cascades newly attached children.
+    book_3 = Book(id=30, title="Third", author=author)
+    await _add_item(author_repo, author, is_async=is_async)
+    assert await _call_repo(book_repo, "count", is_async=is_async) == 3
+    assert book_3.author_id == 1
+
+    # Adding a distinct instance with an existing PK still raises DuplicateKeyError.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(book_repo, Book(id=20, title="Conflict"), is_async=is_async)
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_cascaded_distinct_duplicate_raises_and_rolls_back(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "cascade_dup_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "cascade_dup_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("cascade_dup_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children")
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+
+    original_parent = await _add_item(parent_repo, Parent(id=1, name="orig-parent"), is_async=is_async)
+    original_child = await _add_item(child_repo, Child(id=10, name="orig-child", parent_id=1), is_async=is_async)
+    assert original_parent.children == [original_child]
+
+    # New Parent cascading a distinct Child whose PK collides with an existing Child must fail and roll back Parent.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(
+            parent_repo,
+            Parent(id=2, name="new-parent", children=[Child(id=10, name="conflict-child")]),
+            is_async=is_async,
+        )
+    assert await _call_repo(parent_repo, "count", is_async=is_async) == 1
+    assert await _call_repo(parent_repo, "get_or_none", 2, is_async=is_async) is None
+    assert (await _call_repo(child_repo, "get", 10, is_async=is_async)).name == "orig-child"
+
+    # New Child cascading a distinct Parent whose PK collides with an existing Parent must fail and roll back Child.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(
+            child_repo,
+            Child(id=20, name="new-child", parent=Parent(id=1, name="conflict-parent")),
+            is_async=is_async,
+        )
+    assert await _call_repo(child_repo, "count", is_async=is_async) == 1
+    assert await _call_repo(child_repo, "get_or_none", 20, is_async=is_async) is None
+    assert (await _call_repo(parent_repo, "get", 1, is_async=is_async)).name == "orig-parent"
+    assert original_parent.children == [original_child]
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_failed_cascade_does_not_pollute_parent_back_populates(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "two_pass_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "two_pass_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("two_pass_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children")
+        notes: Mapped[list[Note]] = relationship(back_populates="child")
+
+    class Note(Base):
+        __tablename__ = "two_pass_notes"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        child_id: Mapped[Optional[int]] = mapped_column(ForeignKey("two_pass_children.id"), nullable=True)
+        child: Mapped[Optional[Child]] = relationship(back_populates="notes")
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+    note_repo = _make_mock_repo(Note, is_async=is_async)
+
+    existing_parent = await _add_item(parent_repo, Parent(id=1), is_async=is_async)
+    await _add_item(note_repo, Note(id=100), is_async=is_async)
+
+    # Child has parent_id=1 and cascades a conflicting Note(id=100): rollback must leave existing_parent.children clean.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(
+            child_repo,
+            Child(id=10, parent_id=1, notes=[Note(id=100)]),
+            is_async=is_async,
+        )
+    assert await _call_repo(child_repo, "count", is_async=is_async) == 0
+    assert existing_parent.children == []
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_rejected_duplicate_does_not_mutate_related_stored_objects(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Owner(Base):
+        __tablename__ = "no_mutate_owners"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[OwnedItem]] = relationship()
+        profile: Mapped[Optional[OwnerProfile]] = relationship(uselist=False)
+
+    class OwnedItem(Base):
+        __tablename__ = "no_mutate_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("no_mutate_owners.id"), nullable=True)
+
+    class OwnerProfile(Base):
+        __tablename__ = "no_mutate_profiles"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("no_mutate_owners.id"), nullable=True)
+        owner: Mapped[Optional[Owner]] = relationship(uselist=False, overlaps="profile")
+
+    owner_repo = _make_mock_repo(Owner, is_async=is_async)
+    item_repo = _make_mock_repo(OwnedItem, is_async=is_async)
+    profile_repo = _make_mock_repo(OwnerProfile, is_async=is_async)
+
+    owner_1 = await _add_item(owner_repo, Owner(id=1), is_async=is_async)
+    owner_2 = await _add_item(owner_repo, Owner(id=2), is_async=is_async)
+    existing_item = await _add_item(item_repo, OwnedItem(id=10, owner_id=2), is_async=is_async)
+    existing_profile = await _add_item(profile_repo, OwnerProfile(id=50, owner=owner_1), is_async=is_async)
+    assert owner_1.profile is existing_profile
+    assert owner_2.profile is None
+
+    # Duplicate Owner(id=1) carrying existing_item must not overwrite existing_item.owner_id.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(owner_repo, Owner(id=1, items=[existing_item]), is_async=is_async)
+    assert existing_item.owner_id == 2
+
+    # Duplicate OwnerProfile(id=50) pointing to owner_2 must not mutate owner_2.profile.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(profile_repo, OwnerProfile(id=50, owner=owner_2), is_async=is_async)
+    assert owner_2.profile is None
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_duplicate_detection_with_custom_equality(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class CustomEqItem(Base):
+        __tablename__ = "custom_eq_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str]
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, CustomEqItem) and self.name == other.name
+
+        def __hash__(self) -> int:
+            return hash(self.name)
+
+    repo = _make_mock_repo(CustomEqItem, is_async=is_async)
+    item = await _add_item(repo, CustomEqItem(id=1, name="same"), is_async=is_async)
+
+    # Distinct instance with same PK and equal value must still raise DuplicateKeyError.
+    with pytest.raises(DuplicateKeyError):
+        await _add_item(repo, CustomEqItem(id=1, name="same"), is_async=is_async)
+
+    # Same Python instance re-added is a no-op; distinct PK with equal value succeeds.
+    await _add_item(repo, item, is_async=is_async)
+    second = await _add_item(repo, CustomEqItem(id=2, name="same"), is_async=is_async)
+    assert second.id == 2
+    assert await _call_repo(repo, "count", is_async=is_async) == 2

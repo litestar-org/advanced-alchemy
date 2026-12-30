@@ -78,6 +78,10 @@ class _NotSet:
     pass
 
 
+class _DuplicateStoreKeyError(KeyError):
+    """Internal marker raised when adding a duplicate key to :class:`InMemoryStore`."""
+
+
 class MockDialect(DefaultDialect):
     """Lightweight SQLAlchemy dialect used by in-memory mock repositories."""
 
@@ -95,7 +99,7 @@ class InMemoryStore(Generic[T]):
         if (key := self.key(obj)) not in self._store:
             self._store[key] = obj
             return obj
-        raise KeyError
+        raise _DuplicateStoreKeyError(key)
 
     def update(self, obj: T) -> T:
         key = self._resolve_key(self.key(obj))
@@ -258,8 +262,15 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
 
     def add(self, obj: ModelT) -> ModelT:
         self._set_defaults(obj)
-        self._update_fks(obj)
-        return super().add(obj)
+        self._update_fks(obj, update_remote=False)
+        added = super().add(obj)
+        try:
+            self._update_fks(added)
+        except Exception:
+            with contextlib.suppress(KeyError):
+                self.remove(self.key(added))
+            raise
+        return added
 
     def update(self, obj: ModelT) -> ModelT:
         existing = self.get(self.key(obj))
@@ -309,11 +320,14 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 else:
                     setattr(data, relationship.key, ref)
 
-    def _update_fks(self, data: ModelT) -> None:  # pragma: no cover
+    def _update_fks(self, data: ModelT, *, update_remote: bool = True) -> None:  # pragma: no cover
         """Update foreign key fields according to their corresponding relationships.
 
         Args:
             data: Instance to be updated
+            update_remote: Whether to also propagate foreign keys and back-references
+                to related instances. Set to ``False`` before duplicate-key validation
+                so a rejected insert does not mutate existing related objects.
         """
         ref_mapper = object_mapper(data)
         for relationship in ref_mapper.relationships:
@@ -330,6 +344,8 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                     else remote.key
                 )
                 if relationship.uselist:
+                    if not update_remote:
+                        continue
                     for elem in value:
                         if local_value := getattr(data, local_attr):
                             setattr(elem, remote_attr, local_value)
@@ -337,9 +353,10 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                     if isinstance(value, list):
                         setattr(data, relationship.key, type(value)(set(value)))  # pyright: ignore[reportUnknownArgumentType]
                 else:
-                    if remote_value := getattr(value, remote_attr):
+                    if (update_remote or local.foreign_keys) and (remote_value := getattr(value, remote_attr)):
                         setattr(data, local_attr, remote_value)
-                    self._update_relationship(value, data)
+                    if update_remote:
+                        self._update_relationship(value, data)
 
     def _set_defaults(self, data: ModelT) -> None:
         """Set fields with dynamic defaults.
@@ -371,12 +388,29 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
 
 class SQLAlchemyMultiStore(MultiStore[ModelT]):
     def add(self, identity: Any, obj: ModelT) -> ModelT:
-        for relation in self._new_instances(obj):
-            instance_type = self.identity(relation)
-            self._set_relationships_for_fks(relation)
-            if relation in self.store(instance_type):
-                continue
-            self.store(instance_type).add(relation)
+        relations = list(self._new_instances(obj))
+        ordered_relations = [
+            *(rel for rel in relations if rel is obj),
+            *(rel for rel in relations if rel is not obj),
+        ]
+        added: list[tuple[Any, Any]] = []
+        added_relations: list[ModelT] = []
+        try:
+            for relation in ordered_relations:
+                instance_type = self.identity(relation)
+                store = self.store(instance_type)
+                if store.get_or_none(store.key(relation)) is relation:
+                    continue
+                store.add(relation)
+                added.append((instance_type, store.key(relation)))
+                added_relations.append(relation)
+            for relation in added_relations:
+                self._set_relationships_for_fks(relation)
+        except Exception:
+            for instance_type, key in reversed(added):
+                with contextlib.suppress(KeyError):
+                    self.store(instance_type).remove(key)
+            raise
         return obj
 
     @staticmethod
