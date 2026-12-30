@@ -19,9 +19,9 @@ from sqlalchemy.sql.selectable import ForUpdateParameter
 from typing_extensions import Self
 
 from advanced_alchemy.exceptions import (
+    DuplicateKeyError,
     ErrorMessages,
     ImproperConfigurationError,
-    IntegrityError,
     MultipleResultsFoundError,
 )
 from advanced_alchemy.filters import StatementFilter
@@ -44,6 +44,7 @@ from advanced_alchemy.repository.memory.base import (
     MockDialect,
     SQLAlchemyInMemoryStore,
     SQLAlchemyMultiStore,
+    _DuplicateStoreKeyError,  # pyright: ignore[reportPrivateUsage]
 )
 from advanced_alchemy.repository.typing import MISSING, ModelT, OrderingPair, PrimaryKeyType
 from advanced_alchemy.utils.dataclass import Empty, EmptyType
@@ -334,9 +335,9 @@ class SQLAlchemySyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemySyncR
     ) -> ModelT:
         try:
             self.__database__.add(self.model_type, data)
-        except KeyError as exc:
+        except _DuplicateStoreKeyError as exc:
             msg = "Item already exist in collection"
-            raise IntegrityError(msg) from exc
+            raise DuplicateKeyError(msg) from exc
         return data
 
     def add_many(
