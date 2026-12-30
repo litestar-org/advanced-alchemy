@@ -351,11 +351,6 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
             await self.add(obj)  # pyright: ignore[reportCallIssue]
         return data
 
-    def _update_and_relink(self, data: ModelT) -> ModelT:
-        updated = self.__collection__().update(data)
-        self.__database__.relink_relationships(updated)
-        return updated
-
     async def update(
         self,
         data: ModelT,
@@ -566,6 +561,11 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
             alternative="get_many",
         )
         return await self.get_many(*filters, **kwargs)
+
+    def _update_and_relink(self, data: ModelT) -> ModelT:
+        updated = self.__collection__().update(data)
+        self.__database__.relink_relationships(updated)
+        return updated
 
     def _get_store_key(self, pk_value: PrimaryKeyType) -> str:
         """Generate a store key from a primary key value.

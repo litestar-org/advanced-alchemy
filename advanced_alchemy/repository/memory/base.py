@@ -12,7 +12,15 @@ from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.exc import InvalidRequestError, NoInspectionAvailable
-from sqlalchemy.orm import MANYTOONE, InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
+from sqlalchemy.orm import (
+    MANYTOONE,
+    ONETOMANY,
+    InstrumentedAttribute,
+    RelationshipProperty,
+    Session,
+    class_mapper,
+    object_mapper,
+)
 from sqlalchemy.orm.exc import UnmappedClassError
 from sqlalchemy.sql import operators as sql_op
 from sqlalchemy.sql.elements import (
@@ -322,6 +330,22 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 return ()
         return tuple(attrs)
 
+    @staticmethod
+    def _many_to_one_sync_attrs(
+        mapper: "Mapper[Any]",
+        relationship: RelationshipProperty[Any],
+    ) -> tuple[str, ...]:
+        if relationship.direction is not MANYTOONE or relationship.uselist:
+            return ()
+        pairs = relationship.synchronize_pairs or ()
+        attrs: list[str] = []
+        for _remote_col, local_col in pairs:
+            try:
+                attrs.append(mapper.get_property_by_column(local_col).key)
+            except InvalidRequestError:
+                return ()
+        return tuple(attrs)
+
     @classmethod
     def sync_relationship_snapshot(cls, obj: Any) -> None:
         """Record the persisted many-to-one FK and relationship state on ``obj``.
@@ -459,12 +483,13 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
             relationship = mapper.relationships.get(rel_key)
             if relationship is None or relationship.viewonly:
                 continue
-            fk_attrs = self._many_to_one_local_attrs(mapper, relationship)
-            if not fk_attrs or any(attr in pending_columns for attr in fk_attrs):
+            join_attrs = self._many_to_one_local_attrs(mapper, relationship)
+            sync_attrs = self._many_to_one_sync_attrs(mapper, relationship)
+            if not sync_attrs or any(attr in pending_columns for attr in join_attrs):
                 continue
-            if not any(getattr(existing, attr, None) is not None for attr in fk_attrs):
+            if not any(getattr(existing, attr, None) is not None for attr in sync_attrs):
                 continue
-            if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, fk_attrs)) is not None:
+            if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, sync_attrs)) is not None:
                 msg = f"Column '{non_nullable_attr}' on {existing.__class__.__name__} cannot be None"
                 raise IntegrityError(msg)
 
@@ -508,19 +533,16 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
             if fk_changed and not rel_changed:
                 if curr_rel is not None:
                     setattr(existing, relationship.key, None)
-            elif (
-                not relationship.viewonly
-                and rel_changed
-                and curr_rel is None
-                and not fk_changed
-                and any(val is not None for val in curr_fk)
-            ):
-                if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, fk_attrs)) is not None:
+            elif not relationship.viewonly and rel_changed and curr_rel is None and not fk_changed:
+                sync_attrs = self._many_to_one_sync_attrs(mapper, relationship)
+                if not sync_attrs or not any(getattr(existing, attr, None) is not None for attr in sync_attrs):
+                    continue
+                if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, sync_attrs)) is not None:
                     if prev_rel is not None:
                         setattr(existing, relationship.key, prev_rel)
                     msg = f"Column '{non_nullable_attr}' on {existing.__class__.__name__} cannot be None"
                     raise IntegrityError(msg)
-                for attr in fk_attrs:
+                for attr in sync_attrs:
                     setattr(existing, attr, None)
 
     def _unlink_stale_many_to_one_relationships(
@@ -550,57 +572,73 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 setattr(existing, relationship.key, None)
 
     def _update_relationship(self, data: ModelT, ref: ModelT) -> None:  # pragma: no cover
-        """Set relationship data fields targeting ref class to ref.
+        """Set unset scalar relationships on ``data`` targeting ``ref``'s class to ``ref``.
 
         Args:
-            data: Model instance on which to update relationships
-            ref: Target model instance to set on data relationships
+            data: Model instance on which to update relationships.
+            ref: Target model instance to set on ``data`` relationships.
         """
         ref_mapper = object_mapper(ref)
         data_mapper = object_mapper(data)
         for relationship in data_mapper.relationships:
-            local = next(iter(relationship.local_columns))
-            remote = next(iter(relationship.remote_side))
-            if not local.key or not remote.key:
-                msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
-                raise AdvancedAlchemyError(msg)
-            local_attr = data_mapper.get_property_by_column(local).key
-            remote_attr = (
-                relationship.mapper.get_property_by_column(remote).key if relationship.secondary is None else remote.key
-            )
-            value = getattr(data, relationship.key)
-            if not value and relationship.mapper.class_ is ref_mapper.class_:
-                if relationship.uselist:
-                    for elem in value:
-                        if local_value := getattr(data, local_attr):
-                            setattr(elem, remote_attr, local_value)
-                else:
-                    setattr(data, relationship.key, ref)
+            if (
+                relationship.uselist
+                or relationship.viewonly
+                or relationship.secondary is not None
+                or relationship.lazy in {"write_only", "dynamic"}
+            ):
+                continue
+            if data.__dict__.get(relationship.key) is None and relationship.mapper.class_ is ref_mapper.class_:
+                setattr(data, relationship.key, ref)
 
     @staticmethod
     def _resolve_relationship_attr_pairs(
         ref_mapper: "Mapper[Any]",
         relationship: RelationshipProperty[Any],
     ) -> list[tuple[str, str]]:
-        pairs = relationship.local_remote_pairs or ()
+        pairs = relationship.synchronize_pairs or ()
         attr_pairs: list[tuple[str, str]] = []
-        for local, remote in pairs:
-            if not local.key or not remote.key:
+        is_many_to_one = relationship.direction is MANYTOONE
+        for source_col, dest_col in pairs:
+            local_col, remote_col = (dest_col, source_col) if is_many_to_one else (source_col, dest_col)
+            if not local_col.key or not remote_col.key:
                 msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
                 raise AdvancedAlchemyError(msg)
             try:
-                local_attr = ref_mapper.get_property_by_column(local).key
-                remote_attr = relationship.mapper.get_property_by_column(remote).key
+                local_attr = ref_mapper.get_property_by_column(local_col).key
+                remote_attr = relationship.mapper.get_property_by_column(remote_col).key
             except InvalidRequestError:
                 return []
             attr_pairs.append((local_attr, remote_attr))
         return attr_pairs
 
+    def _sync_remote_child(self, child: Any, parent: ModelT, attr_pairs: list[tuple[str, str]]) -> bool:
+        child_prev_snapshot = self._get_relationship_snapshot(child)
+        fk_changed = False
+        for local_attr, remote_attr in attr_pairs:
+            if (local_value := getattr(parent, local_attr)) is not None and not compare_values(
+                getattr(child, remote_attr, MISSING),
+                local_value,
+            ):
+                setattr(child, remote_attr, local_value)
+                fk_changed = True
+        if fk_changed:
+            with contextlib.suppress(NoInspectionAvailable, UnmappedClassError):
+                self._unlink_stale_many_to_one_relationships(
+                    child,
+                    object_mapper(child),
+                    child_prev_snapshot,
+                    explicit_relationships=set(),
+                )
+        self._update_relationship(child, parent)
+        self.sync_relationship_snapshot(child)
+        return fk_changed
+
     def _update_fks(self, data: ModelT) -> None:  # pragma: no cover
         """Update foreign key fields according to their corresponding relationships.
 
         Args:
-            data: Instance to be updated
+            data: Instance to be updated.
         """
         ref_mapper = object_mapper(data)
         for relationship in ref_mapper.relationships:
@@ -618,11 +656,7 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 continue
             if relationship.uselist:
                 for elem in value:
-                    for local_attr, remote_attr in attr_pairs:
-                        if (local_value := getattr(data, local_attr)) is not None:
-                            setattr(elem, remote_attr, local_value)
-                    self._update_relationship(elem, data)
-                    self.sync_relationship_snapshot(elem)
+                    self._sync_remote_child(elem, data, attr_pairs)
                 if isinstance(value, list):
                     setattr(data, relationship.key, type(value)(set(value)))  # pyright: ignore[reportUnknownArgumentType]
             elif relationship.direction is MANYTOONE:
@@ -630,12 +664,8 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                     if (remote_value := getattr(value, remote_attr)) is not None:
                         setattr(data, local_attr, remote_value)
                 self._update_relationship(value, data)
-            else:
-                for local_attr, remote_attr in attr_pairs:
-                    if (local_value := getattr(data, local_attr)) is not None:
-                        setattr(value, remote_attr, local_value)
-                self._update_relationship(value, data)
-                self.sync_relationship_snapshot(value)
+            elif relationship.direction is ONETOMANY:
+                self._sync_remote_child(value, data, attr_pairs)
 
     def _set_defaults(self, data: ModelT) -> None:
         """Set fields with dynamic defaults.
@@ -686,13 +716,36 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
     def relink_relationships(self, data: ModelT) -> None:
         """Relink many-to-one relationships from foreign keys and refresh snapshot state.
 
+        Also refreshes loaded one-to-many child instances whose foreign keys may have changed
+        during a parent-side update.
+
         Args:
             data: The model instance to update.
         """
         try:
-            self._set_relationships_for_fks(data)
+            obj_mapper = object_mapper(data)
         except (NoInspectionAvailable, UnmappedClassError):
             return
+        visited: set[int] = {id(data)}
+        self._set_relationships_for_fks(data)
+        for relationship in obj_mapper.relationships:
+            if (
+                relationship.direction is not ONETOMANY
+                or relationship.viewonly
+                or relationship.secondary is not None
+                or relationship.lazy in {"write_only", "dynamic"}
+            ):
+                continue
+            value = data.__dict__.get(relationship.key)
+            if not value:
+                continue
+            children = value if relationship.uselist else (value,)
+            for child in children:
+                if child is None or id(child) in visited:
+                    continue
+                visited.add(id(child))
+                with contextlib.suppress(NoInspectionAvailable, UnmappedClassError):
+                    self._set_relationships_for_fks(child)
 
     def _set_relationships_for_fks(self, data: ModelT) -> None:
         """Set many-to-one relationships matching populated foreign keys on the instance.
