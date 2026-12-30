@@ -351,6 +351,11 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
             await self.add(obj)  # pyright: ignore[reportCallIssue]
         return data
 
+    def _update_and_relink(self, data: ModelT) -> ModelT:
+        updated = self.__collection__().update(data)
+        self.__database__.relink_relationships(updated)
+        return updated
+
     async def update(
         self,
         data: ModelT,
@@ -369,7 +374,7 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
     ) -> ModelT:
         pk_value = self.get_primary_key_value(data)
         self._find_or_raise_not_found(pk_value)
-        return self.__collection__().update(data)
+        return self._update_and_relink(data)
 
     async def update_many(
         self,
@@ -383,7 +388,7 @@ class SQLAlchemyAsyncMockRepository(ModelRepositoryMixin[ModelT], SQLAlchemyAsyn
         uniquify: Optional[bool] = None,
         bind_group: Optional[str] = None,
     ) -> List[ModelT]:
-        return [self.__collection__().update(obj) for obj in data if obj in self.__collection__()]
+        return [self._update_and_relink(obj) for obj in data if obj in self.__collection__()]
 
     async def delete(
         self,

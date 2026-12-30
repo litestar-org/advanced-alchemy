@@ -7,11 +7,22 @@ from typing import Any, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
-from sqlalchemy import Boolean, ColumnElement, Dialect, Integer, Select, create_engine, literal, select
+from sqlalchemy import (
+    Boolean,
+    ColumnElement,
+    Dialect,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    Select,
+    create_engine,
+    literal,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
-from advanced_alchemy.exceptions import MultipleResultsFoundError
+from advanced_alchemy.exceptions import IntegrityError, MultipleResultsFoundError
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
 from advanced_alchemy.repository._util import DEFAULT_ERROR_MESSAGE_TEMPLATES
 from advanced_alchemy.repository.memory import (
@@ -19,6 +30,7 @@ from advanced_alchemy.repository.memory import (
     SQLAlchemySyncMockRepository,
 )
 from advanced_alchemy.repository.memory.base import InMemoryFilterEvaluator, MockDialect
+from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService, SQLAlchemySyncRepositoryService
 
 
 def _make_async_session() -> AsyncSession:
@@ -306,3 +318,581 @@ def test_mock_repository_statement_initialization(
     unmapped_repo = UnmappedRepo(session=session_factory())
     assert isinstance(unmapped_repo.statement, Select)
     assert unmapped_repo.statement.get_final_froms() == []
+
+
+@pytest.fixture
+def clear_mock_databases() -> Iterator[None]:
+    SQLAlchemyAsyncMockRepository.__database_clear__()
+    SQLAlchemySyncMockRepository.__database_clear__()
+    yield
+    SQLAlchemyAsyncMockRepository.__database_clear__()
+    SQLAlchemySyncMockRepository.__database_clear__()
+
+
+async def _call_repo(repo: Any, method: str, *args: Any, is_async: bool, **kwargs: Any) -> Any:
+    result = getattr(repo, method)(*args, **kwargs)
+    if is_async:
+        return await result
+    return result
+
+
+def _make_mock_repo(model_type: type[Any], *, is_async: bool) -> Any:
+    if is_async:
+        return SQLAlchemyAsyncMockRepository(session=_make_async_session(), model_type=model_type)
+    return SQLAlchemySyncMockRepository(session=_make_sync_session(), model_type=model_type)
+
+
+def _make_mock_service(model_type: type[Any], *, is_async: bool) -> Any:
+    if is_async:
+        async_repo_cls: Any = type("AsyncMockModelRepo", (SQLAlchemyAsyncMockRepository,), {"model_type": model_type})
+
+        class AsyncService(SQLAlchemyAsyncRepositoryService[Any, Any]):
+            repository_type = async_repo_cls
+
+        return AsyncService(session=_make_async_session())
+
+    sync_repo_cls: Any = type("SyncMockModelRepo", (SQLAlchemySyncMockRepository,), {"model_type": model_type})
+
+    class SyncService(SQLAlchemySyncRepositoryService[Any, Any]):
+        repository_type = sync_repo_cls
+
+    return SyncService(session=_make_sync_session())
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_update_foreign_key_across_operations(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "fk_update_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "fk_update_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(default="child")
+        parent_id: Mapped[int] = mapped_column(ForeignKey("fk_update_parents.id"))
+        parent: Mapped[Parent] = relationship(back_populates="children")
+
+    parents = _make_mock_repo(Parent, is_async=is_async)
+    children = _make_mock_repo(Child, is_async=is_async)
+    child_service = _make_mock_service(Child, is_async=is_async)
+
+    parent_1 = Parent(id=1)
+    parent_2 = Parent(id=2)
+    parent_3 = Parent(id=3)
+    await _call_repo(parents, "add_many", [parent_1, parent_2, parent_3], is_async=is_async)
+    child_10 = await _call_repo(children, "add", Child(id=10, parent_id=1), is_async=is_async)
+    child_20 = await _call_repo(children, "add", Child(id=20, parent_id=1), is_async=is_async)
+    assert child_10.parent is parent_1
+    assert parent_1.children == [child_10, child_20]
+
+    # Verify update() switches foreign key and parent relationship
+    updated = await _call_repo(children, "update", Child(id=10, parent_id=2), is_async=is_async)
+    assert updated.parent_id == 2
+    assert updated.parent is parent_2
+    assert parent_1.children == [child_20]
+    assert parent_2.children == [child_10]
+
+    # Verify update_many() switches foreign keys across multiple records
+    updated_many = await _call_repo(
+        children,
+        "update_many",
+        [Child(id=10, parent_id=3), Child(id=20, parent_id=2)],
+        is_async=is_async,
+    )
+    assert [(item.id, item.parent_id, item.parent) for item in updated_many] == [
+        (10, 3, parent_3),
+        (20, 2, parent_2),
+    ]
+    assert parent_1.children == []
+    assert parent_2.children == [child_20]
+    assert parent_3.children == [child_10]
+
+    # Verify upsert() and upsert_many() relink updated foreign keys
+    upserted = await _call_repo(children, "upsert", Child(id=10, parent_id=1), is_async=is_async)
+    assert upserted.parent_id == 1
+    assert upserted.parent is parent_1
+
+    upserted_many = await _call_repo(
+        children,
+        "upsert_many",
+        [Child(id=10, parent_id=2), Child(id=30, parent_id=3)],
+        is_async=is_async,
+    )
+    assert upserted_many[0].parent_id == 2
+    assert upserted_many[0].parent is parent_2
+    assert upserted_many[1].parent_id == 3
+    assert upserted_many[1].parent is parent_3
+
+    # service.update() with dict payload and item_id
+    svc_updated = await _call_repo(child_service, "update", {"parent_id": 1}, item_id=10, is_async=is_async)
+    assert svc_updated.parent_id == 1
+    assert svc_updated.parent is parent_1
+    assert parent_1.children == [child_10]
+    assert parent_2.children == [child_20]
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_update_foreign_key_in_place_and_get_and_update(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "inplace_fk_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "inplace_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[int] = mapped_column(ForeignKey("inplace_fk_parents.id"))
+        parent: Mapped[Parent] = relationship(back_populates="children")
+
+    parents = _make_mock_repo(Parent, is_async=is_async)
+    children = _make_mock_repo(Child, is_async=is_async)
+
+    parent_1 = Parent(id=1)
+    parent_2 = Parent(id=2)
+    await _call_repo(parents, "add_many", [parent_1, parent_2], is_async=is_async)
+    child = await _call_repo(children, "add", Child(id=10, parent_id=1), is_async=is_async)
+
+    # In-place FK edit (obj is existing)
+    child.parent_id = 2
+    updated = await _call_repo(children, "update", child, is_async=is_async)
+    assert updated is child
+    assert updated.parent_id == 2
+    assert updated.parent is parent_2
+    assert parent_1.children == []
+    assert parent_2.children == [child]
+
+    # In-place relationship edit (obj is existing)
+    child.parent = parent_1
+    updated = await _call_repo(children, "update", child, is_async=is_async)
+    assert updated.parent_id == 1
+    assert updated.parent is parent_1
+    assert parent_1.children == [child]
+    assert parent_2.children == []
+
+    # Verify get_and_update() handles in-place FK change
+    found, was_updated = await _call_repo(
+        children,
+        "get_and_update",
+        match_fields=["id"],
+        id=10,
+        parent_id=2,
+        is_async=is_async,
+    )
+    assert was_updated is True
+    assert found.parent_id == 2
+    assert found.parent is parent_2
+
+    # Verify get_or_upsert() handles in-place FK change
+    found, created = await _call_repo(
+        children,
+        "get_or_upsert",
+        match_fields=["id"],
+        id=10,
+        parent_id=1,
+        is_async=is_async,
+    )
+    assert created is False
+    assert found.parent_id == 1
+    assert found.parent is parent_1
+
+    # Parent-side collection update followed by child in-place FK update
+    await _call_repo(parents, "update", Parent(id=2, children=[child]), is_async=is_async)
+    assert child.parent_id == 2
+    assert child.parent is parent_2
+
+    child.parent_id = 1
+    updated = await _call_repo(children, "update", child, is_async=is_async)
+    assert updated.parent_id == 1
+    assert updated.parent is parent_1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_update_nullable_and_non_nullable_fk_and_relationship(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "nullable_fk_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        nullable_children: Mapped[list[NullableChild]] = relationship(back_populates="parent")
+        default_children: Mapped[list[DefaultFkChild]] = relationship(back_populates="parent")
+        required_children: Mapped[list[RequiredChild]] = relationship(back_populates="parent")
+
+    class NullableChild(Base):
+        __tablename__ = "nullable_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("nullable_fk_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="nullable_children")
+
+    class DefaultFkChild(Base):
+        __tablename__ = "default_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(
+            ForeignKey("nullable_fk_parents.id"),
+            default=1,
+            nullable=True,
+        )
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="default_children")
+
+    class RequiredChild(Base):
+        __tablename__ = "required_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        name: Mapped[str] = mapped_column(default="orig")
+        parent_id: Mapped[int] = mapped_column(ForeignKey("nullable_fk_parents.id"), nullable=False)
+        parent: Mapped[Parent] = relationship(back_populates="required_children")
+
+    class RequiredDefaultChild(Base):
+        __tablename__ = "required_default_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[int] = mapped_column(ForeignKey("nullable_fk_parents.id"), default=1, nullable=False)
+        parent: Mapped[Parent] = relationship()
+
+    class SharedPkProfile(Base):
+        __tablename__ = "shared_pk_profiles"
+
+        parent_id: Mapped[int] = mapped_column(ForeignKey("nullable_fk_parents.id"), primary_key=True)
+        bio: Mapped[str] = mapped_column(default="orig")
+        parent: Mapped[Parent] = relationship()
+
+    parents = _make_mock_repo(Parent, is_async=is_async)
+    nullable_repo = _make_mock_repo(NullableChild, is_async=is_async)
+    default_repo = _make_mock_repo(DefaultFkChild, is_async=is_async)
+    default_service = _make_mock_service(DefaultFkChild, is_async=is_async)
+    required_repo = _make_mock_repo(RequiredChild, is_async=is_async)
+    required_default_repo = _make_mock_repo(RequiredDefaultChild, is_async=is_async)
+    profile_repo = _make_mock_repo(SharedPkProfile, is_async=is_async)
+
+    parent_1 = await _call_repo(parents, "add", Parent(id=1), is_async=is_async)
+
+    # Clear nullable FK via transient instance
+    child_1 = await _call_repo(nullable_repo, "add", NullableChild(id=10, parent_id=1), is_async=is_async)
+    assert child_1.parent is parent_1
+    cleared = await _call_repo(nullable_repo, "update", NullableChild(id=10, parent_id=None), is_async=is_async)
+    assert cleared.parent_id is None
+    assert cleared.parent is None
+    assert parent_1.nullable_children == []
+
+    # Re-link and clear nullable FK in place
+    await _call_repo(nullable_repo, "update", NullableChild(id=10, parent_id=1), is_async=is_async)
+    assert child_1.parent is parent_1
+    child_1.parent_id = None
+    cleared = await _call_repo(nullable_repo, "update", child_1, is_async=is_async)
+    assert cleared.parent_id is None
+    assert cleared.parent is None
+
+    # Clear nullable relationship via transient instance and in place (must not restore old parent)
+    await _call_repo(nullable_repo, "update", NullableChild(id=10, parent_id=1), is_async=is_async)
+    cleared = await _call_repo(nullable_repo, "update", NullableChild(id=10, parent=None), is_async=is_async)
+    assert cleared.parent is None
+    assert cleared.parent_id is None
+
+    await _call_repo(nullable_repo, "update", NullableChild(id=10, parent_id=1), is_async=is_async)
+    child_1.parent = None
+    cleared = await _call_repo(nullable_repo, "update", child_1, is_async=is_async)
+    assert cleared.parent is None
+    assert cleared.parent_id is None
+
+    # Nullable FK with column default: raw repo.update ignores None, service.update clears to None
+    default_child = await _call_repo(default_repo, "add", DefaultFkChild(id=20, parent_id=1), is_async=is_async)
+    assert default_child.parent_id == 1
+    assert default_child.parent is parent_1
+
+    unchanged = await _call_repo(default_repo, "update", DefaultFkChild(id=20, parent_id=None), is_async=is_async)
+    assert unchanged.parent_id == 1
+    assert unchanged.parent is parent_1
+
+    svc_cleared = await _call_repo(default_service, "update", {"parent_id": None}, item_id=20, is_async=is_async)
+    assert svc_cleared.parent_id is None
+    assert svc_cleared.parent is None
+
+    # Non-nullable FK/relationship clearing raises IntegrityError without corrupting stored state
+    req_child = await _call_repo(
+        required_repo, "add", RequiredChild(id=30, name="orig", parent_id=1), is_async=is_async
+    )
+    with pytest.raises(IntegrityError):
+        await _call_repo(required_repo, "update", RequiredChild(id=30, parent_id=None), is_async=is_async)  # type: ignore[arg-type]
+    assert req_child.parent_id == 1
+    assert req_child.parent is parent_1
+
+    with pytest.raises(IntegrityError):
+        await _call_repo(
+            required_repo,
+            "update",
+            RequiredChild(id=30, name="mutated", parent=None),  # type: ignore[arg-type]
+            is_async=is_async,
+        )
+    assert req_child.name == "orig"
+    assert req_child.parent_id == 1
+    assert req_child.parent is parent_1
+
+    req_child.parent = None  # type: ignore[assignment]
+    with pytest.raises(IntegrityError):
+        await _call_repo(required_repo, "update", req_child, is_async=is_async)
+    assert req_child.parent_id == 1
+    assert req_child.parent is parent_1
+
+    # In-place None on a non-nullable FK with a column default must still raise IntegrityError
+    req_default = await _call_repo(
+        required_default_repo, "add", RequiredDefaultChild(id=31, parent_id=1), is_async=is_async
+    )
+    req_default.parent_id = None  # type: ignore[assignment]
+    with pytest.raises(IntegrityError):
+        await _call_repo(required_default_repo, "update", req_default, is_async=is_async)
+    assert req_default.parent is parent_1
+
+    # Clearing a relationship backed by a PK column must raise IntegrityError without blanking PK
+    profile = await _call_repo(profile_repo, "add", SharedPkProfile(parent_id=1, bio="orig"), is_async=is_async)
+    assert profile.parent is parent_1
+    with pytest.raises(IntegrityError):
+        await _call_repo(
+            profile_repo,
+            "update",
+            SharedPkProfile(parent_id=1, bio="mutated", parent=None),  # type: ignore[arg-type]
+            is_async=is_async,
+        )
+    assert profile.parent_id == 1
+    assert profile.bio == "orig"
+    assert profile.parent is parent_1
+
+    profile.parent = None  # type: ignore[assignment]
+    with pytest.raises(IntegrityError):
+        await _call_repo(profile_repo, "update", profile, is_async=is_async)
+    assert profile.parent_id == 1
+    assert profile.parent is parent_1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_update_fk_edge_cases(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "edge_fk_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        children: Mapped[list[Child]] = relationship(back_populates="parent")
+
+    class Child(Base):
+        __tablename__ = "edge_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_fk: Mapped[int] = mapped_column("parent_col_id", ForeignKey("edge_fk_parents.id"))
+        parent: Mapped[Optional[Parent]] = relationship(back_populates="children", lazy="raise")
+        parent_readonly: Mapped[Optional[Parent]] = relationship(viewonly=True)
+
+    class Node(Base):
+        __tablename__ = "edge_self_nodes"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("edge_self_nodes.id"), nullable=True)
+        parent: Mapped[Optional[Node]] = relationship(remote_side="Node.id")
+
+    class TenantParent(Base):
+        __tablename__ = "edge_comp_parents"
+
+        tenant_id: Mapped[int] = mapped_column(primary_key=True)
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class TenantChild(Base):
+        __tablename__ = "edge_comp_children"
+        __table_args__ = (
+            ForeignKeyConstraint(
+                ["tenant_id", "parent_id"],
+                ["edge_comp_parents.tenant_id", "edge_comp_parents.id"],
+            ),
+        )
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        tenant_id: Mapped[int]
+        parent_id: Mapped[int]
+        parent: Mapped[Optional[TenantParent]] = relationship()
+
+    class BaseOwner(Base):
+        __tablename__ = "edge_poly_base_owners"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        kind: Mapped[str]
+        __mapper_args__ = {"polymorphic_identity": "base", "polymorphic_on": "kind"}
+
+    class SubOwner(BaseOwner):
+        __tablename__ = "edge_poly_sub_owners"
+
+        id: Mapped[int] = mapped_column(ForeignKey("edge_poly_base_owners.id"), primary_key=True)
+        __mapper_args__ = {"polymorphic_identity": "sub"}
+
+    class SubOwnedItem(Base):
+        __tablename__ = "edge_poly_sub_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        owner_id: Mapped[int] = mapped_column(ForeignKey("edge_poly_sub_owners.id"))
+        owner: Mapped[Optional[SubOwner]] = relationship()
+
+    parents = _make_mock_repo(Parent, is_async=is_async)
+    children = _make_mock_repo(Child, is_async=is_async)
+
+    parent_0 = Parent(id=0)
+    parent_1 = Parent(id=1)
+    parent_2 = Parent(id=2)
+    await _call_repo(parents, "add_many", [parent_0, parent_1, parent_2], is_async=is_async)
+
+    child = await _call_repo(children, "add", Child(id=10, parent_fk=1), is_async=is_async)
+    assert child.parent is parent_1
+    assert child.parent_readonly is parent_1
+
+    # Missing target parent in store unlinks stale parent and preserves new FK
+    updated = await _call_repo(children, "update", Child(id=10, parent_fk=999), is_async=is_async)
+    assert updated.parent_fk == 999
+    assert updated.parent is None
+    assert updated.parent_readonly is None
+    assert parent_1.children == []
+
+    # Falsy integer PK (0) relinks properly via FK and via relationship
+    updated = await _call_repo(children, "update", Child(id=10, parent_fk=0), is_async=is_async)
+    assert updated.parent_fk == 0
+    assert updated.parent is parent_0
+    assert updated.parent_readonly is parent_0
+    assert parent_0.children == [child]
+
+    # Transient update carrying unchanged stale parent alongside new FK switches to the new FK
+    updated = await _call_repo(children, "update", Child(id=10, parent_fk=1, parent=parent_0), is_async=is_async)
+    assert updated.parent_fk == 1
+    assert updated.parent is parent_1
+    assert updated.parent_readonly is parent_1
+    assert parent_0.children == []
+    assert parent_1.children == [child]
+
+    # Transient update with relationship must not leak transient instance into parent_2.children
+    transient = Child(id=10, parent=parent_2)
+    updated = await _call_repo(children, "update", transient, is_async=is_async)
+    assert updated is child
+    assert updated.parent_fk == 2
+    assert updated.parent is parent_2
+    assert updated.parent_readonly is parent_2
+    assert parent_2.children == [child]
+    assert transient not in parent_2.children
+
+    # Falsy integer PK (0) also syncs FK when updated via relationship
+    updated = await _call_repo(children, "update", Child(id=10, parent=parent_0), is_async=is_async)
+    assert updated.parent_fk == 0
+    assert updated.parent is parent_0
+    assert updated.parent_readonly is parent_0
+
+    # Self-referential FK update and clear
+    nodes = _make_mock_repo(Node, is_async=is_async)
+    node_1 = await _call_repo(nodes, "add", Node(id=1), is_async=is_async)
+    node_2 = await _call_repo(nodes, "add", Node(id=2), is_async=is_async)
+    node_3 = await _call_repo(nodes, "add", Node(id=3, parent_id=1), is_async=is_async)
+    assert node_3.parent is node_1
+    await _call_repo(nodes, "update", Node(id=3, parent_id=2), is_async=is_async)
+    assert node_3.parent_id == 2
+    assert node_3.parent is node_2
+    await _call_repo(nodes, "update", Node(id=3, parent_id=None), is_async=is_async)
+    assert node_3.parent_id is None
+    assert node_3.parent is None
+
+    # Composite FK update
+    comp_parents = _make_mock_repo(TenantParent, is_async=is_async)
+    comp_children = _make_mock_repo(TenantChild, is_async=is_async)
+    tp_1 = await _call_repo(comp_parents, "add", TenantParent(tenant_id=1, id=100), is_async=is_async)
+    tp_2 = await _call_repo(comp_parents, "add", TenantParent(tenant_id=1, id=200), is_async=is_async)
+    tc = await _call_repo(comp_children, "add", TenantChild(id=1, tenant_id=1, parent_id=100), is_async=is_async)
+    assert tc.parent is tp_1
+
+    updated_tc = await _call_repo(
+        comp_children,
+        "update",
+        TenantChild(id=1, tenant_id=1, parent_id=200),
+        is_async=is_async,
+    )
+    assert updated_tc.parent_id == 200
+    assert updated_tc.parent is tp_2
+
+    # Joined-table polymorphic subclass PK FK links on add() and relinks on update()
+    sub_owners = _make_mock_repo(SubOwner, is_async=is_async)
+    sub_items = _make_mock_repo(SubOwnedItem, is_async=is_async)
+    sub_1 = await _call_repo(sub_owners, "add", SubOwner(id=1), is_async=is_async)
+    sub_2 = await _call_repo(sub_owners, "add", SubOwner(id=2), is_async=is_async)
+    sub_item = await _call_repo(sub_items, "add", SubOwnedItem(id=10, owner_id=1), is_async=is_async)
+    assert sub_item.owner is sub_1
+
+    updated_sub_item = await _call_repo(sub_items, "update", SubOwnedItem(id=10, owner_id=2), is_async=is_async)
+    assert updated_sub_item.owner_id == 2
+    assert updated_sub_item.owner is sub_2
+
+
+def test_sync_mock_update_fk_matches_sqlite_parity(clear_mock_databases: None) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    class Parent(Base):
+        __tablename__ = "parity_fk_parents"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class Child(Base):
+        __tablename__ = "parity_fk_children"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("parity_fk_parents.id"), nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship()
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            sql_parents = SQLAlchemySyncRepository(session=session, model_type=Parent)
+            sql_children = SQLAlchemySyncRepository(session=session, model_type=Child)
+            mock_parents = SQLAlchemySyncMockRepository(session=_make_sync_session(), model_type=Parent)
+            mock_children = SQLAlchemySyncMockRepository(session=_make_sync_session(), model_type=Child)
+
+            for p_repo, c_repo in ((sql_parents, sql_children), (mock_parents, mock_children)):
+                p_repo.add_many([Parent(id=1), Parent(id=2)])
+                c_repo.add(Child(id=10, parent_id=1))
+
+            sql_u1 = sql_children.update(Child(id=10, parent_id=2))
+            mock_u1 = mock_children.update(Child(id=10, parent_id=2))
+            assert (mock_u1.parent_id, mock_u1.parent.id if mock_u1.parent else None) == (
+                sql_u1.parent_id,
+                sql_u1.parent.id if sql_u1.parent else None,
+            )
+
+            sql_u2 = sql_children.update(Child(id=10, parent=None))
+            mock_u2 = mock_children.update(Child(id=10, parent=None))
+            assert (mock_u2.parent_id, mock_u2.parent) == (sql_u2.parent_id, sql_u2.parent)
+
+            sql_u3 = sql_children.update(Child(id=10, parent_id=1))
+            mock_u3 = mock_children.update(Child(id=10, parent_id=1))
+            assert (mock_u3.parent_id, mock_u3.parent.id if mock_u3.parent else None) == (
+                sql_u3.parent_id,
+                sql_u3.parent.id if sql_u3.parent else None,
+            )
+    finally:
+        engine.dispose()

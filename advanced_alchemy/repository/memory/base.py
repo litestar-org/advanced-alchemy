@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, 
 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
-from sqlalchemy.exc import NoInspectionAvailable
-from sqlalchemy.orm import InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
+from sqlalchemy.exc import InvalidRequestError, NoInspectionAvailable
+from sqlalchemy.orm import MANYTOONE, InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
 from sqlalchemy.orm.exc import UnmappedClassError
 from sqlalchemy.sql import operators as sql_op
 from sqlalchemy.sql.elements import (
@@ -56,6 +56,7 @@ from advanced_alchemy.repository._util import (
     column_has_defaults,
     compare_values,
     get_primary_key_info,
+    snapshot_and_detach_relationships,
     was_attribute_set,
 )
 from advanced_alchemy.repository.typing import (
@@ -72,6 +73,8 @@ if TYPE_CHECKING:
 CollectionT = TypeVar("CollectionT")
 T = TypeVar("T")
 AnyObject = TypeVar("AnyObject", bound="Any")
+
+_MOCK_M2O_SNAPSHOT_KEY = "_aa_mock_m2o_snapshot"
 
 
 class _NotSet:
@@ -227,12 +230,9 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
             if was_attribute_set(data, mapper, field_name):
                 res.append(field_name)
         for relationship in mapper.mapper.relationships:
-            if relationship.viewonly or relationship.lazy in {
-                "write_only",
-                "dynamic",
-                "raise",
-                "raise_on_sql",
-            }:
+            if relationship.viewonly or relationship.lazy in {"write_only", "dynamic"}:
+                continue
+            if relationship.lazy in {"raise", "raise_on_sql"} and relationship.key not in data.__dict__:
                 continue
             if was_attribute_set(data, mapper, relationship.key):
                 res.append(relationship.key)
@@ -259,27 +259,295 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
     def add(self, obj: ModelT) -> ModelT:
         self._set_defaults(obj)
         self._update_fks(obj)
-        return super().add(obj)
+        added = super().add(obj)
+        self.sync_relationship_snapshot(added)
+        return added
 
     def update(self, obj: ModelT) -> ModelT:
         existing = self.get(self.key(obj))
+        prev_snapshot = self._get_relationship_snapshot(existing)
         mapper = object_mapper(existing)
         explicit_none = allows_explicit_none_update(inspect(obj, raiseerr=False))
-        for attr in self.changed_attrs(obj):
-            new_value = getattr(obj, attr, MISSING)
-            existing_value = getattr(existing, attr, MISSING)
-            if new_value is None:
-                prop: Any = mapper.attrs.get(attr)
-                prop_columns: list[Column[Any]] = list(getattr(prop, "columns", ()))
-                if prop_columns and not explicit_none and column_has_defaults(prop_columns[0]):
+
+        applied_columns: set[str]
+        explicit_relationships: set[str]
+        if obj is not existing:
+            applied_columns, explicit_relationships = self._apply_external_updates(
+                obj,
+                existing,
+                mapper,
+                explicit_none=explicit_none,
+            )
+        else:
+            applied_columns = set()
+            explicit_relationships = set()
+            for attr in self.changed_attrs(obj):
+                if attr in mapper.relationships:
                     continue
-                if any(not col.nullable and not col.primary_key for col in prop_columns):
-                    msg = f"Column '{attr}' on {existing.__class__.__name__} cannot be None"
-                    raise IntegrityError(msg)
-            if new_value is not MISSING and not compare_values(existing_value, new_value):
-                setattr(existing, attr, new_value)
+                if getattr(obj, attr, MISSING) is None:
+                    self._validate_none_column(existing, mapper, attr, explicit_none=True)
+
+        self._reconcile_many_to_one_relationships(
+            existing,
+            mapper,
+            prev_snapshot,
+            is_same_instance=(obj is existing),
+            applied_columns=applied_columns,
+            explicit_relationships=explicit_relationships,
+        )
         self._update_fks(existing)
-        return super().update(existing)
+        self._unlink_stale_many_to_one_relationships(
+            existing,
+            mapper,
+            prev_snapshot,
+            explicit_relationships=explicit_relationships,
+        )
+        updated = super().update(existing)
+        self.sync_relationship_snapshot(updated)
+        return updated
+
+    @staticmethod
+    def _many_to_one_local_attrs(
+        mapper: "Mapper[Any]",
+        relationship: RelationshipProperty[Any],
+    ) -> tuple[str, ...]:
+        if relationship.direction is not MANYTOONE or relationship.uselist:
+            return ()
+        pairs = relationship.local_remote_pairs or ()
+        attrs: list[str] = []
+        for local_col, _remote_col in pairs:
+            try:
+                attrs.append(mapper.get_property_by_column(local_col).key)
+            except InvalidRequestError:
+                return ()
+        return tuple(attrs)
+
+    @classmethod
+    def sync_relationship_snapshot(cls, obj: Any) -> None:
+        """Record the persisted many-to-one FK and relationship state on ``obj``.
+
+        Args:
+            obj: Stored model instance whose many-to-one state should be snapshotted.
+        """
+        try:
+            state: Any = inspect(obj, raiseerr=False)
+        except (NoInspectionAvailable, TypeError, ValueError):
+            return
+        mapper: Optional[Mapper[Any]] = getattr(state, "mapper", None)
+        if state is None or mapper is None or not hasattr(state, "info"):
+            return
+        snapshot: dict[str, tuple[tuple[Any, ...], Any]] = {}
+        for relationship in mapper.relationships:
+            fk_attrs = cls._many_to_one_local_attrs(mapper, relationship)
+            if not fk_attrs:
+                continue
+            fk_values = tuple(getattr(obj, attr, None) for attr in fk_attrs)
+            rel_value = obj.__dict__.get(relationship.key)
+            snapshot[relationship.key] = (fk_values, rel_value)
+        state.info[_MOCK_M2O_SNAPSHOT_KEY] = snapshot
+
+    @staticmethod
+    def _get_relationship_snapshot(obj: ModelT) -> dict[str, tuple[tuple[Any, ...], Any]]:
+        try:
+            state: Any = inspect(obj, raiseerr=False)
+        except (NoInspectionAvailable, TypeError, ValueError):
+            return {}
+        info: Any = getattr(state, "info", None)
+        if not isinstance(info, Mapping):
+            return {}
+        raw = cast("Mapping[str, Any]", info).get(_MOCK_M2O_SNAPSHOT_KEY)
+        if isinstance(raw, dict):
+            return cast("dict[str, tuple[tuple[Any, ...], Any]]", raw)
+        return {}
+
+    @staticmethod
+    def _validate_none_column(
+        existing: ModelT,
+        mapper: "Mapper[Any]",
+        attr: str,
+        *,
+        explicit_none: bool,
+    ) -> bool:
+        prop: Any = mapper.attrs.get(attr)
+        prop_columns: list[Column[Any]] = list(getattr(prop, "columns", ()))
+        if prop_columns and not explicit_none and column_has_defaults(prop_columns[0]):
+            return False
+        if any(not col.nullable and not col.primary_key for col in prop_columns):
+            msg = f"Column '{attr}' on {existing.__class__.__name__} cannot be None"
+            raise IntegrityError(msg)
+        return True
+
+    def _apply_external_updates(
+        self,
+        obj: ModelT,
+        existing: ModelT,
+        mapper: "Mapper[Any]",
+        *,
+        explicit_none: bool,
+    ) -> tuple[set[str], set[str]]:
+        obj_state: Any = inspect(obj, raiseerr=False)
+        detached_relationships = snapshot_and_detach_relationships(obj, obj_state) if obj_state is not None else {}
+        applied_columns: set[str] = set()
+        explicit_relationships: set[str] = set()
+        pending_updates: list[tuple[str, Any, bool]] = []
+        pending_columns: set[str] = set()
+        cleared_relationships: set[str] = set()
+
+        for attr in self.changed_attrs(obj):
+            is_relationship = attr in mapper.relationships
+            new_value = detached_relationships[attr] if attr in detached_relationships else getattr(obj, attr, MISSING)
+            existing_value = existing.__dict__.get(attr) if is_relationship else getattr(existing, attr, MISSING)
+            if (
+                not is_relationship
+                and new_value is None
+                and not self._validate_none_column(
+                    existing,
+                    mapper,
+                    attr,
+                    explicit_none=explicit_none,
+                )
+            ):
+                continue
+            if is_relationship:
+                if new_value is None:
+                    explicit_relationships.add(attr)
+                    cleared_relationships.add(attr)
+                if new_value is not MISSING and new_value is not existing_value:
+                    explicit_relationships.add(attr)
+                    pending_updates.append((attr, new_value, True))
+            elif new_value is not MISSING and not compare_values(existing_value, new_value):
+                pending_updates.append((attr, new_value, False))
+                pending_columns.add(attr)
+
+        self._validate_cleared_many_to_one_fks(
+            existing,
+            mapper,
+            cleared_relationships=cleared_relationships,
+            pending_columns=pending_columns,
+        )
+
+        for attr, new_value, is_relationship in pending_updates:
+            setattr(existing, attr, new_value)
+            if not is_relationship:
+                applied_columns.add(attr)
+
+        return applied_columns, explicit_relationships
+
+    @staticmethod
+    def _first_non_nullable_fk_attr(
+        mapper: "Mapper[Any]",
+        fk_attrs: tuple[str, ...],
+    ) -> Optional[str]:
+        for attr in fk_attrs:
+            prop: Any = mapper.attrs.get(attr)
+            prop_columns: list[Column[Any]] = list(getattr(prop, "columns", ()))
+            if any(not col.nullable or col.primary_key for col in prop_columns):
+                return attr
+        return None
+
+    def _validate_cleared_many_to_one_fks(
+        self,
+        existing: ModelT,
+        mapper: "Mapper[Any]",
+        *,
+        cleared_relationships: set[str],
+        pending_columns: set[str],
+    ) -> None:
+        if not cleared_relationships:
+            return
+        for rel_key in cleared_relationships:
+            relationship = mapper.relationships.get(rel_key)
+            if relationship is None or relationship.viewonly:
+                continue
+            fk_attrs = self._many_to_one_local_attrs(mapper, relationship)
+            if not fk_attrs or any(attr in pending_columns for attr in fk_attrs):
+                continue
+            if not any(getattr(existing, attr, None) is not None for attr in fk_attrs):
+                continue
+            if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, fk_attrs)) is not None:
+                msg = f"Column '{non_nullable_attr}' on {existing.__class__.__name__} cannot be None"
+                raise IntegrityError(msg)
+
+    def _reconcile_many_to_one_relationships(
+        self,
+        existing: ModelT,
+        mapper: "Mapper[Any]",
+        prev_snapshot: Mapping[str, tuple[tuple[Any, ...], Any]],
+        *,
+        is_same_instance: bool,
+        applied_columns: set[str],
+        explicit_relationships: set[str],
+    ) -> None:
+        """Keep many-to-one relationships and foreign keys consistent before ``_update_fks``.
+
+        - When a foreign key changed without an explicit relationship update, unlink the stale
+          parent (including ``viewonly`` relationships) so ``_update_fks`` does not overwrite the new
+          foreign key and subsequent relinking refreshes the relationship.
+        - When a writable relationship was explicitly cleared to ``None`` without a foreign key
+          change, clear the nullable foreign key columns (or raise ``IntegrityError`` for
+          non-nullable or PK ones) so subsequent relinking does not restore the old parent.
+        """
+        for relationship in mapper.relationships:
+            fk_attrs = self._many_to_one_local_attrs(mapper, relationship)
+            if not fk_attrs:
+                continue
+            curr_fk = tuple(getattr(existing, attr, None) for attr in fk_attrs)
+            curr_rel = existing.__dict__.get(relationship.key)
+            prev_entry = prev_snapshot.get(relationship.key)
+            if is_same_instance:
+                if prev_entry is None:
+                    continue
+                prev_fk, prev_rel = prev_entry
+                fk_changed = any(not compare_values(old, new) for old, new in zip(prev_fk, curr_fk))
+                rel_changed = curr_rel is not prev_rel
+            else:
+                prev_rel = prev_entry[1] if prev_entry is not None else None
+                fk_changed = any(attr in applied_columns for attr in fk_attrs)
+                rel_changed = relationship.key in explicit_relationships
+
+            if fk_changed and not rel_changed:
+                if curr_rel is not None:
+                    setattr(existing, relationship.key, None)
+            elif (
+                not relationship.viewonly
+                and rel_changed
+                and curr_rel is None
+                and not fk_changed
+                and any(val is not None for val in curr_fk)
+            ):
+                if (non_nullable_attr := self._first_non_nullable_fk_attr(mapper, fk_attrs)) is not None:
+                    if prev_rel is not None:
+                        setattr(existing, relationship.key, prev_rel)
+                    msg = f"Column '{non_nullable_attr}' on {existing.__class__.__name__} cannot be None"
+                    raise IntegrityError(msg)
+                for attr in fk_attrs:
+                    setattr(existing, attr, None)
+
+    def _unlink_stale_many_to_one_relationships(
+        self,
+        existing: ModelT,
+        mapper: "Mapper[Any]",
+        prev_snapshot: Mapping[str, tuple[tuple[Any, ...], Any]],
+        *,
+        explicit_relationships: set[str],
+    ) -> None:
+        """Unlink untouched sibling many-to-one relationships whose backing FK changed."""
+        for relationship in mapper.relationships:
+            if relationship.key in explicit_relationships:
+                continue
+            prev_entry = prev_snapshot.get(relationship.key)
+            if prev_entry is None:
+                continue
+            fk_attrs = self._many_to_one_local_attrs(mapper, relationship)
+            if not fk_attrs:
+                continue
+            prev_fk, prev_rel = prev_entry
+            curr_rel = existing.__dict__.get(relationship.key)
+            if curr_rel is None or curr_rel is not prev_rel:
+                continue
+            curr_fk = tuple(getattr(existing, attr, None) for attr in fk_attrs)
+            if any(not compare_values(old, new) for old, new in zip(prev_fk, curr_fk)):
+                setattr(existing, relationship.key, None)
 
     def _update_relationship(self, data: ModelT, ref: ModelT) -> None:  # pragma: no cover
         """Set relationship data fields targeting ref class to ref.
@@ -309,6 +577,25 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                 else:
                     setattr(data, relationship.key, ref)
 
+    @staticmethod
+    def _resolve_relationship_attr_pairs(
+        ref_mapper: "Mapper[Any]",
+        relationship: RelationshipProperty[Any],
+    ) -> list[tuple[str, str]]:
+        pairs = relationship.local_remote_pairs or ()
+        attr_pairs: list[tuple[str, str]] = []
+        for local, remote in pairs:
+            if not local.key or not remote.key:
+                msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
+                raise AdvancedAlchemyError(msg)
+            try:
+                local_attr = ref_mapper.get_property_by_column(local).key
+                remote_attr = relationship.mapper.get_property_by_column(remote).key
+            except InvalidRequestError:
+                return []
+            attr_pairs.append((local_attr, remote_attr))
+        return attr_pairs
+
     def _update_fks(self, data: ModelT) -> None:  # pragma: no cover
         """Update foreign key fields according to their corresponding relationships.
 
@@ -317,29 +604,38 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
         """
         ref_mapper = object_mapper(data)
         for relationship in ref_mapper.relationships:
-            if value := getattr(data, relationship.key):
-                local = next(iter(relationship.local_columns))
-                remote = next(iter(relationship.remote_side))
-                if not local.key or not remote.key:
-                    msg = f"Cannot update relationship {relationship} for model {ref_mapper.class_}"
-                    raise AdvancedAlchemyError(msg)
-                local_attr = ref_mapper.get_property_by_column(local).key
-                remote_attr = (
-                    relationship.mapper.get_property_by_column(remote).key
-                    if relationship.secondary is None
-                    else remote.key
-                )
-                if relationship.uselist:
-                    for elem in value:
-                        if local_value := getattr(data, local_attr):
+            if (
+                relationship.viewonly
+                or relationship.secondary is not None
+                or relationship.lazy in {"write_only", "dynamic"}
+            ):
+                continue
+            value = data.__dict__.get(relationship.key)
+            if not value:
+                continue
+            attr_pairs = self._resolve_relationship_attr_pairs(ref_mapper, relationship)
+            if not attr_pairs:
+                continue
+            if relationship.uselist:
+                for elem in value:
+                    for local_attr, remote_attr in attr_pairs:
+                        if (local_value := getattr(data, local_attr)) is not None:
                             setattr(elem, remote_attr, local_value)
-                        self._update_relationship(elem, data)
-                    if isinstance(value, list):
-                        setattr(data, relationship.key, type(value)(set(value)))  # pyright: ignore[reportUnknownArgumentType]
-                else:
-                    if remote_value := getattr(value, remote_attr):
+                    self._update_relationship(elem, data)
+                    self.sync_relationship_snapshot(elem)
+                if isinstance(value, list):
+                    setattr(data, relationship.key, type(value)(set(value)))  # pyright: ignore[reportUnknownArgumentType]
+            elif relationship.direction is MANYTOONE:
+                for local_attr, remote_attr in attr_pairs:
+                    if (remote_value := getattr(value, remote_attr)) is not None:
                         setattr(data, local_attr, remote_value)
-                    self._update_relationship(value, data)
+                self._update_relationship(value, data)
+            else:
+                for local_attr, remote_attr in attr_pairs:
+                    if (local_value := getattr(data, local_attr)) is not None:
+                        setattr(value, remote_attr, local_value)
+                self._update_relationship(value, data)
+                self.sync_relationship_snapshot(value)
 
     def _set_defaults(self, data: ModelT) -> None:
         """Set fields with dynamic defaults.
@@ -387,50 +683,82 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
         session.expunge_all()
         return relations
 
-    def _set_relationships_for_fks(self, data: ModelT) -> None:  # pragma: no cover
-        """Set relationships matching newly added foreign keys on the instance.
+    def relink_relationships(self, data: ModelT) -> None:
+        """Relink many-to-one relationships from foreign keys and refresh snapshot state.
 
         Args:
-            data: The model to update
+            data: The model instance to update.
+        """
+        try:
+            self._set_relationships_for_fks(data)
+        except (NoInspectionAvailable, UnmappedClassError):
+            return
+
+    def _set_relationships_for_fks(self, data: ModelT) -> None:
+        """Set many-to-one relationships matching populated foreign keys on the instance.
+
+        Args:
+            data: The model instance to update.
         """
         obj_mapper = object_mapper(data)
-        mappers: dict[str, Mapper[Any]] = {}
-        column_relationships: dict[ColumnElement[Any], RelationshipProperty[Any]] = {}
-
-        for mapper in obj_mapper.registry.mappers:
-            for table in mapper.tables:
-                mappers[table.name] = mapper
+        state = inspect(data, raiseerr=False)
+        new_attrs: dict[str, Any] = state.dict if state is not None else {}
 
         for relationship in obj_mapper.relationships:
-            for column in relationship.local_columns:
-                column_relationships[column] = relationship
-        if state := inspect(data):
-            new_attrs: dict[str, Any] = state.dict
-        else:
-            new_attrs = {}
+            if relationship.uselist or relationship.direction is not MANYTOONE:
+                continue
+            if new_attrs.get(relationship.key) is not None:
+                continue
+            lookup_key = self._resolve_fk_lookup_key(obj_mapper, relationship, new_attrs)
+            if lookup_key is None:
+                continue
+            for target_mapper in relationship.mapper.self_and_descendants:
+                target_cls = target_mapper.class_
+                if target_cls not in self._store:
+                    continue
+                try:
+                    obj = self.store(target_cls).get(lookup_key)
+                except KeyError:
+                    continue
+                setattr(data, relationship.key, obj)
+                break
+        SQLAlchemyInMemoryStore.sync_relationship_snapshot(data)
 
-        for column in obj_mapper.columns:
-            if not column.foreign_keys:
-                continue
-            attr_name = obj_mapper.get_property_by_column(column).key
-            if attr_name not in new_attrs:
-                continue
-            foreign_key = next(iter(column.foreign_keys))
-            table_key = cast("Optional[str]", getattr(foreign_key, "target_table_key", None))
-            if table_key is None:
-                get_table_key = cast("Optional[Callable[[], str]]", getattr(foreign_key, "_table_key", None))
-                if get_table_key is None:
-                    msg = f"Cannot resolve target table key for foreign key {foreign_key!r}"
-                    raise RepositoryError(msg)
-                table_key = get_table_key()
-            remote_mapper = mappers[table_key]
+    @staticmethod
+    def _resolve_fk_lookup_key(
+        obj_mapper: "Mapper[Any]",
+        relationship: RelationshipProperty[Any],
+        new_attrs: Mapping[str, Any],
+    ) -> Any:
+        pairs = relationship.local_remote_pairs or ()
+        remote_mapper = relationship.mapper
+        pk_columns = remote_mapper.primary_key
+        if not pairs or len(pairs) != len(pk_columns):
+            return None
+        remote_key_to_local: dict[str, ColumnElement[Any]] = {}
+        for local_col, remote_col in pairs:
             try:
-                obj = self.store(remote_mapper.class_).get(new_attrs.get(attr_name))
-            except KeyError:
-                continue
-
-            with contextlib.suppress(KeyError):
-                setattr(data, column_relationships[column].key, obj)
+                remote_attr = remote_mapper.get_property_by_column(remote_col).key
+            except InvalidRequestError:
+                return None
+            remote_key_to_local[remote_attr] = local_col
+        fk_values: list[Any] = []
+        for pk_col in pk_columns:
+            try:
+                pk_attr = remote_mapper.get_property_by_column(pk_col).key
+            except InvalidRequestError:
+                return None
+            matched_local_col = remote_key_to_local.get(pk_attr)
+            if matched_local_col is None:
+                return None
+            try:
+                attr_name = obj_mapper.get_property_by_column(matched_local_col).key
+            except InvalidRequestError:
+                return None
+            if attr_name not in new_attrs or new_attrs[attr_name] is None:
+                return None
+            fk_values.append(new_attrs[attr_name])
+        return fk_values[0] if len(fk_values) == 1 else tuple(fk_values)
 
 
 class InMemoryFilterEvaluator:
