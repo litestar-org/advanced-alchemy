@@ -68,7 +68,8 @@ bcrypt = [
     { name = "bcrypt" },
 ]
 cli = [
-    { name = "rich-click" },
+    { name = "click", version = "8.1.8", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "click", version = "8.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 cockroachdb-asyncpg = [
     { name = "asyncpg" },
@@ -160,10 +161,11 @@ sanic = [
     { name = "sanic", version = "25.12.1", source = { registry = "https://pypi.org/simple" }, extra = ["ext"], marker = "python_full_version >= '3.10'" },
 ]
 shell = [
+    { name = "click", version = "8.1.8", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "click", version = "8.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "rich-click" },
 ]
 spanner = [
     { name = "sqlalchemy-spanner", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -260,7 +262,7 @@ dev = [
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "litestar", extra = ["cli"] },
+    { name = "litestar" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "mypy", version = "1.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "mypy", version = "2.4.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -422,7 +424,7 @@ extras = [
     { name = "ipython", version = "8.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "ipython", version = "8.39.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "ipython", version = "9.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "litestar", extra = ["cli"] },
+    { name = "litestar" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "oracledb", version = "4.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "oracledb", version = "26.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
@@ -497,7 +499,7 @@ lint = [
 ]
 litestar = [
     { name = "httpx" },
-    { name = "litestar", extra = ["cli"] },
+    { name = "litestar" },
 ]
 mssql = [
     { name = "aioodbc" },
@@ -622,6 +624,8 @@ requires-dist = [
     { name = "asyncpg", marker = "extra == 'asyncpg'", specifier = ">=0.29.0" },
     { name = "asyncpg", marker = "extra == 'cockroachdb-asyncpg'", specifier = ">=0.29.0" },
     { name = "bcrypt", marker = "extra == 'bcrypt'", specifier = ">=5.0.0" },
+    { name = "click", marker = "extra == 'cli'" },
+    { name = "click", marker = "extra == 'shell'" },
     { name = "cryptography", marker = "extra == 'cryptography'" },
     { name = "dogpile-cache", marker = "extra == 'dogpile'" },
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=1.1.2" },
@@ -648,8 +652,6 @@ requires-dist = [
     { name = "pyodbc", marker = "extra == 'pyodbc'", specifier = ">=5.2.0" },
     { name = "pyotp", marker = "extra == 'pyotp'" },
     { name = "pytz", marker = "extra == 'duckdb'", specifier = ">=2024.2" },
-    { name = "rich-click", marker = "extra == 'cli'" },
-    { name = "rich-click", marker = "extra == 'shell'" },
     { name = "sanic", marker = "extra == 'sanic'" },
     { name = "sanic", extras = ["ext"], marker = "extra == 'sanic'", specifier = ">=24.6.0" },
     { name = "sqlalchemy", specifier = ">=2.0.41" },
@@ -713,7 +715,7 @@ dev = [
     { name = "fsspec", extras = ["s3"] },
     { name = "httpx" },
     { name = "ipython" },
-    { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.23.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "mypy", specifier = ">=1.13.0" },
     { name = "myst-parser" },
@@ -810,7 +812,7 @@ extras = [
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
     { name = "httpx" },
     { name = "ipython" },
-    { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.23.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "oracledb", specifier = ">=2.4.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2.3" },
@@ -857,7 +859,7 @@ lint = [
 ]
 litestar = [
     { name = "httpx" },
-    { name = "litestar", extras = ["cli"], specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.23.0" },
 ]
 mssql = [
     { name = "aioodbc", specifier = ">=0.5.0" },
@@ -3791,15 +3793,6 @@ wheels = [
 ]
 
 [[package]]
-name = "editorconfig"
-version = "0.17.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/88/3a/a61d9a1f319a186b05d14df17daea42fcddea63c213bcd61a929fb3a6796/editorconfig-0.17.1.tar.gz", hash = "sha256:23c08b00e8e08cc3adcddb825251c497478df1dada6aefeb01e626ad37303745", size = 14695, upload-time = "2025-06-09T08:21:37.097Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/fd/a40c621ff207f3ce8e484aa0fc8ba4eb6e3ecf52e15b42ba764b457a9550/editorconfig-0.17.1-py3-none-any.whl", hash = "sha256:1eda9c2c0db8c16dbd50111b710572a5e6de934e39772de1959d41f64fc17c82", size = 16360, upload-time = "2025-06-09T08:21:35.654Z" },
-]
-
-[[package]]
 name = "email-validator"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -6135,18 +6128,6 @@ wheels = [
 ]
 
 [[package]]
-name = "jsbeautifier"
-version = "2.0.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "editorconfig" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/2e/81/e0e11e305caa89831a0c8e555638d588c28b426d1105e734e113b00efd5d/jsbeautifier-2.0.3.tar.gz", hash = "sha256:9579d4e9dbaa00383f3efdff4c98c8140bb85ba319398e8b97cdaba27abd6ba3", size = 74659, upload-time = "2026-06-30T15:41:13.691Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/0b/607e06204b207c29a86759c763624aabbdd16613844564536847d71ad461/jsbeautifier-2.0.3-py3-none-any.whl", hash = "sha256:f0190e279a2cdb827556ada63f41c9c63c11f8116ee06e264b24aa50311cbee3", size = 93877, upload-time = "2026-06-30T15:41:11.731Z" },
-]
-
-[[package]]
 name = "librt"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -6319,13 +6300,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a9/08/eb40e03558b60ea10651d132aa666825eac040c3773b4a332ba305afb00b/litestar-2.25.0.tar.gz", hash = "sha256:7fad91fcd89367fcd26534ab19b6b05763cc67ab9574baa914546089e1ed1fb4", size = 385679, upload-time = "2026-10-18T19:13:42.048Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/47/32/247552ea639cd640db8057c4b6f0f8337dcf0d1f05d003dfdb9d5e77e4c7/litestar-2.25.0-py3-none-any.whl", hash = "sha256:ff16470b6aa3031ea3210bbb474b00b24c636ddfe8e0ee3d09c85aff3058a93f", size = 584699, upload-time = "2026-10-18T19:13:39.897Z" },
-]
-
-[package.optional-dependencies]
-cli = [
-    { name = "jsbeautifier" },
-    { name = "uvicorn", version = "0.39.0", source = { registry = "https://pypi.org/simple" }, extra = ["standard"], marker = "python_full_version < '3.10'" },
-    { name = "uvicorn", version = "0.54.0", source = { registry = "https://pypi.org/simple" }, extra = ["standard"], marker = "python_full_version >= '3.10'" },
 ]
 
 [[package]]

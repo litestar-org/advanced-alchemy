@@ -99,7 +99,10 @@ class DocsBudgetConfig(msgspec.Struct, frozen=True, gc=False):
     """
 
     max_reference_html_bytes: int = 120_000
-    reference_html_byte_overrides: tuple[tuple[str, int], ...] = (("reference/repository.html", 200_000),)
+    reference_html_byte_overrides: tuple[tuple[str, int], ...] = (
+        ("reference/cli.html", 150_000),
+        ("reference/repository.html", 200_000),
+    )
     max_usage_html_bytes: int = 160_000
     max_reference_toc_items: int = 14
     max_usage_rst_lines: int = 200

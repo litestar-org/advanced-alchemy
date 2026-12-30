@@ -2,7 +2,7 @@ import contextlib
 import importlib
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Optional, TextIO, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, TextIO, Union, cast
 
 from alembic.config import Config as _AlembicCommandConfig
 from alembic.ddl.impl import DefaultImpl
@@ -14,7 +14,7 @@ from alembic import command as migration_command
 if TYPE_CHECKING:
     import os
     from argparse import Namespace
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from alembic.runtime.environment import ProcessRevisionDirectiveFn
@@ -128,6 +128,33 @@ class AlembicCommandConfig(_AlembicCommandConfig):
         return super().get_template_directory()
 
 
+def _call_migration_command(
+    fn: Callable[..., Any],
+    config: _AlembicCommandConfig,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """Invoke an Alembic command function, forwarding supported keyword arguments.
+
+    Raises:
+        ImproperConfigurationError: If a caller explicitly passes a non-default
+            keyword argument unsupported by the installed Alembic version.
+    """
+    params = inspect.signature(fn).parameters
+    accepts_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
+    supported: dict[str, Any] = {}
+    for key, value in kwargs.items():
+        if accepts_var_kw or key in params:
+            supported[key] = value
+        elif value is not None and value is not False and value not in ((), []):
+            msg = (
+                f"The '{key}' option is not supported by your current Alembic version. "
+                f"Please upgrade Alembic to use '{key}' with '{fn.__name__}'."
+            )
+            raise ImproperConfigurationError(msg)
+    return fn(config, *args, **supported)
+
+
 class AlembicCommands:
     """Programmatic wrapper around Alembic migration commands.
 
@@ -153,6 +180,7 @@ class AlembicCommands:
         revision: str = "head",
         sql: bool = False,
         tag: "Optional[str]" = None,
+        **kwargs: Any,
     ) -> None:
         """Upgrade the database to a specified revision.
 
@@ -160,15 +188,16 @@ class AlembicCommands:
             revision (str): The target revision to upgrade to.
             sql (bool): If True, generate SQL script instead of applying changes.
             tag (str | None): An optional tag to apply to the migration.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-
-        return migration_command.upgrade(config=self.config, revision=revision, tag=tag, sql=sql)
+        _call_migration_command(migration_command.upgrade, self.config, revision=revision, tag=tag, sql=sql, **kwargs)
 
     def downgrade(
         self,
         revision: str = "head",
         sql: bool = False,
         tag: "Optional[str]" = None,
+        **kwargs: Any,
     ) -> None:
         """Downgrade the database to a specified revision.
 
@@ -176,63 +205,86 @@ class AlembicCommands:
             revision (str): The target revision to downgrade to.
             sql (bool): If True, generate SQL script instead of applying changes.
             tag (str | None): An optional tag to apply to the migration.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.downgrade(config=self.config, revision=revision, tag=tag, sql=sql)
+        _call_migration_command(migration_command.downgrade, self.config, revision=revision, tag=tag, sql=sql, **kwargs)
 
-    def branches(self, verbose: bool = False) -> None:
+    def branches(self, verbose: bool = False, **kwargs: Any) -> None:
         """Show current branch points in the script directory.
 
         Args:
             verbose (bool): If True, display detailed information.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.branches(config=self.config, verbose=verbose)
+        _call_migration_command(migration_command.branches, self.config, verbose=verbose, **kwargs)
 
-    def check(self) -> None:
+    def check(self, **kwargs: Any) -> None:
         """Check for pending upgrade operations.
 
         This method checks if there are any pending upgrade operations
         that need to be applied to the database.
-        """
-        return migration_command.check(config=self.config)
 
-    def current(self, verbose: bool = False) -> None:
+        Args:
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
+        """
+        _call_migration_command(migration_command.check, self.config, **kwargs)
+
+    def current(self, verbose: bool = False, check_heads: bool = False, **kwargs: Any) -> None:
         """Display the current revision of the database.
 
         Args:
             verbose (bool): If True, display detailed information.
+            check_heads (bool): If True, verify that all head revisions are applied.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.current(self.config, verbose=verbose)
+        _call_migration_command(
+            migration_command.current,
+            self.config,
+            verbose=verbose,
+            check_heads=check_heads,
+            **kwargs,
+        )
 
-    def edit(self, revision: str) -> None:
+    def edit(self, revision: str, **kwargs: Any) -> None:
         """Edit the revision script using the system editor.
 
         Args:
             revision (str): The revision identifier to edit.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.edit(config=self.config, rev=revision)
+        _call_migration_command(migration_command.edit, self.config, rev=revision, **kwargs)
 
-    def ensure_version(self, sql: bool = False) -> None:
+    def ensure_version(self, sql: bool = False, **kwargs: Any) -> None:
         """Ensure the alembic version table exists.
 
         Args:
             sql (bool): If True, generate SQL script instead of applying changes.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.ensure_version(config=self.config, sql=sql)
+        _call_migration_command(migration_command.ensure_version, self.config, sql=sql, **kwargs)
 
-    def heads(self, verbose: bool = False, resolve_dependencies: bool = False) -> None:
+    def heads(self, verbose: bool = False, resolve_dependencies: bool = False, **kwargs: Any) -> None:
         """Show current available heads in the script directory.
 
         Args:
             verbose (bool): If True, display detailed information.
             resolve_dependencies (bool): If True, resolve dependencies between heads.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.heads(config=self.config, verbose=verbose, resolve_dependencies=resolve_dependencies)
+        _call_migration_command(
+            migration_command.heads,
+            self.config,
+            verbose=verbose,
+            resolve_dependencies=resolve_dependencies,
+            **kwargs,
+        )
 
     def history(
         self,
         rev_range: "Optional[str]" = None,
         verbose: bool = False,
         indicate_current: bool = False,
+        **kwargs: Any,
     ) -> None:
         """List changeset scripts in chronological order.
 
@@ -240,12 +292,15 @@ class AlembicCommands:
             rev_range (str | None): The revision range to display.
             verbose (bool): If True, display detailed information.
             indicate_current (bool): If True, indicate the current revision.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.history(
-            config=self.config,
+        _call_migration_command(
+            migration_command.history,
+            self.config,
             rev_range=rev_range,
             verbose=verbose,
             indicate_current=indicate_current,
+            **kwargs,
         )
 
     def merge(
@@ -254,6 +309,8 @@ class AlembicCommands:
         message: "Optional[str]" = None,
         branch_label: "Optional[str]" = None,
         rev_id: "Optional[str]" = None,
+        splice: bool = False,
+        **kwargs: Any,
     ) -> "Union[Script, None]":
         """Merge two revisions together.
 
@@ -262,16 +319,24 @@ class AlembicCommands:
             message (str | None): The commit message for the merge.
             branch_label (str | None): The branch label for the merge.
             rev_id (str | None): The revision ID for the merge.
+            splice (bool): If True, allow a non-head revision to splice onto.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
 
         Returns:
             Script | None: The resulting script from the merge.
         """
-        return migration_command.merge(
-            config=self.config,
-            revisions=revisions,
-            message=message,
-            branch_label=branch_label,
-            rev_id=rev_id,
+        return cast(
+            "Union[Script, None]",
+            _call_migration_command(
+                migration_command.merge,
+                self.config,
+                revisions=revisions,
+                message=message,
+                branch_label=branch_label,
+                rev_id=rev_id,
+                splice=splice,
+                **kwargs,
+            ),
         )
 
     def revision(
@@ -284,8 +349,9 @@ class AlembicCommands:
         branch_label: "Optional[str]" = None,
         version_path: "Optional[str]" = None,
         rev_id: "Optional[str]" = None,
-        depends_on: "Optional[str]" = None,
+        depends_on: "Optional[Union[str, Sequence[str]]]" = None,
         process_revision_directives: "Optional[ProcessRevisionDirectiveFn]" = None,
+        **kwargs: Any,
     ) -> "Union[Script, list[Optional[Script]], None]":
         """Create a new revision file.
 
@@ -298,42 +364,51 @@ class AlembicCommands:
             branch_label (str | None): The branch label for the revision.
             version_path (str | None): The path for the version file.
             rev_id (str | None): The revision ID for the new revision.
-            depends_on (str | None): The revisions this revision depends on.
+            depends_on (str | Sequence[str] | None): The revision(s) this revision depends on.
             process_revision_directives (ProcessRevisionDirectiveFn | None): A function to process revision directives.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
 
         Returns:
             Script | List[Script | None] | None: The resulting script(s) from the revision.
         """
-        return migration_command.revision(
-            config=self.config,
-            message=message,
-            autogenerate=autogenerate,
-            sql=sql,
-            head=head,
-            splice=splice,
-            branch_label=branch_label,
-            version_path=version_path,
-            rev_id=rev_id,
-            depends_on=depends_on,
-            process_revision_directives=process_revision_directives,
+        return cast(
+            "Union[Script, list[Optional[Script]], None]",
+            _call_migration_command(
+                migration_command.revision,
+                self.config,
+                message=message,
+                autogenerate=autogenerate,
+                sql=sql,
+                head=head,
+                splice=splice,
+                branch_label=branch_label,
+                version_path=version_path,
+                rev_id=rev_id,
+                depends_on=depends_on,
+                process_revision_directives=process_revision_directives,
+                **kwargs,
+            ),
         )
 
     def show(
         self,
         rev: Any,
+        **kwargs: Any,
     ) -> None:
         """Show the revision(s) denoted by the given symbol.
 
         Args:
             rev (Any): The revision symbol to display.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.show(config=self.config, rev=rev)
+        _call_migration_command(migration_command.show, self.config, rev=rev, **kwargs)
 
     def init(
         self,
         directory: str,
         package: bool = False,
         multidb: bool = False,
+        **kwargs: Any,
     ) -> None:
         """Initialize a new scripts directory.
 
@@ -341,6 +416,7 @@ class AlembicCommands:
             directory (str): The directory to initialize.
             package (bool): If True, create a package.
             multidb (bool): If True, initialize for multiple databases.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
         template = "sync"
         if isinstance(self.sqlalchemy_config, SQLAlchemyAsyncConfig):
@@ -349,19 +425,24 @@ class AlembicCommands:
             template = f"{template}-multidb"
             msg = "Multi database Alembic configurations are not currently supported."
             raise NotImplementedError(msg)
-        return migration_command.init(
-            config=self.config,
+        _call_migration_command(
+            migration_command.init,
+            self.config,
             directory=directory,
             template=template,
             package=package,
+            **kwargs,
         )
 
-    def list_templates(self) -> None:
+    def list_templates(self, **kwargs: Any) -> None:
         """List available templates.
 
         This method lists all available templates for alembic initialization.
+
+        Args:
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.list_templates(config=self.config)
+        _call_migration_command(migration_command.list_templates, self.config, **kwargs)
 
     def stamp(
         self,
@@ -369,6 +450,7 @@ class AlembicCommands:
         sql: bool = False,
         tag: "Optional[str]" = None,
         purge: bool = False,
+        **kwargs: Any,
     ) -> None:
         """Stamp the revision table with the given revision.
 
@@ -377,8 +459,17 @@ class AlembicCommands:
             sql (bool): If True, generate SQL script instead of applying changes.
             tag (str | None): An optional tag to apply to the migration.
             purge (bool): If True, purge the revision history.
+            **kwargs (Any): Additional Alembic keyword arguments supported by the installed version.
         """
-        return migration_command.stamp(config=self.config, revision=revision, sql=sql, tag=tag, purge=purge)
+        _call_migration_command(
+            migration_command.stamp,
+            self.config,
+            revision=revision,
+            sql=sql,
+            tag=tag,
+            purge=purge,
+            **kwargs,
+        )
 
     def _get_alembic_command_config(self) -> "AlembicCommandConfig":
         """Get the Alembic command configuration.
