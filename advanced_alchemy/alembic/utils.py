@@ -7,7 +7,7 @@ from sqlalchemy.orm import lazyload
 from typing_extensions import TypeIs
 
 from advanced_alchemy.base import model_to_dict
-from advanced_alchemy.exceptions import MissingDependencyError
+from advanced_alchemy.typing import get_rich_console
 from advanced_alchemy.utils.fixtures import write_fixture_async, write_fixture_sync
 from advanced_alchemy.utils.sync_tools import async_
 
@@ -30,17 +30,8 @@ async def drop_all(engine: "Union[AsyncEngine, Engine]", version_table_name: str
         engine: The database engine.
         version_table_name: The name of the version table.
         metadata: The metadata object containing the tables to drop.
-
-    Raises:
-        MissingDependencyError: If the `rich` package is not installed.
     """
-    try:
-        from rich import get_console
-    except ImportError as e:  # pragma: no cover
-        msg = "rich"
-        raise MissingDependencyError(msg, install_package="cli") from e
-
-    console = get_console()
+    console = get_rich_console()
 
     def _is_sync(engine: "Union[Engine, AsyncEngine]") -> "TypeIs[Engine]":
         return isinstance(engine, Engine)
@@ -116,19 +107,12 @@ async def dump_tables(
 
     Raises:
         ValueError: If ``batch_size`` is less than 1, or the writer rejects an argument.
-        MissingDependencyError: If the ``rich`` package is not installed.
     """
     if batch_size < 1:
         msg = f"batch_size must be at least 1, got {batch_size}"
         raise ValueError(msg)
 
-    try:
-        from rich import get_console
-    except ImportError as e:  # pragma: no cover
-        msg = "rich"
-        raise MissingDependencyError(msg, install_package="cli") from e
-
-    console = get_console()
+    console = get_rich_console()
 
     def _statement(model: "type[DeclarativeBase]") -> "Select[Any]":
         return (

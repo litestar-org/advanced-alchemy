@@ -1128,6 +1128,149 @@ def test_litestar_cli_database_group_lazy_and_missing_dependency() -> None:
 
 
 @pytest.mark.parametrize(
+    ("missing_name", "expected_package", "intercept_utils"),
+    [
+        ("rich", "rich", False),
+        ("rich.console", "rich", True),
+        ("rich_click", "rich-click", True),
+    ],
+)
+def test_litestar_cli_database_group_missing_optional_dependency(
+    missing_name: str,
+    expected_package: str,
+    intercept_utils: bool,
+) -> None:
+    """Litestar database_group reports missing Litestar CLI packages via MissingDependencyException."""
+    pytest.importorskip("litestar")
+    quoted_package = repr(expected_package)
+    script = (
+        "import builtins, importlib\n"
+        "from litestar.exceptions import MissingDependencyException\n"
+        "from advanced_alchemy.exceptions import MissingDependencyError\n"
+        f"missing_name = {missing_name!r}\n"
+        f"intercept_utils = {intercept_utils!r}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if intercept_utils and name == 'litestar.cli._utils':\n"
+        "        raise ModuleNotFoundError(f'No module named {missing_name!r}', name=missing_name)\n"
+        "    if not intercept_utils and name.split('.', 1)[0] == missing_name:\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "cli_mod = importlib.import_module('advanced_alchemy.extensions.litestar.cli')\n"
+        "try:\n"
+        "    _ = cli_mod.database_group\n"
+        "except MissingDependencyException as exc:\n"
+        "    assert not isinstance(exc, MissingDependencyError)\n"
+        "    msg = str(exc)\n"
+        f"    assert {quoted_package!r} in msg, msg\n"
+        "    assert 'litestar[cli]' in msg, msg\n"
+        f"    assert 'pip install {expected_package}' in msg, msg\n"
+        "    assert \"'click'\" not in msg, msg\n"
+        "else:\n"
+        "    raise AssertionError('Expected MissingDependencyException')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_subprocess_env(),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_litestar_cli_database_group_missing_click_in_litestar_utils() -> None:
+    """Litestar database_group raises MissingDependencyError when litestar.cli._utils lacks click."""
+    pytest.importorskip("litestar")
+    script = (
+        "import builtins, importlib\n"
+        "from advanced_alchemy.exceptions import MissingDependencyError\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name == 'litestar.cli._utils':\n"
+        "        raise ModuleNotFoundError(\"No module named 'click'\", name='click')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "cli_mod = importlib.import_module('advanced_alchemy.extensions.litestar.cli')\n"
+        "try:\n"
+        "    _ = cli_mod.database_group\n"
+        "except MissingDependencyError as exc:\n"
+        "    msg = str(exc)\n"
+        "    assert 'pip install click' in msg, msg\n"
+        "    assert 'pip install advanced-alchemy[cli]' in msg, msg\n"
+        "else:\n"
+        "    raise AssertionError('Expected MissingDependencyError')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_subprocess_env(),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("target_module", "exc_expr", "expected_msg"),
+    [
+        ("advanced_alchemy.cli", "ImportError('broken cli helper')", "broken cli helper"),
+        (
+            "litestar.cli._utils",
+            "ImportError('cannot import LitestarGroup', name='litestar.cli._utils')",
+            "cannot import LitestarGroup",
+        ),
+        (
+            "litestar.cli._utils",
+            "ImportError('cannot import Console', name='rich')",
+            "cannot import Console",
+        ),
+        (
+            "litestar.cli._utils",
+            "ModuleNotFoundError(\"No module named 'litestar.cli._utils'\", name='litestar.cli._utils')",
+            "litestar.cli._utils",
+        ),
+    ],
+)
+def test_litestar_cli_database_group_propagates_unrelated_import_errors(
+    target_module: str,
+    exc_expr: str,
+    expected_msg: str,
+) -> None:
+    """Unrelated ImportError and internal ModuleNotFoundError propagate without remapping."""
+    pytest.importorskip("litestar")
+    script = (
+        "import builtins, importlib\n"
+        "from litestar.exceptions import MissingDependencyException\n"
+        "from advanced_alchemy.exceptions import MissingDependencyError\n"
+        f"target_module = {target_module!r}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name == target_module:\n"
+        f"        raise {exc_expr}\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "cli_mod = importlib.import_module('advanced_alchemy.extensions.litestar.cli')\n"
+        "try:\n"
+        "    _ = cli_mod.database_group\n"
+        "except ImportError as exc:\n"
+        "    assert not isinstance(exc, (MissingDependencyError, MissingDependencyException)), type(exc)\n"
+        f"    assert {expected_msg!r} in str(exc), str(exc)\n"
+        "else:\n"
+        "    raise AssertionError('Expected ImportError')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_subprocess_env(),
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
     ("dialect_name", "expected_calls"),
     [
         ("postgresql", 1),
@@ -1866,3 +2009,581 @@ def test_alembic_script_templates_omit_autocommit_block(template_name: str) -> N
     assert "data_upgrades()" in contents
     assert "data_downgrades()" in contents
     assert "schema_downgrades()" in contents
+
+
+def _repo_root() -> str:
+    return str(Path(__file__).parents[2])
+
+
+def _subprocess_env() -> dict[str, str]:
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    repo = _repo_root()
+    env["PYTHONPATH"] = f"{repo}{os.pathsep}{existing}" if existing else repo
+    return env
+
+
+def test_cli_without_click_exits_with_install_hint(tmp_path: Path) -> None:
+    """Running python -m advanced_alchemy without click prints guidance and exits 1 without a traceback."""
+    script = (
+        "import builtins, runpy\n"
+        "blocked = {'click', 'rich', 'rich_click'}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] in blocked:\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "runpy.run_module('advanced_alchemy', run_name='__main__')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=_subprocess_env(),
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "Package 'click'" in result.stderr
+    assert "pip install advanced-alchemy[cli]" in result.stderr
+    assert "pip install click" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert "Traceback" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "stdin_data", "expected_substrings", "mock_method"),
+    [
+        (
+            ["--config", "tests.unit.fixtures.configs", "show-config"],
+            None,
+            ("Migration Configurations", "Migration Enabled"),
+            None,
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "show-current-revision"],
+            None,
+            ("Listing current revision",),
+            "current",
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "upgrade", "--no-prompt"],
+            None,
+            ("Starting database upgrade process",),
+            "upgrade",
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "upgrade"],
+            "y\n",
+            ("Starting database upgrade process",),
+            "upgrade",
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "make-migrations"],
+            "init\n",
+            ("Starting database upgrade process",),
+            "revision",
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "drop-all", "--no-prompt"],
+            None,
+            ("Dropping all tables from the database",),
+            None,
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "dump-data", "--table", "test_table", "--dir", "{tmp_dir}"],
+            None,
+            ("Data dump complete",),
+            None,
+        ),
+        (
+            ["show-current-revision"],
+            None,
+            ("Error: No Advanced Alchemy config found.", "[tool.advanced-alchemy]"),
+            None,
+        ),
+    ],
+    ids=[
+        "show-config",
+        "show-current-revision",
+        "upgrade-no-prompt",
+        "upgrade-confirm",
+        "make-migrations-prompt",
+        "drop-all-no-prompt",
+        "dump-data",
+        "missing-config-error",
+    ],
+)
+def test_cli_with_click_only_runs_without_rich(
+    tmp_path: Path,
+    cli_args: list[str],
+    stdin_data: str | None,
+    expected_substrings: tuple[str, ...],
+    mock_method: str | None,
+) -> None:
+    """With click installed and rich/rich_click blocked, CLI commands run with plain-text output."""
+    resolved_args = [arg.format(tmp_dir=str(tmp_path)) for arg in cli_args]
+    script = (
+        "import builtins, os, sys\n"
+        "from unittest.mock import patch\n"
+        "os.environ['ALCHEMY_CONFIG'] = ''\n"
+        "blocked = {'rich', 'rich_click'}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] in blocked:\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "from click.testing import CliRunner\n"
+        "from advanced_alchemy.cli import add_migration_commands\n"
+        "from advanced_alchemy.utils import cli_tools\n"
+        "assert not cli_tools._RICH_CLICK_AVAILABLE\n"
+        "cli = add_migration_commands()\n"
+        "assert isinstance(cli, cli_tools.AliasedGroup)\n"
+        "runner = CliRunner()\n"
+        f"args = {resolved_args!r}\n"
+        f"stdin_data = {stdin_data!r}\n"
+        f"mock_method = {mock_method!r}\n"
+        "if mock_method is not None:\n"
+        "    with patch('advanced_alchemy.alembic.commands.AlembicCommands') as mock_alembic:\n"
+        "        res = runner.invoke(cli, args, input=stdin_data)\n"
+        "        assert getattr(mock_alembic.return_value, mock_method).called, res.output\n"
+        "else:\n"
+        "    res = runner.invoke(cli, args, input=stdin_data)\n"
+        "assert 'rich' not in sys.modules\n"
+        "assert 'rich_click' not in sys.modules\n"
+        "print(res.output, end='')\n"
+        "expected_code = 1 if args == ['show-current-revision'] else 0\n"
+        "assert res.exit_code == expected_code, f'exit={res.exit_code} exc={res.exception!r} out={res.output}'\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=_subprocess_env(),
+        check=False,
+    )
+    assert result.returncode == 0, f"stderr={result.stderr}\nstdout={result.stdout}"
+    missing = [text for text in expected_substrings if text not in result.stdout]
+    assert not missing, f"missing={missing}\nstdout={result.stdout}"
+    leaked_tags = [tag for tag in ("[yellow]", "[red]", "[blue]", "[bold]", "[/]") if tag in result.stdout]
+    assert not leaked_tags, f"leaked_tags={leaked_tags}\nstdout={result.stdout}"
+
+
+def test_cli_with_click_and_rich_uses_rich_without_rich_click(tmp_path: Path) -> None:
+    """With click and rich installed and rich_click blocked, AliasedGroup uses real rich output."""
+    script = (
+        "import builtins, sys\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] == 'rich_click':\n"
+        "        raise ModuleNotFoundError('No module named rich_click')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "from click.testing import CliRunner\n"
+        "from advanced_alchemy import typing as aa_typing\n"
+        "from advanced_alchemy.cli import add_migration_commands\n"
+        "from advanced_alchemy.utils import cli_tools\n"
+        "assert not cli_tools._RICH_CLICK_AVAILABLE\n"
+        "assert aa_typing.get_rich_console.__module__.startswith('rich')\n"
+        "assert aa_typing.RichTable.__module__.startswith('rich')\n"
+        "cli = add_migration_commands()\n"
+        "assert isinstance(cli, cli_tools.AliasedGroup)\n"
+        "res = CliRunner().invoke(cli, ['--config', 'tests.unit.fixtures.configs', 'show-config'])\n"
+        "assert res.exit_code == 0, res.output\n"
+        "assert 'Migration Configurations' in res.output\n"
+        "assert 'rich_click' not in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=_subprocess_env(),
+        check=False,
+    )
+    assert result.returncode == 0, f"stderr={result.stderr}\nstdout={result.stdout}"
+
+
+@pytest.mark.parametrize(
+    ("text", "markup", "expected"),
+    [
+        ("[red]Error[/]", True, "Error\n"),
+        ("[bold red]Warning[/]", True, "Warning\n"),
+        ("[dim cyan](async-capable)[/]", True, "(async-capable)\n"),
+        (r"\[tool.advanced-alchemy]", True, "[tool.advanced-alchemy]\n"),
+        ("[123]", True, "[123]\n"),
+        ("[]", True, "[]\n"),
+        (r"\\[red]hi[/]", True, "\\hi\n"),
+        ("[red]raw[/]", False, "[red]raw[/]\n"),
+    ],
+)
+def test_console_like_print_markup_handling(
+    capsys: pytest.CaptureFixture[str],
+    text: str,
+    markup: bool,
+    expected: str,
+) -> None:
+    """ConsoleLike.print strips Rich markup when enabled and preserves literals and markup=False."""
+    from advanced_alchemy.typing import ConsoleLike
+
+    ConsoleLike().print(text, markup=markup)
+    assert capsys.readouterr().out == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "characters", "expected"),
+    [
+        ("[yellow]Listing[/]", "-", "--- Listing ---\n"),
+        ("", "-", f"{'-' * 40}\n"),
+        ("", "=", f"{'=' * 40}\n"),
+    ],
+)
+def test_console_like_rule(
+    capsys: pytest.CaptureFixture[str],
+    title: str,
+    characters: str,
+    expected: str,
+) -> None:
+    """ConsoleLike.rule formats titled and untitled rules cleanly."""
+    from advanced_alchemy.typing import ConsoleLike
+
+    ConsoleLike().rule(title, characters=characters)
+    assert capsys.readouterr().out == expected
+
+
+def test_table_like_renders_aligned_columns() -> None:
+    """TableLike formats optional titles, headers, dividers, and padded rows."""
+    from advanced_alchemy.typing import TableLike
+
+    assert str(TableLike()) == ""
+    assert str(TableLike(title="Empty")) == "Empty"
+
+    table = TableLike("Name", title="Configs")
+    table.add_column("Path")
+    table.add_row("default", "migrations")
+    table.add_row("analytics", "migrations_analytics", "extra")
+    lines = str(table).splitlines()
+    assert lines[0] == "Configs"
+    assert lines[1] == "Name       Path"
+    assert lines[2] == "---------  --------------------  -----"
+    assert lines[3] == "default    migrations"
+    assert lines[4] == "analytics  migrations_analytics  extra"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("[tool.advanced-alchemy]", r"\[tool.advanced-alchemy]"),
+        ("[red]", r"\[red]"),
+        (r"foo\[bar]", r"foo\\\[bar]"),
+        ("trailing\\", "trailing\\\\"),
+        ("plain text", "plain text"),
+    ],
+)
+def test_rich_escape_stub_and_roundtrip(raw: str, expected: str) -> None:
+    """_rich_escape_stub escapes brackets and trailing backslashes and round-trips through _strip_rich_markup."""
+    from advanced_alchemy.typing import _rich_escape_stub, _strip_rich_markup
+
+    assert _rich_escape_stub(raw) == expected
+    if not raw.endswith("\\"):
+        assert _strip_rich_markup(expected) == raw
+
+
+@pytest.mark.parametrize(
+    ("responses", "default", "expected"),
+    [
+        (["y"], ..., True),
+        (["n"], ..., False),
+        (["maybe", "yes"], ..., True),
+        ([""], True, True),
+        ([""], False, False),
+    ],
+)
+def test_confirm_like_without_click(
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[str],
+    default: Any,
+    expected: bool,
+) -> None:
+    """ConfirmLike.ask falls back to stdlib input() when click is unavailable."""
+    import builtins
+
+    from advanced_alchemy.typing import ConfirmLike
+
+    real_import = builtins.__import__
+
+    def block_click(name: str, *args: object, **kwargs: object) -> object:
+        if name.split(".", 1)[0] == "click":
+            raise ImportError("no click")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    answers = iter(responses)
+    monkeypatch.setattr(builtins, "__import__", block_click)
+    monkeypatch.setattr(builtins, "input", lambda _prompt: next(answers))
+    assert ConfirmLike.ask("[bold]Continue?[/]", default=default) is expected
+
+
+@pytest.mark.parametrize(
+    ("response", "default", "expected"),
+    [
+        ("init", ..., "init"),
+        ("", "default-msg", "default-msg"),
+    ],
+)
+def test_prompt_like_without_click(
+    monkeypatch: pytest.MonkeyPatch,
+    response: str,
+    default: Any,
+    expected: str,
+) -> None:
+    """PromptLike.ask falls back to stdlib input() when click is unavailable."""
+    import builtins
+
+    from advanced_alchemy.typing import PromptLike
+
+    real_import = builtins.__import__
+
+    def block_click(name: str, *args: object, **kwargs: object) -> object:
+        if name.split(".", 1)[0] == "click":
+            raise ImportError("no click")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(builtins, "__import__", block_click)
+    monkeypatch.setattr(builtins, "input", lambda _prompt: response)
+    assert PromptLike.ask("[bold]Message[/]", default=default) == expected
+
+
+def test_confirm_and_prompt_like_delegate_to_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ConfirmLike.ask and PromptLike.ask strip markup and delegate to click when available."""
+    from advanced_alchemy.typing import ConfirmLike, PromptLike
+
+    confirm_mock = MagicMock(return_value=True)
+    prompt_mock = MagicMock(return_value="entered")
+    monkeypatch.setattr(click, "confirm", confirm_mock)
+    monkeypatch.setattr(click, "prompt", prompt_mock)
+
+    assert ConfirmLike.ask("[red]Drop tables?[/]", default=False) is True
+    confirm_mock.assert_called_once_with("Drop tables?", default=False)
+    assert PromptLike.ask("[yellow]Message[/]") == "entered"
+    prompt_mock.assert_called_once_with("Message", default=None)
+
+
+def test_typing_and_legacy_typing_lazy_forward_cli_shims() -> None:
+    """advanced_alchemy.typing and _typing lazily expose CLI flags and fallback shims without importing rich/click."""
+    script = (
+        "import builtins, sys\n"
+        "blocked = {'click', 'rich', 'rich_click'}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] in blocked:\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "import advanced_alchemy._typing as legacy\n"
+        "import advanced_alchemy.typing as typing_mod\n"
+        "for mod in ('click', 'rich', 'rich_click'):\n"
+        "    assert mod not in sys.modules\n"
+        "for flag in ('CLICK_INSTALLED', 'RICH_INSTALLED', 'RICH_CLICK_INSTALLED'):\n"
+        "    assert getattr(legacy, flag) is getattr(typing_mod, flag)\n"
+        "assert legacy.RichConsole is typing_mod.ConsoleLike\n"
+        "assert legacy.RichTable is typing_mod.TableLike\n"
+        "assert legacy.RichConfirm is typing_mod.ConfirmLike\n"
+        "assert legacy.RichPrompt is typing_mod.PromptLike\n"
+        "assert isinstance(legacy.get_rich_console(), typing_mod.ConsoleLike)\n"
+        "assert legacy.rich_escape('[tool.advanced-alchemy]') == r'\\[tool.advanced-alchemy]'\n"
+        "for mod in ('click', 'rich', 'rich_click'):\n"
+        "    assert mod not in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=_subprocess_env(),
+        check=False,
+    )
+    assert result.returncode == 0, f"stderr={result.stderr}\nstdout={result.stdout}"
+
+
+@pytest.mark.parametrize(
+    ("cli_name", "alembic_fn_name", "excluded"),
+    [
+        ("show-current-revision", "current", set()),
+        ("downgrade", "downgrade", set()),
+        ("upgrade", "upgrade", set()),
+        ("stamp", "stamp", set()),
+        ("check", "check", set()),
+        ("edit", "edit", set()),
+        ("ensure-version", "ensure_version", set()),
+        ("heads", "heads", set()),
+        ("history", "history", set()),
+        ("merge", "merge", set()),
+        ("show", "show", set()),
+        ("branches", "branches", set()),
+        ("list-templates", "list_templates", set()),
+        ("init", "init", {"template"}),
+        ("make-migrations", "revision", {"process_revision_directives"}),
+    ],
+)
+def test_alembic_cli_surface_parity_and_no_short_flag_collisions(
+    cli_name: str,
+    alembic_fn_name: str,
+    excluded: set[str],
+) -> None:
+    """Every non-excluded Alembic CommandLine._KWARGS_OPTS parameter is derived without colliding with -c."""
+    import inspect
+
+    from alembic.config import CommandLine
+
+    from alembic import command as alembic_command
+
+    cli_group = add_migration_commands()
+    cmd = cli_group.commands[cli_name]
+    sig_params = inspect.signature(getattr(alembic_command, alembic_fn_name)).parameters
+    expected_params = {
+        name for name in sig_params if name != "config" and name not in excluded and name in CommandLine._KWARGS_OPTS
+    }
+    actual_params = {param.name for param in cmd.params if isinstance(param, click.Option)}
+    assert expected_params <= actual_params
+
+    short_c_owners = [param.name for param in cmd.params if "-c" in getattr(param, "opts", ())]
+    assert short_c_owners == ["config"]
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "method_name", "expected_kwargs"),
+    [
+        (
+            ["--config", "tests.unit.fixtures.configs", "show-current-revision", "--check-heads"],
+            "current",
+            {"verbose": False, "check_heads": True},
+        ),
+        (
+            ["--config", "tests.unit.fixtures.configs", "merge", "--no-prompt", "-m", "m1", "--splice", "heads"],
+            "merge",
+            {"revisions": "heads", "message": "m1", "branch_label": None, "rev_id": None, "splice": True},
+        ),
+    ],
+)
+def test_alembic_derived_options_forwarded_when_set(
+    cli_runner: CliRunner,
+    database_cli: Group,
+    cli_args: list[str],
+    method_name: str,
+    expected_kwargs: dict[str, Any],
+) -> None:
+    """Newly derived Alembic options are forwarded to AlembicCommands only when set."""
+    with patch("advanced_alchemy.alembic.commands.AlembicCommands") as mock_alembic:
+        result = cli_runner.invoke(database_cli, cli_args)
+    assert result.exit_code == 0, result.output
+    getattr(mock_alembic.return_value, method_name).assert_called_once_with(**expected_kwargs)
+
+
+def test_make_migrations_forwards_depends_on_multiple(
+    cli_runner: CliRunner,
+    database_cli: Group,
+) -> None:
+    """make-migrations forwards repeated --depends-on values as a tuple to AlembicCommands.revision."""
+    with patch("advanced_alchemy.alembic.commands.AlembicCommands") as mock_alembic:
+        result = cli_runner.invoke(
+            database_cli,
+            [
+                "--config",
+                "tests.unit.fixtures.configs",
+                "make-migrations",
+                "--no-prompt",
+                "-m",
+                "dep rev",
+                "--depends-on",
+                "rev1",
+                "--depends-on",
+                "rev2",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    call_kwargs = mock_alembic.return_value.revision.call_args.kwargs
+    assert call_kwargs["depends_on"] == ("rev1", "rev2")
+
+
+def test_future_alembic_option_derived_and_forwarded(
+    cli_runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A newly added Alembic CommandLine._KWARGS_OPTS option is derived and forwarded end-to-end."""
+    from alembic.config import CommandLine
+
+    from alembic import command as alembic_command
+
+    seen: dict[str, Any] = {}
+
+    def _fake_check(config: Any, dry_run: bool = False) -> None:
+        seen["dry_run"] = dry_run
+
+    patched_opts = dict(CommandLine._KWARGS_OPTS)
+    patched_opts["dry_run"] = ("--dry-run", {"action": "store_true", "help": "Simulate check."})
+    monkeypatch.setattr(CommandLine, "_KWARGS_OPTS", patched_opts)
+    monkeypatch.setattr(alembic_command, "check", _fake_check)
+
+    cli_group = add_migration_commands()
+    assert "dry_run" in {param.name for param in cli_group.commands["check"].params}
+    result = cli_runner.invoke(cli_group, ["--config", "tests.unit.fixtures.configs", "check", "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert seen == {"dry_run": True}
+
+
+def test_alembic_commands_rejects_unsupported_non_default_kwarg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AlembicCommands raises ImproperConfigurationError when an unsupported option is explicitly passed."""
+    from advanced_alchemy.alembic import commands as alembic_commands_mod
+    from advanced_alchemy.config import SQLAlchemySyncConfig
+
+    def _legacy_current(config: Any, verbose: bool = False) -> None:
+        return None
+
+    monkeypatch.setattr(alembic_commands_mod.migration_command, "current", _legacy_current)
+    commands = alembic_commands_mod.AlembicCommands(SQLAlchemySyncConfig(connection_string="sqlite:///:memory:"))
+    commands.current(verbose=False)
+    with pytest.raises(ImproperConfigurationError, match="check_heads"):
+        commands.current(check_heads=True)
+
+
+def test_alembic_drop_all_and_dump_tables_work_without_rich(tmp_path: Path) -> None:
+    """drop_all and dump_tables run cleanly when rich and rich_click are unavailable."""
+    script = (
+        "import asyncio, builtins, pathlib, sys\n"
+        "blocked = {'rich', 'rich_click'}\n"
+        "real_import = builtins.__import__\n"
+        "def guarded_import(name, *args, **kwargs):\n"
+        "    if name.split('.', 1)[0] in blocked:\n"
+        "        raise ModuleNotFoundError(f'No module named {name!r}')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = guarded_import\n"
+        "from sqlalchemy import String, create_engine\n"
+        "from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column\n"
+        "from advanced_alchemy.alembic.utils import drop_all, dump_tables\n"
+        "class Base(DeclarativeBase):\n"
+        "    pass\n"
+        "class Widget(Base):\n"
+        "    __tablename__ = 'widget_no_rich'\n"
+        "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+        "    name: Mapped[str] = mapped_column(String(50))\n"
+        f"engine = create_engine('sqlite:///{tmp_path / 'no_rich.db'}')\n"
+        "Base.metadata.create_all(engine)\n"
+        "with Session(engine) as s:\n"
+        "    s.add(Widget(id=1, name='sprocket'))\n"
+        "    s.commit()\n"
+        f"out_dir = pathlib.Path({str(tmp_path)!r}) / 'fixtures'\n"
+        "asyncio.run(dump_tables(out_dir, Session(engine), [Widget]))\n"
+        "assert (out_dir / 'widget_no_rich.json').exists()\n"
+        "asyncio.run(drop_all(engine, 'alembic_version', Base.metadata))\n"
+        "assert 'rich' not in sys.modules\n"
+        "assert 'rich_click' not in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=_subprocess_env(),
+        check=False,
+    )
+    assert result.returncode == 0, f"stderr={result.stderr}\nstdout={result.stdout}"

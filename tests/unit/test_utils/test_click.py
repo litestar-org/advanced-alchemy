@@ -314,3 +314,28 @@ def test_command_name_not_added_to_own_alias_mapping(monkeypatch: pytest.MonkeyP
     assert "status" not in alias_mapping
     assert "st" in alias_mapping
     assert "stat" in alias_mapping
+
+
+def test_missing_click_and_rich_click_raises_missing_dependency_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reloading cli_tools without rich_click or click raises MissingDependencyError."""
+    from advanced_alchemy.exceptions import MissingDependencyError
+
+    monkeypatch.delitem(sys.modules, "advanced_alchemy.utils.cli_tools", raising=False)
+    monkeypatch.delitem(sys.modules, "rich_click", raising=False)
+    monkeypatch.delitem(sys.modules, "click", raising=False)
+    real_import = builtins.__import__
+
+    def blocking_import(name: str, *args: object, **kwargs: object) -> object:
+        if name.split(".", 1)[0] in {"rich_click", "click"}:
+            raise ImportError(f"{name} not available")
+        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(builtins, "__import__", blocking_import)
+
+    with pytest.raises(MissingDependencyError) as exc_info:
+        importlib.import_module("advanced_alchemy.utils.cli_tools")
+
+    message = str(exc_info.value)
+    assert "Package 'click'" in message
+    assert "pip install advanced-alchemy[cli]" in message
+    assert "pip install click" in message

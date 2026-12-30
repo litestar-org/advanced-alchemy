@@ -34,7 +34,12 @@ try:
     _rich_click_aliases_supported = "aliases" in _rich_group_init_params
     _rich_group_cls = RichGroup
 except ImportError:
-    import click  # type: ignore[no-redef]
+    try:
+        import click  # type: ignore[no-redef]
+    except ImportError as exc:
+        from advanced_alchemy.exceptions import MissingDependencyError
+
+        raise MissingDependencyError(package="click", install_package="cli") from exc
 
 _RICH_CLICK_AVAILABLE: Final[bool] = _rich_click_available
 _RICH_CLICK_ALIASES_SUPPORTED: Final[bool] = _rich_click_aliases_supported

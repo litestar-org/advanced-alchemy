@@ -67,7 +67,7 @@ asyncpg = ["asyncpg>=0.29.0", "alembic-postgresql-enum>=1.10.0"]
 bcrypt = [
     "bcrypt>=5.0.0",
 ]
-cli = ["rich-click"]
+cli = ["click"]
 cockroachdb-asyncpg = ["asyncpg>=0.29.0", "sqlalchemy-cockroachdb>=2.0.2"]
 cockroachdb-psycopg = ["psycopg[binary,pool]>=3.2.3", "sqlalchemy-cockroachdb>=2.0.2"]
 cryptography = ["cryptography"]
@@ -89,7 +89,7 @@ pwdlib = ["pwdlib[argon2]"]
 pyodbc = ["pyodbc>=5.2.0"]
 pyotp = ["pyotp"]
 sanic = ["sanic", "sanic[ext]>=24.6.0"]
-shell = ["ipython", "rich-click"]
+shell = ["ipython", "click"]
 spanner = ["sqlalchemy-spanner>=1.11.0"]
 starlette = ["starlette"]
 uuid = ["uuid-utils>=0.6.1"]
@@ -174,7 +174,7 @@ lint = [
   "types-cryptography",
   "types-passlib",
 ]
-litestar = ["litestar[cli]>=2.23.0", "httpx"]
+litestar = ["litestar>=2.23.0", "httpx"]
 mssql-python = ["mssql-python ; python_version >= '3.10'"]
 oracledb = ["oracledb>=2.4.1"]
 psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]

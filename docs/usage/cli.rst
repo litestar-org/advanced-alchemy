@@ -38,6 +38,10 @@ Installation
 
             poetry add "advanced-alchemy[cli]"
 
+``advanced-alchemy[cli]`` installs ``click`` as the only required CLI package. When ``rich`` or ``rich-click`` is also installed, the CLI uses them automatically for styled output, tables, prompts, and help formatting.
+
+On Litestar 3.0 and later, the Litestar CLI integration (``litestar database``, ``database_group``, and ``SQLAlchemyInitPlugin.on_cli_init``) also requires ``rich`` because Litestar imports it unconditionally in its CLI utilities. Install it with ``pip install "litestar[cli]"`` or ``pip install rich``.
+
 To launch the interactive ``alchemy shell`` with IPython (tab completion, syntax highlighting, and top-level ``await``), install the ``shell`` extra instead or alongside ``cli``:
 
 .. tab-set::

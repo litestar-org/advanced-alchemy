@@ -7,6 +7,8 @@ litestar, sqlmodel, numpy, uuid-utils) are not installed.
 """
 
 import enum
+import re
+import sys
 from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import (
@@ -28,6 +30,7 @@ ARGON2_INSTALLED = find_spec("argon2") is not None
 ATTRS_INSTALLED = find_spec("attrs") is not None
 BCRYPT_INSTALLED = find_spec("bcrypt") is not None
 CATTRS_INSTALLED = find_spec("cattrs") is not None
+CLICK_INSTALLED = find_spec("click") is not None
 CRYPTOGRAPHY_INSTALLED = find_spec("cryptography") is not None
 LITESTAR_INSTALLED = find_spec("litestar") is not None
 MSGSPEC_INSTALLED = find_spec("msgspec") is not None
@@ -37,6 +40,8 @@ PASSLIB_INSTALLED = find_spec("passlib") is not None
 PWDLIB_INSTALLED = find_spec("pwdlib") is not None
 PYDANTIC_INSTALLED = find_spec("pydantic") is not None
 PYOTP_INSTALLED = find_spec("pyotp") is not None
+RICH_CLICK_INSTALLED = find_spec("rich_click") is not None
+RICH_INSTALLED = find_spec("rich") is not None
 SQLMODEL_INSTALLED = find_spec("sqlmodel") is not None
 UUID_UTILS_INSTALLED = find_spec("uuid_utils") is not None
 
@@ -331,6 +336,173 @@ class _UUIDUtilsStub:
         pass
 
 
+_RICH_MARKUP_RE = re.compile(r"(\\*)\[(/?(?:[a-zA-Z][a-zA-Z0-9_ ]*)?)\]|(\\*)\[")
+_ESCAPE_MARKUP_RE = re.compile(r"(\\*)\[")
+
+
+def _strip_rich_markup(text: str) -> str:
+    """Strip unescaped Rich markup tags and unescape literal brackets."""
+
+    def _replace(match: "re.Match[str]") -> str:
+        tag_slashes = match.group(1)
+        tag_body = match.group(2)
+        if tag_body is not None:
+            collapsed = "\\" * (len(tag_slashes) // 2)
+            if len(tag_slashes) % 2 == 1:
+                return f"{collapsed}[{tag_body}]"
+            if tag_body == "":
+                return f"{collapsed}[]"
+            return collapsed
+        literal_slashes = match.group(3)
+        if len(literal_slashes) % 2 == 1:
+            collapsed = "\\" * (len(literal_slashes) // 2)
+            return f"{collapsed}["
+        return match.group(0)
+
+    return _RICH_MARKUP_RE.sub(_replace, text)
+
+
+def _rich_escape_stub(
+    markup: str,
+    _escape: Any = _ESCAPE_MARKUP_RE.sub,
+) -> str:
+    """Placeholder for ``rich.markup.escape`` when ``rich`` is not installed."""
+
+    def _escape_brackets(match: "re.Match[str]") -> str:
+        backslashes = match.group(1)
+        return f"{backslashes}{backslashes}\\["
+
+    escaped: str = _escape(_escape_brackets, markup)
+    if escaped.endswith("\\") and not escaped.endswith("\\\\"):
+        return f"{escaped}\\"
+    return escaped
+
+
+class ConsoleLike:
+    """Plain-text fallback for ``rich.console.Console``."""
+
+    __slots__ = ()
+
+    def print(
+        self,
+        *objects: Any,
+        sep: str = " ",
+        end: str = "\n",
+        markup: bool = True,
+        **_kwargs: Any,
+    ) -> None:
+        """Write rendered objects to standard output."""
+        text = sep.join(str(obj) for obj in objects)
+        if markup:
+            text = _strip_rich_markup(text)
+        sys.stdout.write(f"{text}{end}")
+        sys.stdout.flush()
+
+    def rule(self, title: Any = "", *, characters: str = "-", **_kwargs: Any) -> None:
+        """Write a plain-text section rule to standard output."""
+        plain_title = _strip_rich_markup(str(title)).strip() if title else ""
+        line = f"--- {plain_title} ---" if plain_title else characters * 40
+        sys.stdout.write(f"{line}\n")
+        sys.stdout.flush()
+
+
+class TableLike:
+    """Plain-text fallback for ``rich.table.Table``."""
+
+    __slots__ = ("_columns", "_rows", "title")
+
+    def __init__(self, *headers: str, title: "Optional[str]" = None, **_kwargs: Any) -> None:
+        self.title = title
+        self._columns: list[str] = list(headers)
+        self._rows: list[tuple[str, ...]] = []
+
+    def add_column(self, header: str = "", **_kwargs: Any) -> None:
+        """Append a column header to the table."""
+        self._columns.append(header)
+
+    def add_row(self, *renderables: Any, **_kwargs: Any) -> None:
+        """Append a row of cell values to the table."""
+        self._rows.append(tuple(str(item) for item in renderables))
+
+    def __str__(self) -> str:
+        """Render the table as aligned plain-text columns."""
+        col_count = max(
+            [len(self._columns), *(len(row) for row in self._rows)],
+            default=0,
+        )
+        if col_count == 0:
+            return self.title or ""
+        headers = self._columns + [""] * (col_count - len(self._columns))
+        padded_rows = [row + ("",) * (col_count - len(row)) for row in self._rows]
+        widths = [
+            max(len(headers[idx]), *(len(row[idx]) for row in padded_rows)) if padded_rows else len(headers[idx])
+            for idx in range(col_count)
+        ]
+        lines: list[str] = []
+        if self.title:
+            lines.append(self.title)
+        header_line = "  ".join(headers[idx].ljust(widths[idx]) for idx in range(col_count)).rstrip()
+        divider_line = "  ".join("-" * widths[idx] for idx in range(col_count)).rstrip()
+        lines.extend((header_line, divider_line))
+        lines.extend("  ".join(row[idx].ljust(widths[idx]) for idx in range(col_count)).rstrip() for row in padded_rows)
+        return "\n".join(lines)
+
+
+class ConfirmLike:
+    """Plain-text fallback for ``rich.prompt.Confirm``."""
+
+    __slots__ = ()
+
+    @classmethod
+    def ask(cls, prompt: Any = "", *, default: Any = ..., **_kwargs: Any) -> bool:
+        """Ask a yes/no confirmation question via Click or standard input."""
+        plain_prompt = _strip_rich_markup(str(prompt))
+        resolved_default: Optional[bool] = None if default is ... or default is None else bool(default)
+        try:
+            import click
+        except ImportError:
+            suffix = " [Y/n]: " if resolved_default is True else " [y/N]: " if resolved_default is False else " [y/n]: "
+            while True:
+                answer = input(f"{plain_prompt}{suffix}").strip().lower()
+                if not answer and resolved_default is not None:
+                    return resolved_default
+                if answer in {"y", "yes"}:
+                    return True
+                if answer in {"n", "no"}:
+                    return False
+                sys.stdout.write("Please enter 'y' or 'n'.\n")
+                sys.stdout.flush()
+        else:
+            return bool(click.confirm(plain_prompt, default=resolved_default))
+
+
+class PromptLike:
+    """Plain-text fallback for ``rich.prompt.Prompt``."""
+
+    __slots__ = ()
+
+    @classmethod
+    def ask(cls, prompt: Any = "", *, default: Any = ..., **_kwargs: Any) -> str:
+        """Ask for a string value via Click or standard input."""
+        plain_prompt = _strip_rich_markup(str(prompt))
+        resolved_default: Any = None if default is ... else default
+        try:
+            import click
+        except ImportError:
+            suffix = f" [{resolved_default}]: " if resolved_default is not None else ": "
+            answer = input(f"{plain_prompt}{suffix}")
+            if not answer and resolved_default is not None:
+                return str(resolved_default)
+            return answer
+        else:
+            return str(click.prompt(plain_prompt, default=resolved_default))
+
+
+def _rich_get_console_stub() -> ConsoleLike:
+    """Placeholder for ``rich.get_console`` when ``rich`` is not installed."""
+    return ConsoleLike()
+
+
 if TYPE_CHECKING:
     from sqlalchemy.orm import Mapper
     from sqlalchemy.sql import FromClause
@@ -393,6 +565,21 @@ if TYPE_CHECKING:
         TypeAdapter = _TypeAdapterStub  # type: ignore[misc,assignment]
 
     PYDANTIC_MISSING: Any
+
+    try:
+        from rich import get_console as get_rich_console
+        from rich.console import Console as RichConsole
+        from rich.markup import escape as rich_escape
+        from rich.prompt import Confirm as RichConfirm
+        from rich.prompt import Prompt as RichPrompt
+        from rich.table import Table as RichTable
+    except ImportError:
+        RichConsole = ConsoleLike  # type: ignore[misc,assignment]
+        RichTable = TableLike  # type: ignore[misc,assignment]
+        RichConfirm = ConfirmLike  # type: ignore[misc,assignment]
+        RichPrompt = PromptLike  # type: ignore[misc,assignment]
+        get_rich_console = _rich_get_console_stub  # type: ignore[assignment]
+        rich_escape = _rich_escape_stub
 
     try:
         from sqlmodel import SQLModel as SQLModelBase
@@ -560,6 +747,33 @@ def _load_cattrs_shims() -> "dict[str, Any]":
     }
 
 
+def _load_rich_shims() -> "dict[str, Any]":
+    try:
+        from rich import get_console as _real_get_rich_console
+        from rich.console import Console as _RealRichConsole
+        from rich.markup import escape as _real_rich_escape
+        from rich.prompt import Confirm as _RealRichConfirm
+        from rich.prompt import Prompt as _RealRichPrompt
+        from rich.table import Table as _RealRichTable
+    except ImportError:
+        return {
+            "RichConsole": ConsoleLike,
+            "RichTable": TableLike,
+            "RichConfirm": ConfirmLike,
+            "RichPrompt": PromptLike,
+            "get_rich_console": _rich_get_console_stub,
+            "rich_escape": _rich_escape_stub,
+        }
+    return {
+        "RichConsole": _RealRichConsole,
+        "RichTable": _RealRichTable,
+        "RichConfirm": _RealRichConfirm,
+        "RichPrompt": _RealRichPrompt,
+        "get_rich_console": _real_get_rich_console,
+        "rich_escape": _real_rich_escape,
+    }
+
+
 def _load_uuid_utils_shims() -> "dict[str, Any]":
     try:
         import uuid_utils as _uuid_utils  # pyright: ignore[reportMissingImports]
@@ -596,6 +810,12 @@ _SHIM_GROUP_LOADERS: "dict[str, Callable[[], dict[str, Any]]]" = {
     "CattrsStructureHandlerNotFoundError": _load_cattrs_shims,
     "cattrs_structure": _load_cattrs_shims,
     "cattrs_unstructure": _load_cattrs_shims,
+    "RichConfirm": _load_rich_shims,
+    "RichConsole": _load_rich_shims,
+    "RichPrompt": _load_rich_shims,
+    "RichTable": _load_rich_shims,
+    "get_rich_console": _load_rich_shims,
+    "rich_escape": _load_rich_shims,
     "UUIDUtils": _load_uuid_utils_shims,
 }
 
@@ -632,6 +852,7 @@ __all__ = (
     "ATTRS_INSTALLED",
     "BCRYPT_INSTALLED",
     "CATTRS_INSTALLED",
+    "CLICK_INSTALLED",
     "CRYPTOGRAPHY_INSTALLED",
     "LITESTAR_INSTALLED",
     "MSGSPEC_INSTALLED",
@@ -643,6 +864,8 @@ __all__ = (
     "PYDANTIC_INSTALLED",
     "PYDANTIC_MISSING",
     "PYOTP_INSTALLED",
+    "RICH_CLICK_INSTALLED",
+    "RICH_INSTALLED",
     "SQLMODEL_INSTALLED",
     "UNSET",
     "UUID_UTILS_INSTALLED",
@@ -651,18 +874,26 @@ __all__ = (
     "BaseModel",
     "BaseModelLike",
     "CattrsStructureHandlerNotFoundError",
+    "ConfirmLike",
+    "ConsoleLike",
     "DTOData",
     "DTODataLike",
     "DataclassProtocol",
     "DecodeError",
     "DictProtocol",
     "FailFast",
+    "PromptLike",
+    "RichConfirm",
+    "RichConsole",
+    "RichPrompt",
+    "RichTable",
     "SQLModelBase",
     "SQLModelBaseLike",
     "Struct",
     "StructLike",
     "T",
     "T_co",
+    "TableLike",
     "TypeAdapter",
     "TypeAdapterProtocol",
     "UUIDUtils",
@@ -676,8 +907,10 @@ __all__ = (
     "cattrs_structure",
     "cattrs_unstructure",
     "convert",
+    "get_rich_console",
     "is_struct",
     "is_struct_type",
     "msgspec_asdict",
     "msgspec_fields",
+    "rich_escape",
 )
