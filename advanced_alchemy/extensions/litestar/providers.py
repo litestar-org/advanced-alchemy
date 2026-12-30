@@ -10,7 +10,6 @@ import datetime as dt
 import inspect
 import re
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping
-from functools import partial
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -25,14 +24,22 @@ from typing import (
 from uuid import UUID
 
 from litestar import Request
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import ValidationException
 from litestar.params import QueryParameter, SkipValidation
-from litestar.utils.signature import ParsedSignature
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from advanced_alchemy.config import SQLAlchemyAsyncConfig as BaseAsyncConfig
 from advanced_alchemy.config import SQLAlchemySyncConfig as BaseSyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
+from advanced_alchemy.extensions.litestar._di import (
+    HAS_LITESTAR_PROVIDER,
+    DependencyProvider,
+    create_dependency_provider,
+    create_type_alias_provider,
+    get_provider_callable,
+)
 from advanced_alchemy.filters import (
     BeforeAfterFilter,
     BooleanFilter,
@@ -91,8 +98,6 @@ from advanced_alchemy.utils.text import camelize
 
 if TYPE_CHECKING:
     from sqlalchemy import Select
-    from sqlalchemy.ext.asyncio import AsyncSession
-    from sqlalchemy.orm import Session
 
     from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
     from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
@@ -436,7 +441,7 @@ def create_service_provider(
         )
 
     if is_async:
-        async_session_type_annotation = NamedDependency[SkipValidation[Optional["AsyncSession"]]]
+        async_session_type_annotation = NamedDependency[SkipValidation[Optional[AsyncSession]]]
         return_type_annotation = AsyncGenerator[service_class, None]  # type: ignore[valid-type]
 
         async def provide_service_async(*args: Any, **kwargs: Any) -> "AsyncGenerator[Any, None]":
@@ -451,7 +456,7 @@ def create_service_provider(
             return_type_annotation,
         )
 
-    sync_session_type_annotation = NamedDependency[SkipValidation[Optional["Session"]]]
+    sync_session_type_annotation = NamedDependency[SkipValidation[Optional[Session]]]
     return_type_annotation = Generator[service_class, None, None]  # type: ignore[misc,assignment,valid-type]
 
     def provide_service_sync(*args: Any, **kwargs: Any) -> "Generator[Any, None, None]":
@@ -486,7 +491,7 @@ def _create_service_group_filter_dependencies(
     filters: "Union[FilterConfig, type[FilterSet[Any]], Mapping[str, Union[FilterConfig, type[FilterSet[Any]]]]]",
     dep_defaults: "Optional[DependencyDefaults]",
     scoped_filters: bool,
-) -> dict[str, Provide]:
+) -> dict[str, DependencyProvider]:
     """Create scoped filter dependencies for each configured service in a ServiceGroup."""
     if not isinstance(cast("Any", filters), Mapping):
         msg = f"ServiceGroup filters must map service attribute names to FilterConfig dictionaries on {service_class.__name__}."
@@ -497,7 +502,7 @@ def _create_service_group_filter_dependencies(
         base_prefix = cast("str", dep_defaults.prefix).rstrip("_")
     elif scoped_filters:
         base_prefix = key.rstrip("_")
-    deps: dict[str, Provide] = {}
+    deps: dict[str, DependencyProvider] = {}
     for attr_name, attr_filter_config in cast(
         "Mapping[str, Union[FilterConfig, type[FilterSet[Any]]]]", filters
     ).items():
@@ -531,7 +536,7 @@ def create_service_dependencies(
         ]
     ],
     /,
-    key: str,
+    key: Optional[str] = None,
     statement: "Optional[Select[Any]]" = None,
     config: "Optional[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]]" = None,
     error_messages: "Optional[Union[ErrorMessages, EmptyType]]" = Empty,
@@ -542,12 +547,17 @@ def create_service_dependencies(
     count_with_window_function: Optional[bool] = None,
     dep_defaults: "Optional[DependencyDefaults]" = None,
     scoped_filters: bool = False,
-) -> dict[str, Provide]:
+) -> dict[Any, DependencyProvider]:
     """Create dependency providers for a service or ServiceGroup and optional filters.
 
+    On Litestar 3.0, registers a type-keyed alias provider for ``service_class``
+    forwarding from ``key`` when ``key`` is supplied, or registers the service
+    provider directly under ``service_class`` when ``key`` is ``None``.
+
     Args:
-        key: The key to use for the dependency provider.
         service_class: The service or ServiceGroup class to create a dependency provider for.
+        key: The named key to use for the dependency provider. Required on Litestar 2.x;
+            optional on Litestar 3.0.
         statement: The statement to use for a single service.
         config: The configuration to use for the service.
         error_messages: The error messages to use for the service.
@@ -559,11 +569,17 @@ def create_service_dependencies(
         dep_defaults: The dependency defaults to use for the service.
         scoped_filters: Whether to scope the filter dependency keys to the service key.
 
+    Raises:
+        ImproperConfigurationError: If ``key`` is ``None`` on Litestar 2.x.
+
     Returns:
         A dictionary of dependency providers for the service or ServiceGroup.
     """
+    if key is None and not HAS_LITESTAR_PROVIDER:
+        msg = "A string 'key' is required for create_service_dependencies when using Litestar 2.x."
+        raise ImproperConfigurationError(msg)
+
     is_group = issubclass(service_class, ServiceGroup)
-    is_async = _is_async_provider_target(service_class, config)
     provider_factory: Callable[..., Callable[..., Any]] = cast("Any", create_service_provider)
     svc = provider_factory(
         service_class,
@@ -575,15 +591,22 @@ def create_service_dependencies(
         uniquify,
         count_with_window_function,
     )
-    deps: dict[str, Provide] = {key: Provide(svc) if is_async else Provide(svc, sync_to_thread=False)}
+    deps: dict[Any, DependencyProvider]
+    if key is None:
+        deps = {service_class: create_dependency_provider(svc, key=service_class, sync_to_thread=False)}
+    else:
+        deps = {key: create_dependency_provider(svc, key=key, sync_to_thread=False)}
+        if HAS_LITESTAR_PROVIDER:
+            deps[service_class] = create_type_alias_provider(key, service_class)
     if not filters:
         return deps
 
+    prefix_key = key if key is not None else service_class.__name__
     if is_group:
         deps.update(
             _create_service_group_filter_dependencies(
                 cast("type[ServiceGroup]", service_class),
-                key,
+                prefix_key,
                 filters,
                 dep_defaults,
                 scoped_filters,
@@ -591,7 +614,7 @@ def create_service_dependencies(
         )
         return deps
 
-    effective_dep_defaults = _resolve_single_service_dep_defaults(key, dep_defaults, scoped_filters)
+    effective_dep_defaults = _resolve_single_service_dep_defaults(prefix_key, dep_defaults, scoped_filters)
     if isinstance(filters, type):
         deps.update(create_filter_dependencies(filters, effective_dep_defaults))
         return deps
@@ -612,7 +635,7 @@ def create_filter_dependencies(
     config: Union[FilterConfig, type[FilterSet[Any]]],
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
     model: Optional[type[Any]] = None,
-) -> dict[str, Provide]:
+) -> dict[str, DependencyProvider]:
     """Create a dependency provider for the combined filter function.
 
     Args:
@@ -625,7 +648,7 @@ def create_filter_dependencies(
     """
     prefix = getattr(dep_defaults, "prefix", None)
     if isinstance(config, type):
-        provide = Provide(
+        provide = create_dependency_provider(
             create_filterset_dependency(
                 config,
                 prefix=prefix,
@@ -634,15 +657,20 @@ def create_filter_dependencies(
                 cursor_defaults_getter=_cursor_defaults,
                 error_factory=lambda exc: ValidationException(detail=str(exc)),
             ),
+            key=dep_defaults.FILTERS_DEPENDENCY_KEY,
             sync_to_thread=False,
         )
         clean_prefix = prefix.strip() if prefix else ""
         if clean_prefix:
-            provide = _scope_filter_provider(provide, _normalize_param_prefix(clean_prefix))
+            provide = _scope_filter_provider(
+                provide,
+                _normalize_param_prefix(clean_prefix),
+                key=dep_defaults.FILTERS_DEPENDENCY_KEY,
+            )
         return {dep_defaults.FILTERS_DEPENDENCY_KEY: provide}
     aliases = resolve_filter_aliases(config, prefix=prefix, model=model)
     cache_key = filter_cache_key(_CACHE_NAMESPACE, config, dep_defaults, aliases, model=model)
-    deps = cast("Optional[dict[str, Provide]]", dep_cache.get_dependencies(cache_key))
+    deps = cast("Optional[dict[str, DependencyProvider]]", dep_cache.get_dependencies(cache_key))
     if deps is not None:
         return deps
     deps = _create_statement_filters(config, dep_defaults, aliases=aliases, model=model)
@@ -737,7 +765,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
     include_aggregate: bool = True,
     aliases: Optional[dict[str, str]] = None,
     model: Optional[type[Any]] = None,
-) -> dict[str, Provide]:
+) -> dict[str, DependencyProvider]:
     """Create filter dependencies based on configuration.
 
     Args:
@@ -748,9 +776,9 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         model: Optional SQLAlchemy model class for inferring ``filter_fields`` and validating ``sort_fields``.
 
     Returns:
-        dict[str, Provide]: Dictionary of filter provider functions
+        dict[str, DependencyProvider]: Dictionary of filter provider functions
     """
-    filters: dict[str, Provide] = {}
+    filters: dict[str, DependencyProvider] = {}
     prefix = getattr(dep_defaults, "prefix", None)
     clean_prefix = prefix.rstrip("_") if isinstance(prefix, str) else ""
     prefix_str = f"{clean_prefix}_" if clean_prefix else ""
@@ -765,7 +793,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         ) -> InCollectionFilter:  # pyright: ignore[reportMissingTypeArgument]
             return InCollectionFilter(field_name=config.get("id_field", "id"), values=ids)
 
-        filters[dep_defaults.ID_FILTER_DEPENDENCY_KEY] = Provide(provide_id_filter, sync_to_thread=False)  # pyright: ignore[reportUnknownArgumentType]
+        id_key = dep_defaults.ID_FILTER_DEPENDENCY_KEY
+        filters[id_key] = create_dependency_provider(provide_id_filter, key=id_key, sync_to_thread=False)  # pyright: ignore[reportUnknownArgumentType]
 
     if config.get("created_at", False):
 
@@ -775,7 +804,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         ) -> BeforeAfterFilter:
             return BeforeAfterFilter("created_at", created_at_before, created_at_after)
 
-        filters[dep_defaults.CREATED_FILTER_DEPENDENCY_KEY] = Provide(provide_created_filter, sync_to_thread=False)
+        created_key = dep_defaults.CREATED_FILTER_DEPENDENCY_KEY
+        filters[created_key] = create_dependency_provider(provide_created_filter, key=created_key, sync_to_thread=False)
 
     if config.get("updated_at", False):
 
@@ -785,7 +815,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         ) -> BeforeAfterFilter:
             return BeforeAfterFilter("updated_at", updated_at_before, updated_at_after)
 
-        filters[dep_defaults.UPDATED_FILTER_DEPENDENCY_KEY] = Provide(provide_updated_filter, sync_to_thread=False)
+        updated_key = dep_defaults.UPDATED_FILTER_DEPENDENCY_KEY
+        filters[updated_key] = create_dependency_provider(provide_updated_filter, key=updated_key, sync_to_thread=False)
 
     default_pagination_size, max_pagination_size = resolve_pagination_bounds(
         config, default_size=dep_defaults.DEFAULT_PAGINATION_SIZE
@@ -805,11 +836,15 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         ) -> LimitOffsetFilter:
             return LimitOffsetFilter(page_size, page_size * (current_page - 1))
 
-        filters[dep_defaults.LIMIT_OFFSET_FILTER_DEPENDENCY_KEY] = Provide(
-            provide_limit_offset_pagination, sync_to_thread=False
+        limit_offset_key = dep_defaults.LIMIT_OFFSET_FILTER_DEPENDENCY_KEY
+        filters[limit_offset_key] = create_dependency_provider(
+            provide_limit_offset_pagination,
+            key=limit_offset_key,
+            sync_to_thread=False,
         )
     elif config.get("pagination_type") == "cursor":
-        filters[dep_defaults.CURSOR_FILTER_DEPENDENCY_KEY] = Provide(
+        cursor_key = dep_defaults.CURSOR_FILTER_DEPENDENCY_KEY
+        filters[cursor_key] = create_dependency_provider(
             create_cursor_filter_provider(
                 resolve_cursor_settings(config, model),
                 alias_for,
@@ -822,6 +857,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 error_factory=lambda exc, _field_alias: ValidationException(detail=str(exc)),
                 sort_order_param_kwargs={"title": "Sort order"},
             ),
+            key=cursor_key,
             sync_to_thread=False,
         )
 
@@ -851,7 +887,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 escape_wildcards=config.get("search_escape_wildcards", False),
             )
 
-        filters[dep_defaults.SEARCH_FILTER_DEPENDENCY_KEY] = Provide(provide_search_filter, sync_to_thread=False)
+        search_key = dep_defaults.SEARCH_FILTER_DEPENDENCY_KEY
+        filters[search_key] = create_dependency_provider(provide_search_filter, key=search_key, sync_to_thread=False)
 
     order_by_provided = config.get("pagination_type") != "cursor"
     if order_by_provided and (sort_fields_cfg := config.get("sort_fields")):
@@ -861,7 +898,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
         if default_sort_field is not None and default_sort_field not in allowed_sort_fields:
             msg = f"Default sort_field {default_sort_field!r} must be included in sort_fields"
             raise ImproperConfigurationError(msg)
-        filters[dep_defaults.ORDER_BY_FILTER_DEPENDENCY_KEY] = Provide(
+        order_by_key = dep_defaults.ORDER_BY_FILTER_DEPENDENCY_KEY
+        filters[order_by_key] = create_dependency_provider(
             _create_repeatable_order_by_filter_provider(
                 allowed_sort_fields,
                 default_sort_field,
@@ -869,13 +907,16 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 alias_for,
                 config.get("sort_nulls"),
             ),
+            key=order_by_key,
             sync_to_thread=False,
         )
     elif order_by_provided and (sort_field := config.get("sort_field")):
-        filters[dep_defaults.ORDER_BY_FILTER_DEPENDENCY_KEY] = Provide(
+        order_by_key = dep_defaults.ORDER_BY_FILTER_DEPENDENCY_KEY
+        filters[order_by_key] = create_dependency_provider(
             _create_order_by_filter_provider(
                 sort_field, config.get("sort_order", "desc"), alias_for, config.get("sort_nulls")
             ),
+            key=order_by_key,
             sync_to_thread=False,
         )
 
@@ -892,7 +933,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 builder=_make_collection_filter_builder(NotInCollectionFilter, field_def.name),
                 provider_name=f"provide_not_in_filter_{field_def.name}",
             )
-            filters[f"{prefix_str}{field_def.name}_not_in_filter"] = Provide(not_in_provider, sync_to_thread=False)
+            not_in_key = f"{prefix_str}{field_def.name}_not_in_filter"
+            filters[not_in_key] = create_dependency_provider(not_in_provider, key=not_in_key, sync_to_thread=False)
 
     if in_fields := config.get("in_fields"):
         for field_def in normalize_field_name_types(in_fields):
@@ -907,7 +949,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 builder=_make_collection_filter_builder(InCollectionFilter, field_def.name),
                 provider_name=f"provide_in_filter_{field_def.name}",
             )
-            filters[f"{prefix_str}{field_def.name}_in_filter"] = Provide(in_provider, sync_to_thread=False)
+            in_key = f"{prefix_str}{field_def.name}_in_filter"
+            filters[in_key] = create_dependency_provider(in_provider, key=in_key, sync_to_thread=False)
 
     if boolean_fields := config.get("boolean_fields"):
         for boolean_field_def in normalize_field_name_types(boolean_fields):
@@ -918,9 +961,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 builder=_make_boolean_filter_builder(boolean_field_def.name),
                 provider_name=f"provide_boolean_filter_{boolean_field_def.name}",
             )
-            filters[f"{prefix_str}{boolean_field_def.name}_boolean_filter"] = Provide(
-                boolean_provider, sync_to_thread=False
-            )
+            boolean_key = f"{prefix_str}{boolean_field_def.name}_boolean_filter"
+            filters[boolean_key] = create_dependency_provider(boolean_provider, key=boolean_key, sync_to_thread=False)
 
     if choice_fields := config.get("choice_fields"):
         for choice_field_def in normalize_choice_field_types(choice_fields):
@@ -934,9 +976,8 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 builder=_make_collection_filter_builder(ChoicesFilter, choice_field_def.name),
                 provider_name=f"provide_choices_filter_{choice_field_def.name}",
             )
-            filters[f"{prefix_str}{choice_field_def.name}_choices_filter"] = Provide(
-                choices_provider, sync_to_thread=False
-            )
+            choices_key = f"{prefix_str}{choice_field_def.name}_choices_filter"
+            filters[choices_key] = create_dependency_provider(choices_provider, key=choices_key, sync_to_thread=False)
 
     if filter_fields_cfg := config.get("filter_fields"):
         field_specs = resolve_filter_fields(filter_fields_cfg, model)
@@ -960,19 +1001,19 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 ignore_case=field_ignore_case,
                 escape_wildcards=field_escape_wildcards,
             )
-            filters[f"{prefix_str}field_{group_slug}_filter"] = Provide(field_provider, sync_to_thread=False)
+            field_key = f"{prefix_str}field_{group_slug}_filter"
+            filters[field_key] = create_dependency_provider(field_provider, key=field_key, sync_to_thread=False)
 
     if clean_prefix and filters:
         param_prefix = _normalize_param_prefix(clean_prefix)
-        filters = {dep_key: _scope_filter_provider(provide, param_prefix) for dep_key, provide in filters.items()}
+        filters = {
+            dep_key: _scope_filter_provider(provide, param_prefix, key=dep_key) for dep_key, provide in filters.items()
+        }
 
     if filters and include_aggregate:
         aggregate = _create_filter_aggregate_function(config, dep_defaults, filters)
-        dependency = Provide(aggregate, sync_to_thread=False)
-        dependency.parsed_fn_signature = ParsedSignature.from_signature(
-            inspect.signature(aggregate), aggregate.__annotations__
-        )
-        filters[dep_defaults.FILTERS_DEPENDENCY_KEY] = dependency
+        filters_key = dep_defaults.FILTERS_DEPENDENCY_KEY
+        filters[filters_key] = create_dependency_provider(aggregate, key=filters_key, sync_to_thread=False)
 
     return filters
 
@@ -996,9 +1037,14 @@ def _normalize_param_prefix(clean_prefix: str) -> str:
     return f"p_{ident}_" if ident and ident[0].isdigit() else (f"{ident}_" if ident else "scoped_")
 
 
-def _scope_filter_provider(provide: Provide, param_prefix: str) -> Provide:
+def _scope_filter_provider(
+    provide: DependencyProvider,
+    param_prefix: str,
+    *,
+    key: Optional[str] = None,
+) -> DependencyProvider:
     """Namespace a filter dependency callable's parameter names to avoid DI collisions."""
-    dependency = provide.dependency
+    dependency = get_provider_callable(provide)
     signature = inspect.signature(dependency)
     annotations = getattr(dependency, "__annotations__", {})
     param_map: list[tuple[str, str]] = []
@@ -1020,15 +1066,14 @@ def _scope_filter_provider(provide: Provide, param_prefix: str) -> Provide:
     scoped_signature = inspect.Signature(parameters, return_annotation=signature.return_annotation)
     scoped_dependency.__signature__ = scoped_signature  # type: ignore[attr-defined]
     scoped_dependency.__annotations__ = scoped_annotations
-    scoped_provide = Provide(scoped_dependency, sync_to_thread=False)
-    scoped_provide.parsed_fn_signature = ParsedSignature.from_signature(scoped_signature, scoped_annotations)
-    return scoped_provide
+    dep_key = key if key is not None else cast("str", getattr(provide, "key", scoped_dependency.__name__))
+    return create_dependency_provider(scoped_dependency, key=dep_key, sync_to_thread=False)
 
 
 def _create_filter_aggregate_function(
     config: FilterConfig,
     dep_defaults: DependencyDefaults = DEPENDENCY_DEFAULTS,
-    providers: Optional[dict[str, Provide]] = None,
+    providers: Optional[dict[str, DependencyProvider]] = None,
 ) -> Callable[..., list[FilterTypes]]:
     """Build aggregate metadata from the registered dependencies themselves.
 
@@ -1048,11 +1093,11 @@ def _create_filter_aggregate_function(
         annotation = NamedDependency[SkipValidation[Any]]
         parameters.append(inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY, annotation=annotation))
         annotations[key] = annotation
-    aggregate = partial(_aggregate_filters, tuple(keys))
-    aggregate.__signature__ = inspect.Signature(parameters, return_annotation=list[FilterTypes])  # type: ignore[attr-defined]
-    aggregate.__annotations__ = {**annotations, "return": list[FilterTypes]}
-    return aggregate
+    filter_keys = tuple(keys)
 
+    def provide_filters(**kwargs: Any) -> list[FilterTypes]:
+        return cast("list[FilterTypes]", aggregate_filter_values(kwargs.get(key) for key in filter_keys))
 
-def _aggregate_filters(keys: tuple[str, ...], **kwargs: Any) -> list[FilterTypes]:
-    return cast("list[FilterTypes]", aggregate_filter_values(kwargs.get(key) for key in keys))
+    provide_filters.__signature__ = inspect.Signature(parameters, return_annotation=list[FilterTypes])  # type: ignore[attr-defined]
+    provide_filters.__annotations__ = {**annotations, "return": list[FilterTypes]}
+    return provide_filters
