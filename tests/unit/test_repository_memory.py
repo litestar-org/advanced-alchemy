@@ -27,7 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, foreign, mapped_column, relationship
 
 from advanced_alchemy.exceptions import MultipleResultsFoundError
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository, SQLAlchemySyncRepository
@@ -905,3 +905,36 @@ async def test_mock_repository_excluded_fk_composite_join_falsy_and_prepopulated
         is_async=is_async,
     )
     assert uuid_child.parent is uuid_parent
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_foreign_primaryjoin_without_db_fk(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class LogicalFkBase(DeclarativeBase):
+        pass
+
+    class Parent(LogicalFkBase):
+        __tablename__ = "logical_parents"
+        __table_args__ = {"schema": "app"}
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class Child(LogicalFkBase):
+        __tablename__ = "logical_children"
+        __table_args__ = {"schema": "app"}
+        id: Mapped[int] = mapped_column(primary_key=True)
+        parent_id: Mapped[Optional[int]] = mapped_column(nullable=True)
+        parent: Mapped[Optional[Parent]] = relationship(
+            primaryjoin=lambda: foreign(Child.parent_id) == Parent.id,
+        )
+
+    parent_repo = _make_mock_repo(Parent, is_async=is_async)
+    child_repo = _make_mock_repo(Child, is_async=is_async)
+
+    parent = await _add_item(parent_repo, Parent(id=1), is_async=is_async)
+    child = await _add_item(child_repo, Child(id=10, parent_id=1), is_async=is_async)
+    orphan = await _add_item(child_repo, Child(id=20, parent_id=999), is_async=is_async)
+
+    assert child.parent is parent
+    assert orphan.parent is None

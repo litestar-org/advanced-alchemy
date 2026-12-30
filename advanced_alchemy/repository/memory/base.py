@@ -402,11 +402,7 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
             if len(pairs) != 1:
                 continue
             local_col, remote_col = pairs[0]
-            if (
-                not local_col.foreign_keys
-                or not getattr(remote_col, "primary_key", False)
-                or len(relationship.mapper.primary_key) != 1
-            ):
+            if not getattr(remote_col, "primary_key", False) or len(relationship.mapper.primary_key) != 1:
                 continue
             try:
                 attr_name = obj_mapper.get_property_by_column(local_col).key
