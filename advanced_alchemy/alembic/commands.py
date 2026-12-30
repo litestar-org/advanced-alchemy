@@ -2,10 +2,13 @@ import contextlib
 import importlib
 import inspect
 import sys
-from typing import TYPE_CHECKING, Any, Callable, Optional, TextIO, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Final, Optional, TextIO, TypeVar, Union, cast
 
 from alembic.config import Config as _AlembicCommandConfig
 from alembic.ddl.impl import DefaultImpl
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from typing_extensions import ParamSpec
 
 from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
@@ -16,13 +19,25 @@ if TYPE_CHECKING:
     from argparse import Namespace
     from collections.abc import Mapping, Sequence
     from pathlib import Path
+    from types import TracebackType
 
     from alembic.runtime.environment import ProcessRevisionDirectiveFn
     from alembic.script.base import Script
-    from sqlalchemy import Engine
-    from sqlalchemy.ext.asyncio import AsyncEngine
 
     from advanced_alchemy.config.sync import SQLAlchemySyncConfig
+
+__all__ = (
+    "AlembicCommandConfig",
+    "AlembicCommands",
+    "AlembicConnectionContext",
+    "AlembicDuckDBImpl",
+    "AlembicSpannerImpl",
+    "AsyncAlembicCommands",
+)
+
+_UNSET: Final[object] = object()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
 class AlembicSpannerImpl(DefaultImpl):
@@ -160,10 +175,9 @@ class AlembicCommands:
 
     Uses the engine from ``sqlalchemy_config.get_engine()`` without disposing
     caller-owned engines when running against the bundled ``env.py`` templates.
-    To share an active connection, or run migrations from inside an already
-    running asyncio event loop via ``await connection.run_sync(...)``, assign
-    the synchronous SQLAlchemy ``Connection`` to
-    ``self.config.attributes["connection"]`` before invoking a command.
+    Use :meth:`use_connection` to share an active SQLAlchemy connection or run
+    migrations inside an active asyncio event loop with automatic cleanup of
+    ``config.attributes["connection"]``.
     """
 
     def __init__(self, sqlalchemy_config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]") -> None:
@@ -174,6 +188,53 @@ class AlembicCommands:
         """
         self.sqlalchemy_config = sqlalchemy_config
         self.config = self._get_alembic_command_config()
+
+    def use_connection(
+        self,
+        connection: "Optional[Union[Connection, AsyncConnection]]" = None,
+    ) -> "AlembicConnectionContext":
+        """Bind a shared connection for programmatic Alembic commands.
+
+        Supports both synchronous (``with``) and asynchronous (``async with``)
+        usage. When ``connection`` is omitted, opens a connection via
+        ``engine.connect()`` (preserving ``op.get_context().autocommit_block()``),
+        commits any uncommitted transaction on normal exit if the connection is
+        still valid (for example after read-only commands such as ``current()``
+        trigger SQLAlchemy 2.0 autobegin before ``upgrade()``), and closes the
+        connection on exit without disposing the engine. Because each command
+        may commit its own transaction when no outer transaction is active,
+        omitting ``connection`` does not wrap multiple commands in a single
+        atomic transaction; pass a connection opened with ``engine.begin()``
+        when atomic rollback across commands is required.
+
+        When ``connection`` is supplied, borrows it without committing, rolling
+        back, or closing it. In both modes, ``self.config.attributes["connection"]``
+        is restored to its previous value (or removed if unset) on exit,
+        including when an exception is raised.
+
+        A single :class:`AlembicCommands` instance shares mutable
+        ``config.attributes`` state and is not safe for concurrent
+        ``use_connection()`` contexts. Create a separate instance per concurrent
+        task or thread.
+
+        Example:
+            Sync and async usage::
+
+                with alembic_commands.use_connection() as cmds:
+                    cmds.upgrade("head")
+
+                async with alembic_commands.use_connection() as cmds:
+                    await cmds.upgrade("head")
+
+        Args:
+            connection: Optional active :class:`~sqlalchemy.engine.Connection`
+                or :class:`~sqlalchemy.ext.asyncio.AsyncConnection` to share.
+
+        Returns:
+            A sync and async context manager yielding :class:`AlembicCommands`
+            for ``with`` or :class:`AsyncAlembicCommands` for ``async with``.
+        """
+        return AlembicConnectionContext(commands=self, connection=connection)
 
     def upgrade(
         self,
@@ -498,3 +559,464 @@ class AlembicCommands:
         self.config = AlembicCommandConfig(**kwargs)
         self.config.set_main_option("script_location", self.sqlalchemy_config.alembic_config.script_location)
         return self.config
+
+
+class AsyncAlembicCommands:
+    """Async wrapper executing :class:`AlembicCommands` over a shared :class:`~sqlalchemy.ext.asyncio.AsyncConnection`.
+
+    Each command runs through :meth:`~sqlalchemy.ext.asyncio.AsyncConnection.run_sync`
+    so Alembic migrations can run inside an active asyncio event loop without
+    manual greenlet bridging or nested ``asyncio.run()`` calls.
+    """
+
+    __slots__ = ("_active", "_commands", "_connection")
+
+    def __init__(
+        self,
+        commands: "AlembicCommands",
+        connection: AsyncConnection,
+    ) -> None:
+        """Initialize the AsyncAlembicCommands wrapper.
+
+        Args:
+            commands: The underlying :class:`AlembicCommands` instance.
+            connection: Active :class:`~sqlalchemy.ext.asyncio.AsyncConnection` to execute commands on.
+        """
+        self._commands = commands
+        self._connection = connection
+        self._active = True
+
+    @property
+    def config(self) -> "AlembicCommandConfig":
+        """Return the underlying Alembic command configuration."""
+        return self._commands.config
+
+    @property
+    def sqlalchemy_config(self) -> "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]":
+        """Return the underlying SQLAlchemy configuration."""
+        return self._commands.sqlalchemy_config
+
+    @property
+    def connection(self) -> AsyncConnection:
+        """Return the active async connection bound to this context."""
+        return self._connection
+
+    async def upgrade(
+        self,
+        revision: str = "head",
+        sql: bool = False,
+        tag: "Optional[str]" = None,
+        **kwargs: Any,
+    ) -> None:
+        """Run :meth:`AlembicCommands.upgrade` on the bound async connection."""
+        return await self._run(self._commands.upgrade, revision=revision, sql=sql, tag=tag, **kwargs)
+
+    async def downgrade(
+        self,
+        revision: str = "head",
+        sql: bool = False,
+        tag: "Optional[str]" = None,
+        **kwargs: Any,
+    ) -> None:
+        """Run :meth:`AlembicCommands.downgrade` on the bound async connection."""
+        return await self._run(self._commands.downgrade, revision=revision, sql=sql, tag=tag, **kwargs)
+
+    async def branches(self, verbose: bool = False, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.branches` on the bound async connection."""
+        return await self._run(self._commands.branches, verbose=verbose, **kwargs)
+
+    async def check(self, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.check` on the bound async connection."""
+        return await self._run(self._commands.check, **kwargs)
+
+    async def current(self, verbose: bool = False, check_heads: bool = False, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.current` on the bound async connection."""
+        return await self._run(self._commands.current, verbose=verbose, check_heads=check_heads, **kwargs)
+
+    async def edit(self, revision: str, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.edit` on the bound async connection."""
+        return await self._run(self._commands.edit, revision=revision, **kwargs)
+
+    async def ensure_version(self, sql: bool = False, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.ensure_version` on the bound async connection."""
+        return await self._run(self._commands.ensure_version, sql=sql, **kwargs)
+
+    async def heads(self, verbose: bool = False, resolve_dependencies: bool = False, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.heads` on the bound async connection."""
+        return await self._run(
+            self._commands.heads,
+            verbose=verbose,
+            resolve_dependencies=resolve_dependencies,
+            **kwargs,
+        )
+
+    async def history(
+        self,
+        rev_range: "Optional[str]" = None,
+        verbose: bool = False,
+        indicate_current: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """Run :meth:`AlembicCommands.history` on the bound async connection."""
+        return await self._run(
+            self._commands.history,
+            rev_range=rev_range,
+            verbose=verbose,
+            indicate_current=indicate_current,
+            **kwargs,
+        )
+
+    async def merge(
+        self,
+        revisions: str,
+        message: "Optional[str]" = None,
+        branch_label: "Optional[str]" = None,
+        rev_id: "Optional[str]" = None,
+        splice: bool = False,
+        **kwargs: Any,
+    ) -> "Union[Script, None]":
+        """Run :meth:`AlembicCommands.merge` on the bound async connection.
+
+        Returns:
+            The resulting merge script, if any.
+        """
+        return await self._run(
+            self._commands.merge,
+            revisions=revisions,
+            message=message,
+            branch_label=branch_label,
+            rev_id=rev_id,
+            splice=splice,
+            **kwargs,
+        )
+
+    async def revision(
+        self,
+        message: "Optional[str]" = None,
+        autogenerate: bool = False,
+        sql: bool = False,
+        head: str = "head",
+        splice: bool = False,
+        branch_label: "Optional[str]" = None,
+        version_path: "Optional[str]" = None,
+        rev_id: "Optional[str]" = None,
+        depends_on: "Optional[Union[str, Sequence[str]]]" = None,
+        process_revision_directives: "Optional[ProcessRevisionDirectiveFn]" = None,
+        **kwargs: Any,
+    ) -> "Union[Script, list[Optional[Script]], None]":
+        """Run :meth:`AlembicCommands.revision` on the bound async connection.
+
+        Returns:
+            The resulting script(s) from the revision.
+        """
+        return await self._run(
+            self._commands.revision,
+            message=message,
+            autogenerate=autogenerate,
+            sql=sql,
+            head=head,
+            splice=splice,
+            branch_label=branch_label,
+            version_path=version_path,
+            rev_id=rev_id,
+            depends_on=depends_on,
+            process_revision_directives=process_revision_directives,
+            **kwargs,
+        )
+
+    async def show(self, rev: Any, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.show` on the bound async connection."""
+        return await self._run(self._commands.show, rev=rev, **kwargs)
+
+    async def init(
+        self,
+        directory: str,
+        package: bool = False,
+        multidb: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """Run :meth:`AlembicCommands.init` on the bound async connection."""
+        return await self._run(self._commands.init, directory=directory, package=package, multidb=multidb, **kwargs)
+
+    async def list_templates(self, **kwargs: Any) -> None:
+        """Run :meth:`AlembicCommands.list_templates` on the bound async connection."""
+        return await self._run(self._commands.list_templates, **kwargs)
+
+    async def stamp(
+        self,
+        revision: str,
+        sql: bool = False,
+        tag: "Optional[str]" = None,
+        purge: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """Run :meth:`AlembicCommands.stamp` on the bound async connection."""
+        return await self._run(self._commands.stamp, revision=revision, sql=sql, tag=tag, purge=purge, **kwargs)
+
+    def deactivate(self) -> None:
+        """Mark this wrapper inactive without closing the underlying connection."""
+        self._active = False
+
+    async def _run(
+        self,
+        fn: "Callable[_P, _R]",
+        *args: "_P.args",
+        **kwargs: "_P.kwargs",
+    ) -> "_R":
+        if not self._active:
+            msg = "Cannot run Alembic commands after exiting the 'use_connection()' context."
+            raise ImproperConfigurationError(msg)
+
+        def _invoke(sync_connection: Connection) -> "_R":
+            previous = self._commands.config.attributes.get("connection", _UNSET)
+            self._commands.config.attributes["connection"] = sync_connection
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                if previous is _UNSET:
+                    self._commands.config.attributes.pop("connection", None)
+                else:
+                    self._commands.config.attributes["connection"] = previous
+
+        return await self._connection.run_sync(_invoke)
+
+
+class AlembicConnectionContext:
+    """Sync and async context manager binding a shared connection to :class:`AlembicCommands`.
+
+    Manages ``config.attributes["connection"]`` safely across normal exits,
+    exceptions, and nested contexts. Opens a connection from ``config.engine``
+    when none is provided, and leaves caller-supplied connections and engines
+    under the caller's lifecycle control.
+    """
+
+    __slots__ = (
+        "_async_commands",
+        "_async_stack",
+        "_commands",
+        "_connection",
+        "_entered",
+        "_managed_async_connection",
+        "_managed_sync_connection",
+        "_previous_connection",
+        "_sync_stack",
+    )
+
+    def __init__(
+        self,
+        commands: "AlembicCommands",
+        connection: "Optional[Union[Connection, AsyncConnection]]" = None,
+    ) -> None:
+        """Initialize the connection context.
+
+        Args:
+            commands: The :class:`AlembicCommands` instance to bind.
+            connection: Optional active sync or async SQLAlchemy connection.
+        """
+        self._commands = commands
+        self._connection = connection
+        self._entered = False
+        self._previous_connection: Any = _UNSET
+        self._sync_stack: Optional[contextlib.ExitStack] = None
+        self._async_stack: Optional[contextlib.AsyncExitStack] = None
+        self._async_commands: Optional[AsyncAlembicCommands] = None
+        self._managed_sync_connection: Optional[Connection] = None
+        self._managed_async_connection: Optional[AsyncConnection] = None
+
+    def __enter__(self) -> "AlembicCommands":
+        """Bind a synchronous connection and return :class:`AlembicCommands`.
+
+        Raises:
+            ImproperConfigurationError: If the context is already active, the
+                connection or engine is incompatible with sync execution, or the
+                connection is closed or invalidated.
+
+        Returns:
+            The bound :class:`AlembicCommands` instance.
+        """
+        if self._entered:
+            msg = "AlembicConnectionContext is already active and cannot be re-entered while open."
+            raise ImproperConfigurationError(msg)
+
+        stack = contextlib.ExitStack()
+        bound = False
+        try:
+            sync_conn, managed = self._resolve_sync_connection(stack)
+            self._previous_connection = self._commands.config.attributes.get("connection", _UNSET)
+            self._commands.config.attributes["connection"] = sync_conn
+            bound = True
+            self._sync_stack = stack
+            self._managed_sync_connection = sync_conn if managed else None
+            self._entered = True
+        except BaseException:
+            if bound:
+                self._restore_connection_attribute()
+            stack.__exit__(*sys.exc_info())
+            raise
+        return self._commands
+
+    def __exit__(
+        self,
+        exc_type: "Optional[type[BaseException]]",
+        exc_val: "Optional[BaseException]",
+        exc_tb: "Optional[TracebackType]",
+    ) -> None:
+        """Restore ``config.attributes["connection"]`` and close any managed connection."""
+        stack = self._sync_stack
+        managed_conn = self._managed_sync_connection
+        self._sync_stack = None
+        self._managed_sync_connection = None
+        self._entered = False
+        try:
+            self._restore_connection_attribute()
+            if (
+                exc_type is None
+                and managed_conn is not None
+                and not managed_conn.closed
+                and not managed_conn.invalidated
+                and managed_conn.in_transaction()
+            ):
+                managed_conn.commit()
+        finally:
+            if stack is not None:
+                stack.__exit__(exc_type, exc_val, exc_tb)
+
+    async def __aenter__(self) -> "AsyncAlembicCommands":
+        """Bind an asynchronous connection and return :class:`AsyncAlembicCommands`.
+
+        Raises:
+            ImproperConfigurationError: If the context is already active, the
+                connection or engine is incompatible with async execution, or
+                the connection is unstarted, closed, or invalidated.
+
+        Returns:
+            An :class:`AsyncAlembicCommands` wrapper bound to the active connection.
+        """
+        if self._entered:
+            msg = "AlembicConnectionContext is already active and cannot be re-entered while open."
+            raise ImproperConfigurationError(msg)
+
+        stack = contextlib.AsyncExitStack()
+        bound = False
+        try:
+            async_conn, sync_conn, managed = await self._resolve_async_connection(stack)
+            self._previous_connection = self._commands.config.attributes.get("connection", _UNSET)
+            self._commands.config.attributes["connection"] = sync_conn
+            bound = True
+            async_commands = AsyncAlembicCommands(commands=self._commands, connection=async_conn)
+            self._async_stack = stack
+            self._async_commands = async_commands
+            self._managed_async_connection = async_conn if managed else None
+            self._entered = True
+        except BaseException:
+            if bound:
+                self._restore_connection_attribute()
+            await stack.__aexit__(*sys.exc_info())
+            raise
+        return async_commands
+
+    async def __aexit__(
+        self,
+        exc_type: "Optional[type[BaseException]]",
+        exc_val: "Optional[BaseException]",
+        exc_tb: "Optional[TracebackType]",
+    ) -> None:
+        """Restore ``config.attributes["connection"]`` and close any managed async connection."""
+        stack = self._async_stack
+        async_commands = self._async_commands
+        managed_conn = self._managed_async_connection
+        self._async_stack = None
+        self._async_commands = None
+        self._managed_async_connection = None
+        self._entered = False
+        if async_commands is not None:
+            async_commands.deactivate()
+        try:
+            self._restore_connection_attribute()
+            if (
+                exc_type is None
+                and managed_conn is not None
+                and managed_conn.sync_connection is not None
+                and not managed_conn.closed
+                and not managed_conn.invalidated
+                and managed_conn.in_transaction()
+            ):
+                await managed_conn.commit()
+        finally:
+            if stack is not None:
+                await stack.__aexit__(exc_type, exc_val, exc_tb)
+
+    def _restore_connection_attribute(self) -> None:
+        previous = self._previous_connection
+        self._previous_connection = _UNSET
+        if previous is _UNSET:
+            self._commands.config.attributes.pop("connection", None)
+        else:
+            self._commands.config.attributes["connection"] = previous
+
+    def _resolve_sync_connection(self, stack: contextlib.ExitStack) -> "tuple[Connection, bool]":
+        conn: Any = self._connection
+        if conn is not None:
+            if isinstance(conn, AsyncConnection):
+                msg = "An asynchronous AsyncConnection cannot be used in a sync context. Use 'async with' instead."
+                raise ImproperConfigurationError(msg)
+            if not isinstance(conn, Connection):
+                msg = f"Expected a synchronous SQLAlchemy Connection, got {type(conn).__name__}."
+                raise ImproperConfigurationError(msg)
+            if conn.closed:
+                msg = "Cannot use a closed SQLAlchemy Connection."
+                raise ImproperConfigurationError(msg)
+            if conn.invalidated:
+                msg = "Cannot use an invalidated SQLAlchemy Connection."
+                raise ImproperConfigurationError(msg)
+            return conn, False
+
+        engine: Optional[Union[Engine, AsyncEngine]] = getattr(self._commands.config, "engine", None)
+        if isinstance(engine, AsyncEngine):
+            msg = (
+                "An asynchronous engine cannot be used in a sync context without a synchronous Connection. "
+                "Use 'async with' instead."
+            )
+            raise ImproperConfigurationError(msg)
+        if not isinstance(engine, Engine):
+            msg = "Cannot open a migration connection when AlembicCommandConfig.engine is not configured."
+            raise ImproperConfigurationError(msg)
+        return stack.enter_context(engine.connect()), True
+
+    async def _resolve_async_connection(
+        self,
+        stack: contextlib.AsyncExitStack,
+    ) -> "tuple[AsyncConnection, Connection, bool]":
+        conn: Any = self._connection
+        if conn is not None:
+            if isinstance(conn, Connection):
+                msg = "A synchronous Connection cannot be used in an async context. Use 'with' instead."
+                raise ImproperConfigurationError(msg)
+            if not isinstance(conn, AsyncConnection):
+                msg = f"Expected an asynchronous SQLAlchemy AsyncConnection, got {type(conn).__name__}."
+                raise ImproperConfigurationError(msg)
+            sync_conn = conn.sync_connection
+            if sync_conn is None:
+                msg = "The supplied AsyncConnection has not been started. Enter it with 'async with' first."
+                raise ImproperConfigurationError(msg)
+            if conn.closed:
+                msg = "Cannot use a closed SQLAlchemy AsyncConnection."
+                raise ImproperConfigurationError(msg)
+            if conn.invalidated:
+                msg = "Cannot use an invalidated SQLAlchemy AsyncConnection."
+                raise ImproperConfigurationError(msg)
+            return conn, sync_conn, False
+
+        engine: Optional[Union[Engine, AsyncEngine]] = getattr(self._commands.config, "engine", None)
+        if isinstance(engine, Engine):
+            msg = "A synchronous engine cannot be used in an async context. Use 'with' instead."
+            raise ImproperConfigurationError(msg)
+        if not isinstance(engine, AsyncEngine):
+            msg = "Cannot open a migration connection when AlembicCommandConfig.engine is not configured."
+            raise ImproperConfigurationError(msg)
+        async_conn = await stack.enter_async_context(engine.connect())
+        sync_conn = async_conn.sync_connection
+        if sync_conn is None:  # pragma: no cover
+            msg = "Failed to acquire an active synchronous proxy connection from AsyncEngine."
+            raise ImproperConfigurationError(msg)
+        return async_conn, sync_conn, True
