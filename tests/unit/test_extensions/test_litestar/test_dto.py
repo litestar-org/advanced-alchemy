@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -98,11 +98,13 @@ async def get_model_from_dto(
     asgi_connection: Request[Any, Any, Any],
     raw: bytes,
 ) -> Any:
-    data_backend = dto_type.create_for_field_definition(  # type: ignore[func-returns-value]
+    create_backend: Any = cast("Any", dto_type).create_for_field_definition
+    body_annotation: Any = cast("Any", JSONBody)[annotation]
+    data_backend: Any = create_backend(
         handler_id=asgi_connection.route_handler.handler_id,
-        field_definition=FieldDefinition.from_kwarg(JSONBody[annotation], name="data"),
+        field_definition=FieldDefinition.from_kwarg(body_annotation, name="data"),
     )
-    return_backend = dto_type.create_for_field_definition(  # type: ignore[func-returns-value]
+    return_backend: Any = create_backend(
         handler_id=asgi_connection.route_handler.handler_id,
         field_definition=FieldDefinition.from_kwarg(annotation, name="return"),
     )

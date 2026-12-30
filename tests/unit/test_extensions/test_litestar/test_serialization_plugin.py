@@ -4,7 +4,7 @@ import subprocess
 import sys
 import threading
 from types import ModuleType
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, cast
 from unittest.mock import patch
 
 import msgspec
@@ -477,7 +477,7 @@ def _resolve_openapi_schema(document: dict[str, Any], node: dict[str, Any]) -> d
     if "$ref" not in node:
         return node
     component_name = node["$ref"].rsplit("/", 1)[-1]
-    return document["components"]["schemas"][component_name]
+    return cast("dict[str, Any]", document["components"]["schemas"][component_name])
 
 
 @pytest.mark.parametrize(
