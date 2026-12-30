@@ -19,6 +19,7 @@ from sqlalchemy import (
     Table,
     and_,
     create_engine,
+    insert,
     literal,
     select,
 )
@@ -1104,10 +1105,14 @@ async def test_mock_repository_update_relationship_handles_exclude_properties_an
 
 
 @pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
-async def test_mock_repository_dataclass_default_none_relationship_clears_fk(
+@pytest.mark.parametrize("update_values", [{"parent_id": 1}, {}], ids=["same-fk", "name-only"])
+async def test_mock_repository_dataclass_default_relationship_matches_sqlite(
     clear_mock_databases: None,
     is_async: bool,
+    update_values: dict[str, Any],
 ) -> None:
+    """SQLAlchemy 2.0 and 2.1 treat an implicit dataclass relationship default differently."""
+
     class Base(MappedAsDataclass, DeclarativeBase):
         pass
 
@@ -1124,6 +1129,24 @@ async def test_mock_repository_dataclass_default_none_relationship_clears_fk(
         parent_id: Mapped[Optional[int]] = mapped_column(ForeignKey("dc_default_parents.id"), default=None)
         parent: Mapped[Optional[Parent]] = relationship(default=None)
 
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.execute(insert(Parent).values(id=1))
+            session.execute(insert(Child).values(id=10, name="orig", parent_id=1))
+            session.commit()
+
+            sql_repo = SQLAlchemySyncRepository(session=session, model_type=Child)
+            sql_repo.update(Child(id=10, name="renamed", **update_values))
+            session.commit()
+            session.expire_all()
+            sql_row = session.get(Child, 10)
+            assert sql_row is not None
+            expected = (sql_row.parent_id, sql_row.parent.id if sql_row.parent else None)
+    finally:
+        engine.dispose()
+
     parents = _make_mock_repo(Parent, is_async=is_async)
     children = _make_mock_repo(Child, is_async=is_async)
 
@@ -1131,6 +1154,10 @@ async def test_mock_repository_dataclass_default_none_relationship_clears_fk(
     child = await _call_repo(children, "add", Child(id=10, name="orig", parent_id=1), is_async=is_async)
     assert child.parent_id == 1
 
-    updated = await _call_repo(children, "update", Child(id=10, name="renamed", parent_id=1), is_async=is_async)
-    assert updated.parent_id is None
-    assert updated.parent is None
+    updated = await _call_repo(
+        children,
+        "update",
+        Child(id=10, name="renamed", **update_values),
+        is_async=is_async,
+    )
+    assert (updated.parent_id, updated.parent.id if updated.parent else None) == expected
