@@ -8,7 +8,8 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient as FastAPITestClient
 from litestar import Litestar, get
-from litestar.params import Dependency
+from litestar.di import NamedDependency
+from litestar.params import SkipValidation
 from litestar.testing import TestClient as LitestarTestClient
 from sqlalchemy import ForeignKey, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -657,9 +658,9 @@ def test_litestar_async_service_group_with_scoped_filters() -> None:
         ),
     )
     async def list_filtered(
-        auth: AsyncAuthServices,
-        roles_filters: Annotated[list[FilterTypes], Dependency(skip_validation=True)],
-        users_filters: Annotated[list[FilterTypes], Dependency(skip_validation=True)],
+        auth: NamedDependency[AsyncAuthServices],
+        roles_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
+        users_filters: NamedDependency[SkipValidation[list[FilterTypes]]],
     ) -> dict[str, Any]:
         assert auth.roles.repository.session is auth.users.repository.session
         roles = await auth.roles.list(*roles_filters)
@@ -669,21 +670,18 @@ def test_litestar_async_service_group_with_scoped_filters() -> None:
             "users": [u.name for u in users],
         }
 
-    app = Litestar(route_handlers=[list_filtered], plugins=[SQLAlchemyPlugin(config=config)])
+    async def _seed() -> None:
+        async with config.get_engine().begin() as conn:
+            await conn.run_sync(GroupBase.metadata.create_all)
+        async with AsyncAuthServices.new(config=config) as auth:
+            admin = await auth.roles.create({"name": "admin"})
+            viewer = await auth.roles.create({"name": "viewer"})
+            await auth.users.create({"name": "ada", "role_id": admin.id})
+            await auth.users.create({"name": "grace", "role_id": viewer.id})
+            await auth.session.commit()
+
+    app = Litestar(route_handlers=[list_filtered], plugins=[SQLAlchemyPlugin(config=config)], on_startup=[_seed])
     with LitestarTestClient(app=app) as client:
-
-        async def _seed() -> None:
-            async with config.get_engine().begin() as conn:
-                await conn.run_sync(GroupBase.metadata.create_all)
-            async with AsyncAuthServices.new(config=config) as auth:
-                admin = await auth.roles.create({"name": "admin"})
-                viewer = await auth.roles.create({"name": "viewer"})
-                await auth.users.create({"name": "ada", "role_id": admin.id})
-                await auth.users.create({"name": "grace", "role_id": viewer.id})
-                await auth.session.commit()
-
-        with client.portal() as portal:
-            portal.call(_seed)
         response = client.get("/bootstrap-check?rolesSearchString=adm&usersSearchString=grac")
         assert response.status_code == 200
         assert response.json() == {"roles": ["admin"], "users": ["grace"]}
@@ -700,7 +698,7 @@ def test_litestar_sync_service_group_provider_and_error_validation(tmp_path: Pat
         "/sync-auth",
         dependencies={"auth": create_service_provider(SyncAuthServices, config=config)},
     )
-    def create_and_count(auth: SyncAuthServices) -> dict[str, int]:
+    def create_and_count(auth: NamedDependency[SyncAuthServices]) -> dict[str, int]:
         role = auth.roles.create({"name": "sync-role"})
         auth.users.create({"name": "sync-user", "role_id": role.id})
         auth.session.commit()

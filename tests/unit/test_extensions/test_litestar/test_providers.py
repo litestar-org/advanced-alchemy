@@ -2,30 +2,44 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import inspect
 import sys
 import unittest.mock
 import uuid
+import warnings
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from enum import Enum, IntEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast, get_type_hints
 from unittest.mock import MagicMock, patch
 
 import pytest
 from litestar import Litestar, get
-from litestar.di import NamedDependency, Provide
+from litestar.di import Dependency, NamedDependency, Provide
 from litestar.openapi.config import OpenAPIConfig
 from litestar.params import SkipValidation
 from litestar.testing import TestClient
-from sqlalchemy import ForeignKey, FromClause, Integer, String, create_engine, select
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy import Engine, ForeignKey, FromClause, Integer, String, create_engine, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Mapper, Session, mapped_column, relationship
 from typing_extensions import assert_type
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
-from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin, SQLAlchemySyncConfig
+from advanced_alchemy.extensions.litestar import (
+    SQLAlchemyAsyncConfig,
+    SQLAlchemyInitPlugin,
+    SQLAlchemyPlugin,
+    SQLAlchemySyncConfig,
+)
+from advanced_alchemy.extensions.litestar._di import (
+    HAS_LITESTAR_PROVIDER,
+    TypeDependency,
+    create_dependency_provider,
+    get_provider_callable,
+)
 from advanced_alchemy.extensions.litestar.plugins.init.plugin import signature_namespace_values
 from advanced_alchemy.extensions.litestar.providers import (
     DEPENDENCY_DEFAULTS,
@@ -206,12 +220,12 @@ def test_add_get_dependencies() -> None:
         cache = DependencyCache()
 
         # Test with string key
-        deps1 = {"service": Provide(lambda: "service")}
+        deps1 = {"service": create_dependency_provider(lambda: "service", key="service", sync_to_thread=False)}
         cache.add_dependencies("key1", deps1)
         assert cache.get_dependencies("key1") == deps1
 
         # Test with integer key
-        deps2 = {"filter": Provide(lambda: "filter")}
+        deps2 = {"filter": create_dependency_provider(lambda: "filter", key="filter", sync_to_thread=False)}
         cache.add_dependencies(123, deps2)
         assert cache.get_dependencies(123) == deps2
 
@@ -385,6 +399,14 @@ async def test_create_async_service_provider_positional() -> None:
     assert isinstance(svc, MockAsyncService)
 
 
+def _expected_provider_type() -> type[Any]:
+    if HAS_LITESTAR_PROVIDER:
+        from litestar.di import Provider
+
+        return cast("type[Any]", Provider)
+    return Provide
+
+
 def test_create_async_service_dependencies() -> None:
     """Test creating async service dependencies."""
     with patch("advanced_alchemy.extensions.litestar.providers.create_service_provider") as mock_create_provider:
@@ -398,10 +420,10 @@ def test_create_async_service_dependencies() -> None:
         )
 
         assert "service" in deps
-        assert isinstance(deps["service"], Provide)
+        assert isinstance(deps["service"], _expected_provider_type())
 
         # Check provider function
-        assert deps["service"].dependency() == "async_service"
+        assert get_provider_callable(deps["service"])() == "async_service"
 
         # Verify create_service_provider was called correctly
         mock_create_provider.assert_called_once()
@@ -411,7 +433,7 @@ async def test_create_async_query_service_dependencies() -> None:
     """Test creating async query service dependencies."""
     deps = create_service_dependencies(MockAsyncQueryService, key="reports")
 
-    svc = await anext_(deps["reports"].dependency(db_session=MagicMock()))
+    svc = await anext_(get_provider_callable(deps["reports"])(db_session=MagicMock()))
     assert isinstance(svc, MockAsyncQueryService)
 
 
@@ -428,10 +450,10 @@ def test_create_sync_service_dependencies() -> None:
         )
 
         assert "service" in deps
-        assert isinstance(deps["service"], Provide)
+        assert isinstance(deps["service"], _expected_provider_type())
 
         # Check provider function
-        assert deps["service"].dependency() == "sync_service"
+        assert get_provider_callable(deps["service"])() == "sync_service"
 
         # Verify create_service_provider was called correctly
         mock_create_provider.assert_called_once()
@@ -445,7 +467,9 @@ def test_create_service_dependencies_with_filters() -> None:
     with patch("advanced_alchemy.extensions.litestar.providers.create_service_provider") as mock_create_provider:
         with patch("advanced_alchemy.extensions.litestar.providers.create_filter_dependencies") as mock_create_filters:
             mock_create_provider.return_value = lambda: "service"
-            mock_create_filters.return_value = {"filter1": Provide(lambda: "filter1")}
+            mock_create_filters.return_value = {
+                "filter1": create_dependency_provider(lambda: "filter1", key="filter1", sync_to_thread=False)
+            }
 
             deps = create_service_dependencies(
                 MockSyncService,
@@ -463,7 +487,7 @@ def test_create_service_dependencies_with_filters() -> None:
 def test_create_filter_dependencies_cache_hit() -> None:
     """Test create_filter_dependencies with cache hit."""
     # Setup cache with a pre-existing entry
-    mock_deps = {"test": Provide(lambda: "test")}
+    mock_deps = {"test": create_dependency_provider(lambda: "test", key="test", sync_to_thread=False)}
 
     with patch.object(dep_cache, "get_dependencies", return_value=mock_deps) as mock_get:
         with patch.object(dep_cache, "add_dependencies") as mock_add:
@@ -483,7 +507,7 @@ def test_create_filter_dependencies_cache_hit() -> None:
 def test_create_filter_dependencies_cache_miss() -> None:
     """Test create_filter_dependencies with cache miss."""
     # Setup cache to return None (cache miss)
-    mock_deps = {"test": Provide(lambda: "test")}
+    mock_deps = {"test": create_dependency_provider(lambda: "test", key="test", sync_to_thread=False)}
 
     with patch.object(dep_cache, "get_dependencies", return_value=None) as mock_get:
         with patch.object(dep_cache, "add_dependencies") as mock_add:
@@ -515,7 +539,7 @@ def test_id_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["id_filter"].dependency
+    provider_func = get_provider_callable(deps["id_filter"])
     f = provider_func(ids=["1", "2", "3"])
     assert isinstance(f, InCollectionFilter)
     assert f.field_name == "id"
@@ -532,7 +556,7 @@ def test_created_at_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["created_filter"].dependency
+    provider_func = get_provider_callable(deps["created_filter"])
     before = datetime.now()
     later = datetime.now() + timedelta(days=1)
     f = provider_func(created_at_before=before, created_at_after=later)
@@ -551,7 +575,7 @@ def test_updated_at_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["updated_filter"].dependency
+    provider_func = get_provider_callable(deps["updated_filter"])
     f = provider_func(updated_at_before=datetime.now(), updated_at_after=datetime.now())
     assert isinstance(f, BeforeAfterFilter)
     assert f.field_name == "updated_at"
@@ -566,8 +590,8 @@ def test_date_filter_providers_have_distinct_python_parameter_names() -> None:
     """
     deps = _create_statement_filters(cast(FilterConfig, {"created_at": True, "updated_at": True}))
 
-    created_sig = inspect.signature(deps["created_filter"].dependency)
-    updated_sig = inspect.signature(deps["updated_filter"].dependency)
+    created_sig = inspect.signature(get_provider_callable(deps["created_filter"]))
+    updated_sig = inspect.signature(get_provider_callable(deps["updated_filter"]))
 
     assert list(created_sig.parameters) == ["created_at_before", "created_at_after"]
     assert list(updated_sig.parameters) == ["updated_at_before", "updated_at_after"]
@@ -582,7 +606,7 @@ def test_search_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["search_filter"].dependency
+    provider_func = get_provider_callable(deps["search_filter"])
     f = provider_func(search_string="test", ignore_case=True)
     assert isinstance(f, SearchFilter)
     assert f.field_name == "name" or f.field_name == {"name"}
@@ -595,7 +619,7 @@ def test_search_filter_applies_configured_wildcard_escaping() -> None:
     """The `search_escape_wildcards` config key makes every generated SearchFilter match literally."""
     deps = _create_statement_filters({"search": "name", "search_escape_wildcards": True})
 
-    f = deps["search_filter"].dependency(search_string="50%")
+    f = get_provider_callable(deps["search_filter"])(search_string="50%")
 
     assert isinstance(f, SearchFilter)
     assert f.escape_wildcards is True
@@ -609,7 +633,7 @@ def test_limit_offset_filter() -> None:
     assert "limit_offset_filter" in deps
     assert "filters" in deps
     # Test the provider function
-    provider_func = deps["limit_offset_filter"].dependency
+    provider_func = get_provider_callable(deps["limit_offset_filter"])
 
     f = provider_func(current_page=2, page_size=5)
     assert isinstance(f, LimitOffsetFilter)
@@ -626,7 +650,7 @@ def test_order_by_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["order_by_filter"].dependency
+    provider_func = get_provider_callable(deps["order_by_filter"])
     f = provider_func(field_name="name", sort_order="desc")
     assert isinstance(f, OrderByFilter)
     assert f.field_name == "name"
@@ -637,19 +661,19 @@ def test_order_by_filter_applies_configured_nulls_placement() -> None:
     """The `sort_nulls` config key pins NULL placement on every generated OrderByFilter."""
     deps = _create_statement_filters({"sort_field": "name", "sort_nulls": "last"})
 
-    provider_func = deps["order_by_filter"].dependency
+    provider_func = get_provider_callable(deps["order_by_filter"])
     f = provider_func(field_name="name", sort_order="asc")
 
     assert isinstance(f, OrderByFilter)
     assert f.nulls == "last"
-    assert _create_statement_filters({"sort_field": "name"})["order_by_filter"].dependency().nulls is None
+    assert get_provider_callable(_create_statement_filters({"sort_field": "name"})["order_by_filter"])().nulls is None
 
 
 def test_order_by_filter_uses_scalar_default_from_list_sort_field() -> None:
     """Test list-based sort fields produce a scalar default order field."""
     deps = _create_statement_filters({"sort_field": ["name", "id"]})
 
-    provider_func = deps["order_by_filter"].dependency
+    provider_func = get_provider_callable(deps["order_by_filter"])
     f = provider_func()
 
     assert isinstance(f, OrderByFilter)
@@ -661,7 +685,7 @@ def test_order_by_filter_uses_scalar_default_from_set_sort_field() -> None:
     """Test set-based sort fields produce a deterministic scalar default order field."""
     deps = _create_statement_filters({"sort_field": {"name", "id"}})
 
-    provider_func = deps["order_by_filter"].dependency
+    provider_func = get_provider_callable(deps["order_by_filter"])
     f = provider_func()
 
     assert isinstance(f, OrderByFilter)
@@ -709,11 +733,19 @@ def test_litestar_openapi_schema_uses_typed_sort_parameters() -> None:
     order_by_param = next(param for param in parameters if param["name"] == "orderBy")
     sort_order_param = next(param for param in parameters if param["name"] == "sortOrder")
 
-    assert order_by_param["schema"] == {
-        "oneOf": [{"type": "string", "default": "name"}, {"type": "null"}],
-        "title": "Order by field",
-        "default": "name",
-    }
+    expected_order_by_schemas = (
+        {
+            "oneOf": [{"type": "string", "default": "name"}, {"type": "null"}],
+            "title": "Order by field",
+            "default": "name",
+        },
+        {
+            "type": ["string", "null"],
+            "title": "Order by field",
+            "default": "name",
+        },
+    )
+    assert order_by_param["schema"] in expected_order_by_schemas
     assert sort_order_param["schema"] == {
         "type": ["null", "string"],
         "enum": ["asc", "desc", None],
@@ -730,7 +762,7 @@ def test_not_in_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["status_not_in_filter"].dependency
+    provider_func = get_provider_callable(deps["status_not_in_filter"])
     f = provider_func(status_not_in=["pending", "failed"])
     assert isinstance(f, NotInCollectionFilter)
     assert f.field_name == "status"
@@ -749,7 +781,7 @@ def test_in_filter() -> None:
     assert "filters" in deps
 
     # Test the provider function
-    provider_func = deps["tag_in_filter"].dependency
+    provider_func = get_provider_callable(deps["tag_in_filter"])
     f = provider_func(tag_in=["python", "litestar"])
     assert isinstance(f, InCollectionFilter)
     assert f.field_name == "tag"
@@ -767,7 +799,7 @@ def test_boolean_filter() -> None:
     assert "is_featured_boolean_filter" in deps
     assert "filters" in deps
 
-    provider_func = deps["is_featured_boolean_filter"].dependency
+    provider_func = get_provider_callable(deps["is_featured_boolean_filter"])
     f = provider_func(is_featured_boolean=True)
     assert isinstance(f, BooleanFilter)
     assert f.field_name == "is_featured"
@@ -784,7 +816,7 @@ def test_choices_filter() -> None:
     assert "status_choices_filter" in deps
     assert "filters" in deps
 
-    provider_func = deps["status_choices_filter"].dependency
+    provider_func = get_provider_callable(deps["status_choices_filter"])
     f = provider_func(status_choices=["active", "pending"])
     assert isinstance(f, ChoicesFilter)
     assert f.field_name == "status"
@@ -862,9 +894,8 @@ def test_litestar_in_filter_values_are_isolated() -> None:
         return response
 
     app = Litestar(route_handlers=[handler], dependencies=filter_dependencies)
-    client = TestClient(app)
-
-    response = client.get("/test?firstNameIn=Sezer&lastNameIn=Tasan")
+    with TestClient(app) as client:
+        response = client.get("/test?firstNameIn=Sezer&lastNameIn=Tasan")
     assert response.status_code == 200
     payload = response.json()
     assert payload["first_name"] == ["Sezer"]
@@ -886,9 +917,8 @@ def test_litestar_not_in_filter_values_are_isolated() -> None:
         return response
 
     app = Litestar(route_handlers=[handler], dependencies=filter_dependencies, debug=True)
-    client = TestClient(app)
-
-    response = client.get("/test?firstNameNotIn=Sezer&lastNameNotIn=Tasan")
+    with TestClient(app) as client:
+        response = client.get("/test?firstNameNotIn=Sezer&lastNameNotIn=Tasan")
     assert response.status_code == 200
     payload = response.json()
     assert payload["first_name"] == ["Sezer"]
@@ -904,8 +934,8 @@ def test_filter_cache_separates_page_size_defaults() -> None:
     big = create_filter_dependencies(config, BigPages())
     assert default is not big
     key = DEPENDENCY_DEFAULTS.LIMIT_OFFSET_FILTER_DEPENDENCY_KEY
-    assert default[key].dependency().limit == 20
-    assert big[key].dependency().limit == 100
+    assert get_provider_callable(default[key])().limit == 20
+    assert get_provider_callable(big[key])().limit == 100
 
 
 def test_filter_cache_shares_equal_defaults() -> None:
@@ -996,13 +1026,13 @@ def test_custom_dependency_defaults() -> None:
     assert "ids" in deps
     assert "page" in deps
     assert "filters" in deps
-    ids_func = deps["ids"].dependency
+    ids_func = get_provider_callable(deps["ids"])
     f = ids_func(ids=["1", "2", "3"])
     assert isinstance(f, InCollectionFilter)  # type: ignore
     assert f.field_name == "custom_id"
     assert f.values is not None  # type: ignore
     assert f.values == ["1", "2", "3"]  # type: ignore
-    page_func = deps["page"].dependency
+    page_func = get_provider_callable(deps["page"])
     f: LimitOffsetFilter = page_func(current_page=2, page_size=5)  # type: ignore
     assert isinstance(f, LimitOffsetFilter)
     assert f.limit == 5
@@ -1307,10 +1337,8 @@ def test_litestar_openapi_schema(mock_create_filters: unittest.mock.MagicMock) -
             title="Test API", version="1.0.0", use_handler_docstrings=True, path="/schema"
         ),  # Explicitly enable OpenAPI with specific path
     )
-    client = TestClient(app)
-
-    # Fetch the OpenAPI schema (using the exact path from Litestar's default config)
-    response = client.get("/schema/openapi.json")
+    with TestClient(app) as client:
+        response = client.get("/schema/openapi.json")
     assert response.status_code == 200, (
         f"Failed to get schema, status: {response.status_code}, content: {response.text[:200]}"
     )
@@ -1359,10 +1387,13 @@ def test_litestar_openapi_schema(mock_create_filters: unittest.mock.MagicMock) -
     created_before_param = next(p for p in parameters if p["name"] == "createdBefore")
     assert created_before_param["in"] == "query"
     assert created_before_param["required"] is False
-    assert "oneOf" in created_before_param["schema"]
-    date_schema = created_before_param["schema"]["oneOf"][0]
-    assert date_schema["type"] == "string"
-    assert date_schema["format"] == "date-time"
+    created_schema = created_before_param["schema"]
+    if "oneOf" in created_schema:
+        date_schema = created_schema["oneOf"][0]
+        assert date_schema["type"] == "string"
+        assert date_schema["format"] == "date-time"
+    else:
+        assert created_schema == {"type": ["string", "null"], "format": "date-time"}
 
     # Check in and not_in parameters
     status_not_in_param = next(p for p in parameters if p["name"] == "statusNotIn")
@@ -1379,7 +1410,7 @@ def test_litestar_openapi_schema(mock_create_filters: unittest.mock.MagicMock) -
     assert is_featured_param["in"] == "query"
     assert is_featured_param["required"] is False
     assert any(
-        schema.get("type") == "boolean"
+        schema.get("type") == "boolean" or (isinstance(schema.get("type"), list) and "boolean" in schema["type"])
         for schema in is_featured_param["schema"].get("oneOf", [is_featured_param["schema"]])
     )
 
@@ -1503,10 +1534,16 @@ def test_create_service_dependencies_scoped_filters() -> None:
 
 
 def test_create_service_dependencies_merge_collision_prevented() -> None:
+    class UserSyncService(MockSyncService):
+        """Distinct user sync service subclass."""
+
+    class CourseSyncService(MockSyncService):
+        """Distinct course sync service subclass."""
+
     with patch("advanced_alchemy.extensions.litestar.providers.create_service_provider") as mock_create_provider:
         mock_create_provider.side_effect = [lambda: "user_service", lambda: "course_service"]
         user_deps = create_service_dependencies(
-            MockSyncService,
+            UserSyncService,
             key="user_service",
             scoped_filters=True,
             filters=cast(
@@ -1515,7 +1552,7 @@ def test_create_service_dependencies_merge_collision_prevented() -> None:
             ),
         )
         course_deps = create_service_dependencies(
-            MockSyncService,
+            CourseSyncService,
             key="course_service",
             scoped_filters=True,
             filters=cast(
@@ -1526,6 +1563,9 @@ def test_create_service_dependencies_merge_collision_prevented() -> None:
 
         merged_deps = {**user_deps, **course_deps}
         assert len(merged_deps) == len(user_deps) + len(course_deps)
+        if HAS_LITESTAR_PROVIDER:
+            assert UserSyncService in merged_deps
+            assert CourseSyncService in merged_deps
         assert "user_service_filters" in merged_deps
         assert "course_service_filters" in merged_deps
         assert "user_service_search_filter" in merged_deps
@@ -2165,3 +2205,246 @@ def test_prefixed_filterset_dependencies_do_not_collide() -> None:
 def test_signature_namespace_includes_new_filter_and_service_types(name: str) -> None:
     """Litestar signature_namespace_values exposes FilterSet, ServiceGroup, and new filter classes."""
     assert name in signature_namespace_values
+
+
+def test_filter_aggregate_is_plain_function() -> None:
+    """Regression test for #1001: aggregate provider must not be wrapped in functools.partial."""
+    aggregate: Any = _create_filter_aggregate_function({"id_filter": int, "search": "name"})
+
+    assert inspect.isfunction(aggregate)
+    assert not isinstance(aggregate, functools.partial)  # type: ignore[unreachable]
+    hints = get_type_hints(aggregate, include_extras=True)
+    assert "id_filter" in hints
+    assert "search_filter" in hints
+    assert hints["return"] == list[FilterTypes]
+
+
+TRACKED_SERVICE_EVENTS: list[str] = []
+
+
+class TrackedSyncService(MockSyncService):
+    """Sync service recording enter/exit events."""
+
+    @classmethod
+    def new(cls, session: Any = None, **kwargs: Any) -> Any:  # type: ignore[override]
+        @contextlib.contextmanager
+        def service_context() -> Generator[TrackedSyncService, None, None]:
+            TRACKED_SERVICE_EVENTS.append("enter")
+            try:
+                yield cls(session=session)
+            finally:
+                TRACKED_SERVICE_EVENTS.append("exit")
+
+        return service_context()
+
+
+class TypeOnlyService(MockSyncService):
+    """Sync service registered by type only."""
+
+
+class OverridableService(MockSyncService):
+    """Sync service overridden via its named key."""
+
+
+@pytest.mark.parametrize(
+    ("service_class", "expected_session_type"),
+    [
+        (MockAsyncService, AsyncSession),
+        (MockSyncService, Session),
+    ],
+)
+def test_service_provider_type_hints_resolve_without_signature_namespace(
+    service_class: type[Any],
+    expected_session_type: type[Any],
+) -> None:
+    """Regression test for #1001: service provider annotations resolve via get_type_hints without app namespace."""
+    provider_fn = create_service_provider(service_class)
+    hints = get_type_hints(provider_fn, include_extras=True)
+
+    assert "db_session" in hints
+    session_hint = hints["db_session"]
+    inner = session_hint.__args__[0]
+    assert expected_session_type in inner.__args__
+
+
+def test_sync_service_dependency_omits_sync_to_thread() -> None:
+    """Regression test for #1001: sync generator providers omit sync_to_thread."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        deps = create_service_dependencies(MockSyncService, key="sync_service")
+
+    assert deps["sync_service"].sync_to_thread is False
+    assert not [w for w in caught if "sync_to_thread" in str(w.message)]
+
+
+def test_filter_dependencies_type_hints_resolve_without_signature_namespace() -> None:
+    """Regression test for #1001: filter dependencies resolve cleanly via get_type_hints without app namespace."""
+    deps = create_filter_dependencies(
+        {"id_filter": int, "search": "name", "pagination_type": "limit_offset"},
+        dep_defaults=DependencyDefaults(prefix="item"),
+    )
+
+    hints_by_key = {key: get_type_hints(get_provider_callable(dep), include_extras=True) for key, dep in deps.items()}
+    assert "item_filters" in hints_by_key
+    assert hints_by_key["item_filters"]["return"] == list[FilterTypes]
+    assert "item_id_filter" in hints_by_key["item_filters"]
+
+
+@pytest.mark.skipif(HAS_LITESTAR_PROVIDER, reason="key=None is only rejected on Litestar 2.x")
+def test_create_service_dependencies_requires_key_on_litestar_v2() -> None:
+    """Litestar 2.x requires a string key for create_service_dependencies."""
+    with pytest.raises(ImproperConfigurationError, match=r"Litestar 2\.x"):
+        create_service_dependencies(MockSyncService)
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_plugin_auto_registers_unambiguous_async_and_sync_type_aliases() -> None:
+    """Auto-registered TypeDependency aliases share instances with named keys and emit no deprecation warnings."""
+    async_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+
+    @get("/check-async")
+    async def check_async(
+        named_session: Annotated[AsyncSession, Dependency(key="db_session")],
+        typed_session: TypeDependency[AsyncSession],
+        named_engine: Annotated[AsyncEngine, Dependency(key="db_engine")],
+        typed_engine: TypeDependency[AsyncEngine],
+    ) -> dict[str, bool]:
+        return {
+            "same_session": named_session is typed_session,
+            "same_engine": named_engine is typed_engine,
+        }
+
+    @get("/check-sync", sync_to_thread=False)
+    def check_sync(
+        named_session: Annotated[Session, Dependency(key="sync_session")],
+        typed_session: TypeDependency[Session],
+        named_engine: Annotated[Engine, Dependency(key="sync_engine")],
+        typed_engine: TypeDependency[Engine],
+    ) -> dict[str, bool]:
+        return {
+            "same_session": named_session is typed_session,
+            "same_engine": named_engine is typed_engine,
+        }
+
+    sync_cfg.session_dependency_key = "sync_session"
+    sync_cfg.engine_dependency_key = "sync_engine"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        app = Litestar(
+            route_handlers=[check_async, check_sync],
+            plugins=[SQLAlchemyInitPlugin(config=[async_cfg, sync_cfg])],
+        )
+        with TestClient(app) as client:
+            assert client.get("/check-async").json() == {"same_session": True, "same_engine": True}
+            assert client.get("/check-sync").json() == {"same_session": True, "same_engine": True}
+
+    dep_warnings = [
+        w
+        for w in caught
+        if issubclass(w.category, DeprecationWarning) and ("Provide" in str(w.message) or "Scope" in str(w.message))
+    ]
+    assert dep_warnings == []
+    assert "TypeDependency" in signature_namespace_values
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_plugin_skips_ambiguous_or_overridden_type_aliases() -> None:
+    """Ambiguous multi-config types and pre-declared dependencies are not overwritten."""
+    from litestar.di import Provider
+
+    async_cfg1 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_dependency_key="async_s1",
+        engine_dependency_key="async_e1",
+    )
+    async_cfg2 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        session_dependency_key="async_s2",
+        engine_dependency_key="async_e2",
+    )
+    sync_cfg = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        session_dependency_key="sync_s",
+        engine_dependency_key="sync_e",
+    )
+    sentinel_session = MagicMock(spec=Session)
+
+    def custom_session() -> Session:
+        return sentinel_session
+
+    custom_deps: dict[Any, Any] = {
+        Session: Provider(custom_session, key=Session, scope="handler", sync_to_thread=False)
+    }
+    app = Litestar(
+        route_handlers=[],
+        dependencies=custom_deps,
+        plugins=[SQLAlchemyInitPlugin(config=[async_cfg1, async_cfg2, sync_cfg])],
+    )
+
+    app_deps = cast("dict[Any, Any]", app.dependencies)
+    assert AsyncSession not in app_deps
+    assert AsyncEngine not in app_deps
+    assert Engine in app_deps
+    assert get_provider_callable(app_deps[Session]) is custom_session
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_service_type_alias_non_identifier_key_and_single_cleanup() -> None:
+    """Non-identifier named key shares one instance and single generator cleanup with TypeDependency."""
+    TRACKED_SERVICE_EVENTS.clear()
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    deps = create_service_dependencies(TrackedSyncService, key="my-service")
+
+    @get("/tracked", sync_to_thread=False, dependencies=deps)
+    def tracked(
+        named: Annotated[TrackedSyncService, Dependency(key="my-service")],
+        typed: TypeDependency[TrackedSyncService],
+    ) -> dict[str, bool]:
+        return {"same": named is typed}
+
+    app = Litestar(route_handlers=[tracked], plugins=[SQLAlchemyInitPlugin(config=sync_cfg)])
+    with TestClient(app) as client:
+        response = client.get("/tracked")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"same": True}
+
+    assert TRACKED_SERVICE_EVENTS == ["enter", "exit"]
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_service_type_only_registration_and_named_override() -> None:
+    """Supports key=None registration and propagates named-key overrides through TypeDependency."""
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    type_only_deps = create_service_dependencies(TypeOnlyService)
+    override_deps = create_service_dependencies(OverridableService, key="overridable")
+    override_sentinel = OverridableService(session=MagicMock())
+
+    def provide_override() -> OverridableService:
+        return override_sentinel
+
+    from litestar.di import Provider
+
+    @get("/type-only", sync_to_thread=False, dependencies=type_only_deps)
+    def type_only_handler(svc: TypeDependency[TypeOnlyService]) -> dict[str, bool]:
+        return {"ok": isinstance(svc, TypeOnlyService)}
+
+    @get(
+        "/overridden",
+        sync_to_thread=False,
+        dependencies={
+            "overridable": Provider(provide_override, key="overridable", scope="handler", sync_to_thread=False)
+        },
+    )
+    def overridden_handler(svc: TypeDependency[OverridableService]) -> dict[str, bool]:
+        return {"same": svc is override_sentinel}
+
+    app = Litestar(
+        route_handlers=[type_only_handler, overridden_handler],
+        dependencies=override_deps,
+        plugins=[SQLAlchemyInitPlugin(config=sync_cfg)],
+    )
+    with TestClient(app) as client:
+        assert client.get("/type-only").json() == {"ok": True}
+        assert client.get("/overridden").json() == {"same": True}

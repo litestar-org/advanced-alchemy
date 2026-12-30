@@ -1,19 +1,28 @@
 import contextlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Union, cast
 
 from anyio import CancelScope
 from litestar.concurrency import sync_to_thread
-from litestar.di import NamedDependency, Provide
+from litestar.connection import ASGIConnection
+from litestar.datastructures import State
+from litestar.di import NamedDependency
 from litestar.dto import DTOData
 from litestar.middleware import DefineMiddleware
 from litestar.params import SkipValidation
 from litestar.plugins import CLIPlugin, InitPluginProtocol
-from sqlalchemy.ext.asyncio import AsyncSession, async_scoped_session
+from sqlalchemy import Engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_scoped_session
 from sqlalchemy.orm import Session, scoped_session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, RepositoryError
+from advanced_alchemy.extensions.litestar._di import (
+    HAS_LITESTAR_PROVIDER,
+    TypeDependency,
+    create_dependency_provider,
+    create_type_alias_provider,
+)
 from advanced_alchemy.extensions.litestar._utils import (
     get_aa_scope_namespace,
     get_closed_session_scope_key,
@@ -130,6 +139,25 @@ signature_namespace_values: dict[str, Any] = {
     "NotNullFilter": NotNullFilter,
     "RelationshipFilter": RelationshipFilter,
 }
+if TypeDependency is not None:
+    signature_namespace_values["TypeDependency"] = TypeDependency
+
+
+def _build_session_provider_callable(
+    config: "Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]",
+) -> Callable[..., Any]:
+    """Wrap ``config.provide_session`` to resolve ``scope`` via ``ASGIConnection``."""
+    session_return_type: type[Any] = AsyncSession if isinstance(config, SQLAlchemyAsyncConfig) else Session
+
+    def provide_session(state: State, connection: ASGIConnection[Any, Any, Any, Any]) -> Any:
+        return config.provide_session(state=state, scope=connection.scope)
+
+    provide_session.__annotations__ = {
+        "state": State,
+        "connection": ASGIConnection,
+        "return": session_return_type,
+    }
+    return provide_session
 
 
 class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase):
@@ -197,26 +225,67 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         merge_aa_litestar_type_encoders(app_config, include_default_encoders=False)
         configure_exception_handler = False
         session_configs: list[tuple[str, str, bool]] = []
+        async_configs: list[SQLAlchemyAsyncConfig] = []
+        sync_configs: list[SQLAlchemySyncConfig] = []
+        dependencies = cast("dict[Any, Any]", app_config.dependencies)
         for config in self.config:
             if config.set_default_exception_handler:
                 configure_exception_handler = True
             namespace.update(config.signature_namespace)
             app_config.lifespan.append(config.lifespan)  # pyright: ignore[reportUnknownMemberType]
 
-            app_config.dependencies.update(
+            session_callable: Callable[..., Any] = (
+                _build_session_provider_callable(config) if HAS_LITESTAR_PROVIDER else config.provide_session
+            )
+            dependencies.update(
                 {
-                    config.engine_dependency_key: Provide(config.provide_engine, sync_to_thread=False),
-                    config.session_dependency_key: Provide(config.provide_session, sync_to_thread=False),
+                    config.engine_dependency_key: create_dependency_provider(
+                        config.provide_engine,
+                        key=config.engine_dependency_key,
+                        sync_to_thread=False,
+                        scope="handler" if HAS_LITESTAR_PROVIDER else None,
+                    ),
+                    config.session_dependency_key: create_dependency_provider(
+                        session_callable,
+                        key=config.session_dependency_key,
+                        sync_to_thread=False,
+                        scope="handler" if HAS_LITESTAR_PROVIDER else None,
+                    ),
                 },
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
+            if isinstance(config, SQLAlchemyAsyncConfig):
+                is_async = True
+                async_configs.append(config)
+            else:
+                is_async = False
+                sync_configs.append(config)
             session_configs.append(
                 (
                     config.session_scope_key,
                     get_closed_session_scope_key(config.session_scope_key),
-                    isinstance(config, SQLAlchemyAsyncConfig),
+                    is_async,
                 ),
             )
+        if HAS_LITESTAR_PROVIDER:
+            if len(async_configs) == 1:
+                async_cfg = async_configs[0]
+                async_aliases: tuple[tuple[type[Any], str], ...] = (
+                    (AsyncEngine, async_cfg.engine_dependency_key),
+                    (AsyncSession, async_cfg.session_dependency_key),
+                )
+                for target_type, named_key in async_aliases:
+                    if target_type not in dependencies:
+                        dependencies[target_type] = create_type_alias_provider(named_key, target_type)
+            if len(sync_configs) == 1:
+                sync_cfg = sync_configs[0]
+                sync_aliases: tuple[tuple[type[Any], str], ...] = (
+                    (Engine, sync_cfg.engine_dependency_key),
+                    (Session, sync_cfg.session_dependency_key),
+                )
+                for target_type, named_key in sync_aliases:
+                    if target_type not in dependencies:
+                        dependencies[target_type] = create_type_alias_provider(named_key, target_type)
         if session_configs:
             app_config.middleware.insert(
                 0,
