@@ -1121,3 +1121,40 @@ async def test_mock_repository_prepare_new_edge_cases(
     ex_owner = await _add_item(ex_owner_repo, ExcludedChildOwner(children=[ExcludedChild()]), is_async=is_async)
     assert ex_owner.id == 1
     assert ex_owner.children[0].id == 1
+
+
+@pytest.mark.parametrize("is_async", [True, False], ids=["async", "sync"])
+async def test_mock_repository_add_m2m_does_not_leak_association_column(
+    clear_mock_databases: None,
+    is_async: bool,
+) -> None:
+    class Base(DeclarativeBase):
+        pass
+
+    item_tags = Table(
+        "m2m_no_leak_item_tags",
+        Base.metadata,
+        Column("item_id", ForeignKey("m2m_no_leak_items.id"), primary_key=True),
+        Column("tag_id", ForeignKey("m2m_no_leak_tags.id"), primary_key=True),
+    )
+
+    class Item(Base):
+        __tablename__ = "m2m_no_leak_items"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        tags: Mapped[list[Tag]] = relationship(secondary=item_tags, back_populates="items")
+
+    class Tag(Base):
+        __tablename__ = "m2m_no_leak_tags"
+
+        id: Mapped[int] = mapped_column(primary_key=True)
+        items: Mapped[list[Item]] = relationship(secondary=item_tags, back_populates="tags")
+
+    item_repo = _make_mock_repo(Item, is_async=is_async)
+    tag = Tag(id=1)
+    item = await _add_item(item_repo, Item(id=10, tags=[tag]), is_async=is_async)
+
+    assert item.tags == [tag]
+    assert tag.items == [item]
+    assert "tag_id" not in tag.__dict__
+    assert "item_id" not in item.__dict__

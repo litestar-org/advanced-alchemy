@@ -346,9 +346,13 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
         changed = False
         ref_mapper = object_mapper(data)
         for relationship in ref_mapper.relationships:
-            if relationship.lazy in {"write_only", "dynamic"}:
+            if (
+                relationship.viewonly
+                or relationship.secondary is not None
+                or relationship.lazy in {"write_only", "dynamic"}
+            ):
                 continue
-            if value := getattr(data, relationship.key):
+            if value := data.__dict__.get(relationship.key):
                 local = next(iter(relationship.local_columns))
                 remote = next(iter(relationship.remote_side))
                 if not local.key or not remote.key:
@@ -356,11 +360,7 @@ class SQLAlchemyInMemoryStore(InMemoryStore[ModelT]):
                     raise AdvancedAlchemyError(msg)
                 try:
                     local_attr = ref_mapper.get_property_by_column(local).key
-                    remote_attr = (
-                        relationship.mapper.get_property_by_column(remote).key
-                        if relationship.secondary is None
-                        else remote.key
-                    )
+                    remote_attr = relationship.mapper.get_property_by_column(remote).key
                 except InvalidRequestError:
                     continue
                 if relationship.uselist:
@@ -510,7 +510,7 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
                 if model.class_ in self._store and self._shared_id_root(model) is mapper:
                     rows.extend(self.store(model.class_).get_all())
             max_id = max(
-                (val for row in rows if isinstance(val := getattr(row, attr_name), int)),
+                (val for row in rows if isinstance(val := getattr(row, attr_name), int) and not isinstance(val, bool)),
                 default=0,
             )
             setattr(relation, attr_name, max(max_id, 0) + 1)
