@@ -7,12 +7,12 @@ import re
 from collections import abc, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from inspect import isclass, signature
-from typing import TYPE_CHECKING, Any, Generic, List, Literal, Optional, Union, cast, overload
+from typing import Any, Generic, List, Literal, Optional, Union, cast, overload
 
 from sqlalchemy import BinaryExpression, BooleanClauseList, Column, ColumnElement, inspect, or_
 from sqlalchemy.engine.default import DefaultDialect
-from sqlalchemy.exc import NoInspectionAvailable
-from sqlalchemy.orm import InstrumentedAttribute, RelationshipProperty, Session, class_mapper, object_mapper
+from sqlalchemy.exc import InvalidRequestError, NoInspectionAvailable
+from sqlalchemy.orm import MANYTOONE, InstrumentedAttribute, Session, class_mapper, object_mapper
 from sqlalchemy.orm.exc import UnmappedClassError
 from sqlalchemy.sql import operators as sql_op
 from sqlalchemy.sql.elements import (
@@ -64,10 +64,6 @@ from advanced_alchemy.repository.typing import (
     ModelT,
 )
 from advanced_alchemy.utils.deprecation import warn_deprecation
-
-if TYPE_CHECKING:
-    from sqlalchemy.orm import Mapper
-
 
 CollectionT = TypeVar("CollectionT")
 T = TypeVar("T")
@@ -387,50 +383,50 @@ class SQLAlchemyMultiStore(MultiStore[ModelT]):
         session.expunge_all()
         return relations
 
-    def _set_relationships_for_fks(self, data: ModelT) -> None:  # pragma: no cover
-        """Set relationships matching newly added foreign keys on the instance.
+    def _set_relationships_for_fks(self, data: ModelT) -> None:
+        """Set many-to-one relationships matching newly populated foreign keys on the instance.
 
         Args:
-            data: The model to update
+            data: The model instance to update.
         """
         obj_mapper = object_mapper(data)
-        mappers: dict[str, Mapper[Any]] = {}
-        column_relationships: dict[ColumnElement[Any], RelationshipProperty[Any]] = {}
-
-        for mapper in obj_mapper.registry.mappers:
-            for table in mapper.tables:
-                mappers[table.name] = mapper
+        state = inspect(data)
+        new_attrs: dict[str, Any] = state.dict if state is not None else {}
 
         for relationship in obj_mapper.relationships:
-            for column in relationship.local_columns:
-                column_relationships[column] = relationship
-        if state := inspect(data):
-            new_attrs: dict[str, Any] = state.dict
-        else:
-            new_attrs = {}
-
-        for column in obj_mapper.columns:
-            if not column.foreign_keys:
+            if relationship.uselist or relationship.direction is not MANYTOONE:
                 continue
-            attr_name = obj_mapper.get_property_by_column(column).key
+            if new_attrs.get(relationship.key) is not None:
+                continue
+            pairs = relationship.local_remote_pairs or ()
+            if len(pairs) != 1:
+                continue
+            local_col, remote_col = pairs[0]
+            if (
+                not local_col.foreign_keys
+                or not getattr(remote_col, "primary_key", False)
+                or len(relationship.mapper.primary_key) != 1
+            ):
+                continue
+            try:
+                attr_name = obj_mapper.get_property_by_column(local_col).key
+            except InvalidRequestError:
+                continue
             if attr_name not in new_attrs:
                 continue
-            foreign_key = next(iter(column.foreign_keys))
-            table_key = cast("Optional[str]", getattr(foreign_key, "target_table_key", None))
-            if table_key is None:
-                get_table_key = cast("Optional[Callable[[], str]]", getattr(foreign_key, "_table_key", None))
-                if get_table_key is None:
-                    msg = f"Cannot resolve target table key for foreign key {foreign_key!r}"
-                    raise RepositoryError(msg)
-                table_key = get_table_key()
-            remote_mapper = mappers[table_key]
-            try:
-                obj = self.store(remote_mapper.class_).get(new_attrs.get(attr_name))
-            except KeyError:
+            fk_value = new_attrs.get(attr_name)
+            if fk_value is None:
                 continue
-
-            with contextlib.suppress(KeyError):
-                setattr(data, column_relationships[column].key, obj)
+            for target_mapper in relationship.mapper.self_and_descendants:
+                target_cls = target_mapper.class_
+                if target_cls not in self._store:
+                    continue
+                try:
+                    obj = self.store(target_cls).get(fk_value)
+                except KeyError:
+                    continue
+                setattr(data, relationship.key, obj)
+                break
 
 
 class InMemoryFilterEvaluator:
