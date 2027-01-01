@@ -33,6 +33,7 @@ from advanced_alchemy.extensions.litestar.exception_handler import exception_to_
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import claim_unique_key
+from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 from advanced_alchemy.filters import (
     BeforeAfterFilter,
     BooleanFilter,
@@ -84,8 +85,6 @@ if TYPE_CHECKING:
     from click import Group
     from litestar.config.app import AppConfig
     from litestar.types import ASGIApp, BeforeMessageSendHookHandler, Receive, Scope, Send
-
-    from advanced_alchemy.extensions.litestar.plugins.init.config.sync import SQLAlchemySyncConfig
 
 __all__ = ("SQLAlchemyInitPlugin",)
 
@@ -237,16 +236,52 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
                     config.session_maker_app_state_key,
                 )
 
-    def _validate_config(self) -> None:
-        configs = [
-            config
-            for config in (self._config if isinstance(self._config, Sequence) else [self._config])
-            if not config.disable_di
-        ]
-        scope_keys = {config.session_scope_key for config in configs}
-        engine_keys = {config.engine_dependency_key for config in configs}
-        session_keys = {config.session_dependency_key for config in configs}
-        if len(configs) > 1 and any(len(i) != len(configs) for i in (scope_keys, engine_keys, session_keys)):
+    def _collect_app_enabled_configs(
+        self,
+        app_config: "AppConfig",
+    ) -> tuple[
+        list[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]],
+        list[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]],
+    ]:
+        from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyPlugin
+
+        seen_self = False
+        all_enabled: list[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]] = []
+        prior_and_self_enabled: list[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]] = []
+        for plugin in app_config.plugins:
+            if plugin is self:
+                seen_self = True
+                enabled = [cfg for cfg in self.config if not cfg.disable_di]
+                all_enabled.extend(enabled)
+                prior_and_self_enabled.extend(enabled)
+            elif isinstance(plugin, SQLAlchemyInitPlugin):
+                enabled = [cfg for cfg in plugin.config if not cfg.disable_di]
+                all_enabled.extend(enabled)
+                if not seen_self:
+                    prior_and_self_enabled.extend(enabled)
+            elif seen_self and isinstance(plugin, SQLAlchemyPlugin):
+                all_enabled.extend(cfg for cfg in plugin.config if not cfg.disable_di)
+        if not seen_self:
+            enabled = [cfg for cfg in self.config if not cfg.disable_di]
+            all_enabled.extend(enabled)
+            prior_and_self_enabled.extend(enabled)
+        return all_enabled, prior_and_self_enabled
+
+    def _validate_config(
+        self,
+        all_enabled_configs: Sequence[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]],
+        prior_and_self_enabled_configs: Sequence[Union[SQLAlchemyAsyncConfig, SQLAlchemySyncConfig]],
+    ) -> None:
+        engine_keys = {config.engine_dependency_key for config in all_enabled_configs}
+        session_keys = {config.session_dependency_key for config in all_enabled_configs}
+        scope_keys = {config.session_scope_key for config in prior_and_self_enabled_configs}
+        has_dependency_collision = len(all_enabled_configs) > 1 and (
+            len(engine_keys) != len(all_enabled_configs) or len(session_keys) != len(all_enabled_configs)
+        )
+        has_scope_collision = len(prior_and_self_enabled_configs) > 1 and len(scope_keys) != len(
+            prior_and_self_enabled_configs
+        )
+        if has_dependency_collision or has_scope_collision:
             raise ImproperConfigurationError(
                 detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, if you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
             )
@@ -258,7 +293,8 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
             app_config: The :class:`~litestar.config.app.AppConfig` instance.
         """
         self._deduplicate_config_keys(app_config)
-        self._validate_config()
+        all_enabled_configs, prior_and_self_enabled_configs = self._collect_app_enabled_configs(app_config)
+        self._validate_config(all_enabled_configs, prior_and_self_enabled_configs)
 
         namespace = signature_namespace_values.copy()
         from advanced_alchemy.extensions.litestar.plugins.serialization import merge_aa_litestar_type_encoders
@@ -318,8 +354,10 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
             )
         if HAS_LITESTAR_PROVIDER:
             alias_scope = handler_scope or "handler"
+            total_async_configs = sum(1 for cfg in all_enabled_configs if isinstance(cfg, SQLAlchemyAsyncConfig))
+            total_sync_configs = sum(1 for cfg in all_enabled_configs if isinstance(cfg, SQLAlchemySyncConfig))
             type_aliases: list[tuple[type[Any], str]] = []
-            if len(async_configs) == 1:
+            if total_async_configs == 1 and len(async_configs) == 1:
                 async_cfg = async_configs[0]
                 type_aliases.extend(
                     (
@@ -327,7 +365,7 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
                         (AsyncSession, async_cfg.session_dependency_key),
                     ),
                 )
-            if len(sync_configs) == 1:
+            if total_sync_configs == 1 and len(sync_configs) == 1:
                 sync_cfg = sync_configs[0]
                 type_aliases.extend(
                     (

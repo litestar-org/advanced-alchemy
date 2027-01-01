@@ -110,12 +110,6 @@ class AdvancedAlchemy:
         if has_managed_async:
             self.portal_provider.start()
 
-            for cfg in self._config:
-                if isinstance(cfg, SQLAlchemyAsyncConfig) and resolve_manage_lifespan(
-                    disable_di=cfg.disable_di, manage_lifespan=cfg.manage_lifespan
-                ):
-                    self.portal_provider.portal.call(cfg.create_all_metadata)
-
             @app.teardown_appcontext
             def shutdown_portal(_exception: "Optional[BaseException]" = None) -> None:  # pyright: ignore[reportUnusedFunction]
                 """Stop the portal when the application shuts down."""

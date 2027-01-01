@@ -2538,6 +2538,65 @@ def test_litestar_v3_db_engine_app_scope_allows_route_override() -> None:
     override_engine.dispose()
 
 
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_separate_plugins_type_aliases_and_ambiguity() -> None:
+    """Separate plugins bind distinct sync/async type aliases and skip ambiguous same-kind aliases."""
+    async_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    sync_cfg = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        engine_dependency_key="sync_engine",
+        session_dependency_key="sync_session",
+    )
+
+    @get("/check-async")
+    async def check_async(
+        engine: TypeDependency[AsyncEngine],
+        session: TypeDependency[AsyncSession],
+    ) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(engine, AsyncEngine),
+            "session_ok": isinstance(session, AsyncSession),
+        }
+
+    @get("/check-sync", sync_to_thread=False)
+    def check_sync(
+        engine: TypeDependency[Engine],
+        session: TypeDependency[Session],
+    ) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(engine, Engine),
+            "session_ok": isinstance(session, Session),
+        }
+
+    mixed_app = Litestar(
+        route_handlers=[check_async, check_sync],
+        plugins=[SQLAlchemyPlugin(config=async_cfg), SQLAlchemyPlugin(config=sync_cfg)],
+    )
+    with TestClient(mixed_app) as client:
+        assert client.get("/check-async").json() == {"engine_ok": True, "session_ok": True}
+        assert client.get("/check-sync").json() == {"engine_ok": True, "session_ok": True}
+
+    async_cfg1 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        engine_dependency_key="async_e1",
+        session_dependency_key="async_s1",
+    )
+    async_cfg2 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        engine_dependency_key="async_e2",
+        session_dependency_key="async_s2",
+    )
+    ambiguous_app = Litestar(
+        route_handlers=[],
+        plugins=[SQLAlchemyPlugin(config=async_cfg1), SQLAlchemyPlugin(config=async_cfg2)],
+    )
+    ambiguous_deps = cast("dict[Any, Any]", ambiguous_app.dependencies)
+    assert AsyncEngine not in ambiguous_deps
+    assert AsyncSession not in ambiguous_deps
+    assert "async_e1" in ambiguous_deps
+    assert "async_e2" in ambiguous_deps
+
+
 def test_filter_parameter_openapi_titles() -> None:
     """Order-by sortOrder and searchIgnoreCase expose accurate OpenAPI parameter titles."""
     deps = create_filter_dependencies(

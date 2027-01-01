@@ -359,6 +359,7 @@ def test_sanic_disable_di_and_manage_lifespan_combinations(
         pytest.param(FlaskAsyncConfig, "sqlite+aiosqlite:///:memory:", True, id="async"),
     ],
 )
+@pytest.mark.parametrize("create_all", [False, True], ids=["create_all_false", "create_all_true"])
 @pytest.mark.parametrize(
     ("disable_di", "manage_lifespan", "expected_lifespan", "expected_di"),
     [
@@ -370,28 +371,51 @@ def test_sanic_disable_di_and_manage_lifespan_combinations(
     ids=["defaults", "disable_di", "disable_di_manage_lifespan", "manage_lifespan_false"],
 )
 def test_flask_disable_di_and_manage_lifespan_combinations(
+    monkeypatch: pytest.MonkeyPatch,
     config_cls: type[Any],
     connection_string: str,
     is_async: bool,
+    create_all: bool,
     disable_di: bool,
     manage_lifespan: bool | None,
     expected_lifespan: bool,
     expected_di: bool,
 ) -> None:
-    """Flask respects disable_di and manage_lifespan for session hooks, engine creation, and portal startup."""
+    """Flask respects create_all, disable_di, and manage_lifespan without duplicate DDL."""
     app = Flask(__name__)
     cfg = config_cls(
         connection_string=connection_string,
         commit_mode="autocommit",
+        create_all=create_all,
         disable_di=disable_di,
         manage_lifespan=manage_lifespan,
     )
+    create_all_calls = 0
+    original_create_all = cfg.create_all_metadata
+    if is_async:
+
+        async def _counted_async_create_all() -> None:
+            nonlocal create_all_calls
+            create_all_calls += 1
+            await original_create_all()
+
+        monkeypatch.setattr(cfg, "create_all_metadata", _counted_async_create_all)
+    else:
+
+        def _counted_sync_create_all() -> None:
+            nonlocal create_all_calls
+            create_all_calls += 1
+            original_create_all()
+
+        monkeypatch.setattr(cfg, "create_all_metadata", _counted_sync_create_all)
+
     ext = FlaskAdvancedAlchemy(cfg, app=app)
     try:
         assert app.extensions["advanced_alchemy"] is ext
         assert "database" in app.cli.commands
         assert bool(app.after_request_funcs.get(None)) is expected_di
         assert (cfg.engine_instance is not None) is (expected_di or expected_lifespan)
+        assert create_all_calls == int(expected_lifespan and create_all)
         if is_async:
             assert ext.portal_provider.is_running is (expected_di or expected_lifespan)
     finally:

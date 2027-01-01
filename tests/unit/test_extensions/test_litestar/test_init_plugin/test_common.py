@@ -483,3 +483,37 @@ def test_disable_di_and_manage_lifespan_apply_per_config() -> None:
     assert len(cleanup_mws) == 1
     assert len(cleanup_mws[0].session_configs) == 1
     assert cfg_external_lifespan.engine_app_state_key != cfg_managed.engine_app_state_key
+
+
+@pytest.mark.parametrize(
+    "plugin_cls",
+    [
+        pytest.param(SQLAlchemyPlugin, id="composite"),
+        pytest.param(SQLAlchemyInitPlugin, id="init"),
+    ],
+)
+def test_separate_plugins_reject_colliding_dependency_keys(
+    plugin_cls: type[SQLAlchemyPlugin | SQLAlchemyInitPlugin],
+) -> None:
+    """Separate SQLAlchemy plugins with colliding dependency keys raise ImproperConfigurationError."""
+    async_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://")
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite://")
+
+    with pytest.raises(ImproperConfigurationError, match="engine_dependency_key"):
+        Litestar(route_handlers=[], plugins=[plugin_cls(config=async_cfg), plugin_cls(config=sync_cfg)])
+
+
+def test_separate_plugins_allow_disabled_di_with_default_keys() -> None:
+    """A second plugin with disable_di=True does not collide with default dependency keys."""
+    enabled_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://")
+    disabled_cfg = SQLAlchemySyncConfig(connection_string="sqlite://", disable_di=True)
+
+    app = Litestar(
+        route_handlers=[],
+        plugins=[SQLAlchemyPlugin(config=enabled_cfg), SQLAlchemyPlugin(config=disabled_cfg)],
+    )
+
+    assert "db_engine" in app.dependencies
+    assert "db_session" in app.dependencies
+    assert enabled_cfg.lifespan in app._lifespan_managers
+    assert disabled_cfg.lifespan not in app._lifespan_managers
