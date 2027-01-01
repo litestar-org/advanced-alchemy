@@ -14,25 +14,46 @@ Usage:
         ...
 """
 
+import copy
 import inspect
 import re
 from collections.abc import Iterable
-from typing import Any, Callable, ClassVar, Final, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Final, Optional, TypeVar, Union, cast
 
 from typing_extensions import ParamSpec
+
+from advanced_alchemy.typing import rich_escape
+
+
+def _supports_aliases_param(cls: type[Any]) -> bool:
+    """Return True when ``cls`` or an ancestor ``__init__`` accepts ``aliases``."""
+    for base in cls.__mro__:
+        if base is object:
+            continue
+        init_fn = base.__dict__.get("__init__")
+        if init_fn is None:
+            continue
+        try:
+            if "aliases" in inspect.signature(init_fn).parameters:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
 
 _rich_click_available = False
 _rich_click_aliases_supported = False
 _rich_group_cls: "Optional[type[click.Group]]" = None
+_rich_command_cls: "Optional[type[click.Command]]" = None
 
 try:
     import rich_click as click
     from rich_click import RichGroup
 
-    _rich_group_init_params = inspect.signature(RichGroup.__init__).parameters
     _rich_click_available = True
-    _rich_click_aliases_supported = "aliases" in _rich_group_init_params
+    _rich_click_aliases_supported = _supports_aliases_param(RichGroup)
     _rich_group_cls = RichGroup
+    _rich_command_cls = cast("Optional[type[click.Command]]", getattr(click, "RichCommand", None))
 except ImportError:
     try:
         import click  # type: ignore[no-redef]
@@ -44,9 +65,16 @@ except ImportError:
 _RICH_CLICK_AVAILABLE: Final[bool] = _rich_click_available
 _RICH_CLICK_ALIASES_SUPPORTED: Final[bool] = _rich_click_aliases_supported
 
+if TYPE_CHECKING:
+    _LiteralHelpCommandBase = click.Command
+else:
+    _LiteralHelpCommandBase = _rich_command_cls if _rich_command_cls is not None else click.Command
+
 __all__ = [
     "BYTE_SIZE",
     "AliasedGroup",
+    "LiteralHelpCommand",
+    "add_command_with_aliases",
     "argument",
     "click",
     "command",
@@ -56,16 +84,23 @@ __all__ = [
 
 P = ParamSpec("P")
 FC = TypeVar("FC", bound="Union[click.Command, Callable[..., Any]]")
-_base_click_group: "type[click.Group]" = click.Group
 
 
-def _supports_aliases_param(cls: type[Any]) -> bool:
-    """Return True when the provided class ``__init__`` accepts ``aliases``."""
+class LiteralHelpCommand(_LiteralHelpCommandBase):
+    """Click command that renders literal square brackets even under Rich markup."""
 
-    try:
-        return "aliases" in inspect.signature(cls.__init__).parameters
-    except (TypeError, ValueError):
-        return False
+    def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        """Escape ``self.help`` only when Rich-Click renders help with ``text_markup='rich'``."""
+        config = getattr(formatter, "config", None)
+        if self.help and getattr(config, "text_markup", None) == "rich":
+            original_help = self.help
+            self.help = rich_escape(original_help)
+            try:
+                super().format_help(ctx, formatter)
+            finally:
+                self.help = original_help
+            return
+        super().format_help(ctx, formatter)
 
 
 class AliasedGroup(click.Group):
@@ -175,69 +210,49 @@ class _ByteSizeParamType(click.ParamType):  # pyright: ignore[reportMissingTypeA
 BYTE_SIZE: Final[_ByteSizeParamType] = _ByteSizeParamType()
 
 
-def _patch_group_class_for_aliases(group_cls: type[click.Group]) -> None:
-    """Patch a click.Group subclass to support aliases if not already supported.
+def _group_add_command_accepts_aliases(parent: click.Group) -> bool:
+    """Return True when ``parent.add_command`` explicitly accepts an ``aliases`` parameter."""
+    try:
+        return "aliases" in inspect.signature(parent.add_command).parameters
+    except (TypeError, ValueError):
+        return False
 
-    This ensures parent groups (which we don't control) can resolve
-    aliases of child groups that were created with aliases.
+
+def add_command_with_aliases(
+    parent: click.Group,
+    cmd: click.Command,
+    name: Optional[str] = None,
+) -> None:
+    """Register ``cmd`` and its aliases on ``parent`` without patching Click globally.
+
+    Uses native ``parent.add_command(..., aliases=...)`` when ``parent.add_command``
+    accepts ``aliases``. Otherwise copies ``cmd`` with ``hidden=True`` for each
+    distinct alias before calling ``parent.add_command(cmd, name=name)`` so
+    non-idempotent command wrappers such as ``LitestarGroup.add_command`` do not
+    wrap ``cmd.callback`` twice, then registers each hidden alias command.
 
     Args:
-        group_cls: The group class to patch (e.g., click.Group, RichGroup).
+        parent: Parent Click group receiving the command.
+        cmd: Command or subgroup to register.
+        name: Optional canonical command name override.
     """
-    if _supports_aliases_param(group_cls):
+    canonical_name = name or cmd.name
+    raw_aliases: tuple[str, ...] = tuple(getattr(cmd, "aliases", ()) or ())
+    distinct_aliases = tuple(alias for alias in raw_aliases if alias and alias != canonical_name)
+
+    if distinct_aliases and _group_add_command_accepts_aliases(parent):
+        cast("Any", parent.add_command)(cmd, name=name, aliases=distinct_aliases)
         return
 
-    if getattr(group_cls, "_aa_alias_patched", False):
-        return
+    alias_commands: list[tuple[str, click.Command]] = []
+    for alias in distinct_aliases:
+        alias_cmd = copy.copy(cmd)
+        alias_cmd.hidden = True
+        alias_commands.append((alias, alias_cmd))
 
-    _original_add_command = group_cls.add_command
-    _original_get_command = group_cls.get_command
-
-    def _patched_add_command(
-        self: click.Group,
-        cmd: click.Command,
-        name: Optional[str] = None,
-        aliases: Optional[Iterable[str]] = None,
-        **kwargs: Any,
-    ) -> None:
-        _original_add_command(self, cmd, name, **kwargs)
-        if not hasattr(self, "_alias_mapping"):
-            self._alias_mapping = {}  # type: ignore[attr-defined]
-        command_name = name or cmd.name
-        if command_name:
-            all_aliases = tuple(aliases or ()) + tuple(getattr(cmd, "aliases", ()) or ())
-            for alias in all_aliases:
-                self._alias_mapping[alias] = command_name  # type: ignore[attr-defined]
-            self._alias_mapping.pop(command_name, None)  # type: ignore[attr-defined]
-
-    def _patched_get_command(
-        self: click.Group,
-        ctx: click.Context,
-        cmd_name: str,
-    ) -> Optional[click.Command]:
-        alias_mapping: dict[str, str] = getattr(self, "_alias_mapping", {})
-        resolved_name: str = alias_mapping.get(cmd_name, cmd_name)
-        return _original_get_command(self, ctx, resolved_name)
-
-    group_cls.add_command = _patched_add_command  # type: ignore[method-assign]
-    group_cls.get_command = _patched_get_command  # type: ignore[method-assign]
-    group_cls._aa_alias_patched = True  # type: ignore[attr-defined]  # noqa: SLF001
-
-
-def _patch_click_group_for_aliases() -> None:
-    """Patch click.Group (and RichGroup if present) to support aliases.
-
-    This function patches the base click.Group class so that ANY group
-    (including parent groups we don't control like Litestar's main CLI)
-    can properly resolve aliases of child commands/groups.
-    """
-    _patch_group_class_for_aliases(_base_click_group)
-
-    if _RICH_CLICK_AVAILABLE and not _RICH_CLICK_ALIASES_SUPPORTED and _rich_group_cls is not None:
-        _patch_group_class_for_aliases(_rich_group_cls)
-
-
-_patch_click_group_for_aliases()
+    parent.add_command(cmd, name=name)
+    for alias, alias_cmd in alias_commands:
+        parent.add_command(alias_cmd, name=alias)
 
 
 def _alias_enabled_group_class(cls: Optional[type[click.Group]], aliases: Optional[Iterable[str]]) -> type[click.Group]:

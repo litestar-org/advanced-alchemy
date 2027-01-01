@@ -56,7 +56,6 @@ UPSTREAM_INVENTORIES: tuple[InventoryTarget, ...] = (
     InventoryTarget("fsspec", "https://filesystem-spec.readthedocs.io/en/latest/"),
     InventoryTarget("obstore", "https://developmentseed.org/obstore/latest/"),
     InventoryTarget("dogpile_cache", "https://dogpilecache.sqlalchemy.org/en/latest/"),
-    InventoryTarget("dishka", "https://dishka.readthedocs.io/en/stable/"),
     InventoryTarget("opentelemetry", "https://opentelemetry-python.readthedocs.io/en/latest/"),
 )
 

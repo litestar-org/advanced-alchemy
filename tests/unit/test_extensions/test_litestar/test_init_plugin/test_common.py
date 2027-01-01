@@ -2,22 +2,30 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_type_hints
 from unittest.mock import MagicMock, patch
 
 import pytest
 from litestar import Litestar, MediaType, Request, Response, get
 from litestar.datastructures import State
 from litestar.params import FromQuery
+from litestar.plugins import InitPlugin
 from litestar.status_codes import HTTP_500_INTERNAL_SERVER_ERROR
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, NotFoundError, RepositoryError
-from advanced_alchemy.extensions.litestar import SQLAlchemyInitPlugin
+from advanced_alchemy.extensions.litestar import (
+    SQLAlchemyInitPlugin,
+    SQLAlchemyPlugin,
+    SQLAlchemySerializationPlugin,
+)
+from advanced_alchemy.extensions.litestar._compat import create_dependency_provider, get_provider_callable
 from advanced_alchemy.extensions.litestar._utils import _SCOPE_NAMESPACE  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar.plugins.init import plugin as init_plugin_module
+from advanced_alchemy.extensions.litestar.plugins.init.config import sync as sync_config_module
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import SESSION_SCOPE_KEY
 
 if TYPE_CHECKING:
@@ -136,7 +144,8 @@ def test_create_session_instance_if_session_not_in_scope_state(
         state[config.session_maker_app_state_key] = MagicMock()
         scope: Scope = {}  # type:ignore[assignment]
         assert isinstance(config.provide_session(state, scope), MagicMock)
-        assert SESSION_SCOPE_KEY in scope[_SCOPE_NAMESPACE]  # type: ignore[literal-required]
+        assert _SCOPE_NAMESPACE not in scope
+        assert SESSION_SCOPE_KEY in scope["state"][_SCOPE_NAMESPACE]
 
 
 def test_app_state(config_cls: type[SQLAlchemySyncConfig], monkeypatch: MonkeyPatch) -> None:
@@ -214,3 +223,138 @@ def test_init_plugin_does_not_mutate_module_signature_namespace() -> None:
     assert app.signature_namespace["CustomSentinel"] is CustomSentinel
     assert "CustomSentinel" not in init_plugin_module.signature_namespace_values
     assert set(init_plugin_module.signature_namespace_values.keys()) == before_keys
+
+
+def test_plugins_subclass_nominal_init_plugin() -> None:
+    """All SQLAlchemy Litestar plugins inherit from nominal InitPlugin."""
+    config = SQLAlchemySyncConfig(connection_string="sqlite://")
+    assert isinstance(SQLAlchemyPlugin(config=config), InitPlugin)
+    assert isinstance(SQLAlchemyInitPlugin(config=config), InitPlugin)
+    assert isinstance(SQLAlchemySerializationPlugin(), InitPlugin)
+
+
+def test_init_plugin_preserves_user_dependencies_and_signature_namespace() -> None:
+    """User-provided dependencies and signature_namespace entries take precedence over plugin defaults."""
+
+    class UserSentinel:
+        pass
+
+    def custom_engine_provider() -> str:
+        return "custom-engine"
+
+    def custom_session_provider() -> str:
+        return "custom-session"
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite://")
+    app = Litestar(
+        route_handlers=[],
+        dependencies={
+            config.engine_dependency_key: create_dependency_provider(
+                custom_engine_provider,
+                key=config.engine_dependency_key,
+                sync_to_thread=False,
+            ),
+            config.session_dependency_key: create_dependency_provider(
+                custom_session_provider,
+                key=config.session_dependency_key,
+                sync_to_thread=False,
+            ),
+        },
+        signature_namespace={"FilterTypes": UserSentinel},
+        plugins=[SQLAlchemyInitPlugin(config=config)],
+    )
+
+    assert get_provider_callable(app.dependencies[config.engine_dependency_key]) is custom_engine_provider
+    assert get_provider_callable(app.dependencies[config.session_dependency_key]) is custom_session_provider
+    assert app.signature_namespace["FilterTypes"] is UserSentinel
+    assert "Sequence" not in init_plugin_module.signature_namespace_values
+    assert "SkipValidation" not in init_plugin_module.signature_namespace_values
+    assert "pgproto.UUID" not in app.signature_namespace
+    assert "uuid_utils.UUID" not in app.signature_namespace
+
+
+def test_provide_engine_resolves_runtime_type_hints(
+    config_cls: type[SQLAlchemySyncConfig | SQLAlchemyAsyncConfig],
+) -> None:
+    """provide_engine type hints resolve at runtime without signature_namespace."""
+    config = config_cls(connection_string="sqlite://")
+    hints = get_type_hints(config.provide_engine)
+    assert hints["state"] is State
+    expected_return = AsyncEngine if issubclass(config_cls, SQLAlchemyAsyncConfig) else Engine
+    assert hints["return"] is expected_return
+
+
+def test_independent_apps_keep_default_state_and_scope_keys(
+    config_cls: type[SQLAlchemySyncConfig | SQLAlchemyAsyncConfig],
+) -> None:
+    """Separate Litestar apps with default configs keep default keys without _1 drift."""
+    url = "sqlite+aiosqlite://" if issubclass(config_cls, SQLAlchemyAsyncConfig) else "sqlite://"
+    config1 = config_cls(connection_string=url)
+    config2 = config_cls(connection_string=url)
+
+    Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=config1)])
+    Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=config2)])
+
+    assert config1.session_scope_key == SESSION_SCOPE_KEY
+    assert config2.session_scope_key == SESSION_SCOPE_KEY
+    assert config1.engine_app_state_key == "db_engine"
+    assert config2.engine_app_state_key == "db_engine"
+    assert config1.session_maker_app_state_key == "session_maker_class"
+    assert config2.session_maker_app_state_key == "session_maker_class"
+
+
+def test_single_app_deduplicates_multi_config_keys_and_rejects_colliding_custom_handler(
+    config_cls: type[SQLAlchemySyncConfig | SQLAlchemyAsyncConfig],
+) -> None:
+    """Multiple configs on one app deduplicate preset keys and reject colliding custom handlers."""
+    url = "sqlite+aiosqlite://" if issubclass(config_cls, SQLAlchemyAsyncConfig) else "sqlite://"
+    config1 = config_cls(connection_string=url, before_send_handler="autocommit")
+    config2 = config_cls(
+        connection_string=url,
+        before_send_handler="autocommit",
+        engine_dependency_key="other_engine",
+        session_dependency_key="other_session",
+    )
+
+    Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=[config1, config2])])
+
+    assert config1.session_scope_key == SESSION_SCOPE_KEY
+    assert config2.session_scope_key == f"{SESSION_SCOPE_KEY}_1"
+    assert config1.engine_app_state_key == "db_engine"
+    assert config2.engine_app_state_key == "db_engine_1"
+    assert config1.session_maker_app_state_key == "session_maker_class"
+    assert config2.session_maker_app_state_key == "session_maker_class_1"
+
+    def custom_before_send(_message: Any, _scope: Any) -> None:
+        return None
+
+    bad_config1 = config_cls(connection_string=url)
+    bad_config2 = config_cls(
+        connection_string=url,
+        before_send_handler=custom_before_send,
+        engine_dependency_key="other_engine",
+        session_dependency_key="other_session",
+    )
+    with pytest.raises(ImproperConfigurationError):
+        Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=[bad_config1, bad_config2])])
+
+
+async def test_sync_lifespan_offloads_blocking_calls_via_sync_to_thread(monkeypatch: MonkeyPatch) -> None:
+    """SQLAlchemySyncConfig.lifespan offloads create_all_metadata and disposal via sync_to_thread."""
+    recorded_calls: list[Any] = []
+    real_sync_to_thread = sync_config_module.sync_to_thread
+
+    async def tracking_sync_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        recorded_calls.append(fn)
+        return await real_sync_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(sync_config_module, "sync_to_thread", tracking_sync_to_thread)
+
+    config = SQLAlchemySyncConfig(connection_string="sqlite://", create_all=True)
+    app = Litestar(route_handlers=[], plugins=[SQLAlchemyInitPlugin(config=config)])
+    async with app.lifespan():
+        pass
+
+    assert any(getattr(fn, "__name__", None) == "create_all_metadata" for fn in recorded_calls)
+    assert any(getattr(fn, "__name__", None) == "dispose" for fn in recorded_calls)
+    assert sync_config_module.dispose_session_maker_sync in recorded_calls

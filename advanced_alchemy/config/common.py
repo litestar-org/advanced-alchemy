@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass, field, fields
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, Optional, Union, cast
 
 from typing_extensions import Self, TypeVar
 
@@ -253,12 +253,6 @@ class GenericSQLAlchemyConfig(Generic[EngineT, SessionT, SessionMakerT]):
         pagination_cursor_ttl: "Union[float, timedelta, None]" = None
         pagination_cursor_encrypted: "Optional[bool]" = None
         encryption_key: "Optional[Union[str, bytes, Callable[[], Union[str, bytes]]]]" = field(default=None, repr=False)
-    _SESSION_SCOPE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
-    """Internal counter for ensuring unique identification of session scope keys in the class."""
-    _ENGINE_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
-    """Internal counter for ensuring unique identification of engine app state keys in the class."""
-    _SESSIONMAKER_APP_STATE_KEY_REGISTRY: "ClassVar[set[str]]" = field(init=False, default=cast("set[str]", set()))
-    """Internal counter for ensuring unique identification of sessionmaker state keys in the class."""
 
     def __post_init__(self) -> None:
         if self.connection_string is not None and self.engine_instance is not None:

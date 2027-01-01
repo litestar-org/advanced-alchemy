@@ -8,13 +8,14 @@ from typing import Any, Optional, Union, cast
 import pytest
 from anyio import CancelScope, fail_after
 from anyio.lowlevel import checkpoint
-from litestar import Litestar, WebSocket, get, websocket
+from litestar import Litestar, Request, WebSocket, get, websocket
 from litestar.concurrency import sync_to_thread
 from litestar.config.app import AppConfig
 from litestar.config.compression import CompressionConfig
+from litestar.datastructures import ImmutableState
 from litestar.di import NamedDependency
 from litestar.exceptions import LitestarException
-from litestar.middleware import DefineMiddleware
+from litestar.middleware import ASGIMiddleware
 from litestar.response import Stream
 from litestar.testing import TestClient
 from litestar.types import ASGIApp, Message, Receive, ReceiveMessage, Scope, Send
@@ -1035,10 +1036,13 @@ async def test_exit_cleanup_skips_allocation_and_cancel_scope_when_no_session_re
         assert any(msg["type"] == "http.response.start" and msg["status"] == 200 for msg in sent)
         assert cancel_scope_calls == 0
         assert config.get_engine().pool.checkedout() == 0
+        assert _SCOPE_NAMESPACE not in cast("dict[str, Any]", scope)
+        scope_state = cast("dict[str, Any]", scope).get("state")
         if expected_namespace is None:
-            assert _SCOPE_NAMESPACE not in cast("dict[str, Any]", scope)
+            assert scope_state is None or _SCOPE_NAMESPACE not in scope_state
         else:
-            assert cast("dict[str, Any]", scope)[_SCOPE_NAMESPACE] == expected_namespace
+            assert isinstance(scope_state, dict)
+            assert scope_state[_SCOPE_NAMESPACE] == expected_namespace
 
 
 @pytest.mark.parametrize("pop", [False, True])
@@ -1046,6 +1050,7 @@ def test_get_aa_scope_state_does_not_mutate_missing_namespace(pop: bool) -> None
     """Reading or popping from a scope without the namespace returns the default without mutating."""
     scope = cast("Scope", {"type": "http"})
     assert get_aa_scope_state(scope, "missing", default="fallback", pop=pop) == "fallback"
+    assert "state" not in cast("dict[str, Any]", scope)
     assert _SCOPE_NAMESPACE not in cast("dict[str, Any]", scope)
 
 
@@ -1053,11 +1058,49 @@ def test_delete_aa_scope_state_handles_missing_and_present_keys() -> None:
     """Deleting scope state is a no-op when absent and removes the key when present."""
     scope = cast("Scope", {"type": "http"})
     delete_aa_scope_state(scope, "missing")
+    assert "state" not in cast("dict[str, Any]", scope)
     assert _SCOPE_NAMESPACE not in cast("dict[str, Any]", scope)
 
     set_aa_scope_state(scope, "present", "value")
+    assert _SCOPE_NAMESPACE not in cast("dict[str, Any]", scope)
     delete_aa_scope_state(scope, "present")
     assert get_aa_scope_state(scope, "present") is None
+
+
+def test_request_state_immutable_copy_with_active_session(tmp_path: Path) -> None:
+    """ImmutableState deep-copy and immutable_copy succeed while a SQLAlchemy session is open in scope state."""
+    config = SQLAlchemyAsyncConfig(connection_string=f"sqlite+aiosqlite:///{tmp_path / 'immutable.db'}")
+
+    @get("/immutable-copy")
+    async def immutable_copy_handler(
+        request: Request[Any, Any, Any],
+        db_session: NamedDependency[AsyncSession],
+    ) -> dict[str, Any]:
+        request.state.marker = "present"
+        await db_session.execute(text("SELECT 1"))
+        shallow = request.state.immutable_copy()
+        deep = ImmutableState(request.state.dict())
+        return {
+            "shallow_marker": shallow.marker,
+            "deep_marker": deep.marker,
+            "has_top_level_key": _SCOPE_NAMESPACE in cast("dict[str, Any]", request.scope),
+            "deep_namespace_copy": deep.get(_SCOPE_NAMESPACE),
+        }
+
+    app = Litestar(
+        route_handlers=[immutable_copy_handler],
+        plugins=[SQLAlchemyInitPlugin(config=config)],
+        **LITESTAR_NO_LOGGING_KWARGS,
+    )
+    with TestClient(app) as client:
+        response = client.get("/immutable-copy")
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "shallow_marker": "present",
+            "deep_marker": "present",
+            "has_top_level_key": False,
+            "deep_namespace_copy": {},
+        }
 
 
 async def test_cleanup_middleware_registration_and_scope_filter() -> None:
@@ -1069,8 +1112,8 @@ async def test_cleanup_middleware_registration_and_scope_filter() -> None:
 
     config = SQLAlchemyAsyncConfig()
     app_config = SQLAlchemyInitPlugin(config=config).on_app_init(AppConfig(middleware=[existing_middleware]))
-    assert isinstance(app_config.middleware[0], DefineMiddleware)
-    assert app_config.middleware[0].middleware is init_plugin_module.SQLAlchemySessionCleanupMiddleware
+    assert isinstance(app_config.middleware[0], ASGIMiddleware)
+    assert isinstance(app_config.middleware[0], init_plugin_module.SQLAlchemySessionCleanupMiddleware)
     assert app_config.middleware[1] is existing_middleware
 
     async def noop_app(_scope: Scope, _receive: Receive, _send: Send) -> None:

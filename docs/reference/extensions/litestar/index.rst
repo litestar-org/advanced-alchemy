@@ -34,6 +34,8 @@ Dependency Injection & CLI Plugin Helpers
 .. py:module:: advanced_alchemy.extensions.litestar.providers
     :no-typesetting:
 
+.. autofunction:: advanced_alchemy.extensions.litestar.providers.create_filter_dependencies
+
 .. autofunction:: advanced_alchemy.extensions.litestar.providers.create_service_dependencies
 
 .. autofunction:: advanced_alchemy.extensions.litestar.providers.create_service_provider

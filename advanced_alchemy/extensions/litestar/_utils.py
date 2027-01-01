@@ -17,6 +17,19 @@ _SCOPE_NAMESPACE = "_aa_connection_state"
 _CLOSED_SESSION_KEY_PREFIX = "__aa_closed__:"
 
 
+class _ScopeStateNamespace(dict[str, Any]):
+    """Internal connection-state mapping that deep-copies to an empty dict.
+
+    Prevents ``ImmutableState(scope["state"])`` and ``request.state.immutable_copy()``
+    from failing when ``copy.deepcopy`` encounters open SQLAlchemy sessions.
+    """
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
+        return {}
+
+
 def get_closed_session_scope_key(session_scope_key: str) -> str:
     """Return the internal scope-state key used to watch a closed session for post-header reuse.
 
@@ -53,7 +66,11 @@ def get_aa_scope_namespace(scope: "Scope") -> "Optional[dict[str, Any]]":
     Returns:
         The internal scope-state mapping, or ``None`` if absent.
     """
-    return cast("Optional[dict[str, Any]]", cast("dict[str, Any]", scope).get(_SCOPE_NAMESPACE))
+    state: Any = cast("dict[str, Any]", scope).get("state")
+    if not isinstance(state, dict):
+        return None
+    namespace: Any = cast("dict[str, Any]", state).get(_SCOPE_NAMESPACE)
+    return cast("Optional[dict[str, Any]]", namespace) if isinstance(namespace, dict) else None
 
 
 def get_aa_scope_state(scope: "Scope", key: str, default: Any = None, pop: bool = False) -> Any:
@@ -82,7 +99,12 @@ def set_aa_scope_state(scope: "Scope", key: str, value: Any) -> None:
         key: Key to set under internal namespace in scope state.
         value: Value for key.
     """
-    scope.setdefault(_SCOPE_NAMESPACE, {})[key] = value  # type: ignore[misc]
+    state = cast("dict[str, Any]", cast("dict[str, Any]", scope).setdefault("state", {}))
+    namespace = state.get(_SCOPE_NAMESPACE)
+    if not isinstance(namespace, dict):
+        namespace = _ScopeStateNamespace()
+        state[_SCOPE_NAMESPACE] = namespace
+    namespace[key] = value
 
 
 def delete_aa_scope_state(scope: "Scope", key: str) -> None:

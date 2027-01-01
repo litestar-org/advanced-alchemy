@@ -1,4 +1,3 @@
-import contextlib
 import logging
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Union, cast
@@ -9,19 +8,22 @@ from litestar.connection import ASGIConnection
 from litestar.datastructures import State
 from litestar.di import NamedDependency
 from litestar.dto import DTOData
-from litestar.middleware import DefineMiddleware
-from litestar.params import SkipValidation
-from litestar.plugins import CLIPlugin, InitPluginProtocol
+from litestar.enums import ScopeType
+from litestar.middleware import ASGIMiddleware
+from litestar.plugins import CLIPlugin, InitPlugin
 from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_scoped_session
 from sqlalchemy.orm import Session, scoped_session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, RepositoryError
-from advanced_alchemy.extensions.litestar._di import (
+from advanced_alchemy.extensions.litestar._compat import (
     HAS_LITESTAR_PROVIDER,
     TypeDependency,
+    build_cleanup_middleware_constraints,
     create_dependency_provider,
     create_type_alias_provider,
+    resolve_app_scope,
+    resolve_handler_scope,
 )
 from advanced_alchemy.extensions.litestar._utils import (
     get_aa_scope_namespace,
@@ -30,6 +32,7 @@ from advanced_alchemy.extensions.litestar._utils import (
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.extensions.litestar.plugins.init.config.asyncio import SQLAlchemyAsyncConfig
+from advanced_alchemy.extensions.litestar.plugins.init.config.common import claim_unique_key
 from advanced_alchemy.filters import (
     BeforeAfterFilter,
     BooleanFilter,
@@ -111,8 +114,6 @@ signature_namespace_values: dict[str, Any] = {
     "ExistsFilter": ExistsFilter,
     "DTOData": DTOData,
     "NamedDependency": NamedDependency,
-    "SkipValidation": SkipValidation,
-    "Sequence": Sequence,
     "ModelT": ModelT,
     "ModelDictT": ModelDictT,
     "ModelDTOT": ModelDTOT,
@@ -160,7 +161,7 @@ def _build_session_provider_callable(
     return provide_session
 
 
-class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase):
+class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
     """SQLAlchemy application lifecycle configuration."""
 
     def __init__(
@@ -190,8 +191,38 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
 
     def on_cli_init(self, cli: "Group") -> None:
         from advanced_alchemy.extensions.litestar.cli import database_group
+        from advanced_alchemy.utils.cli_tools import add_command_with_aliases
 
-        cli.add_command(database_group)
+        add_command_with_aliases(cli, database_group)
+
+    def _deduplicate_config_keys(self, app_config: "AppConfig") -> None:
+        used_scope_keys: set[str] = set()
+        used_engine_state_keys: set[str] = set()
+        used_session_maker_keys: set[str] = set()
+        for existing_plugin in app_config.plugins:
+            if existing_plugin is self:
+                break
+            if isinstance(existing_plugin, SQLAlchemyInitPlugin):
+                for existing_cfg in existing_plugin.config:
+                    used_scope_keys.add(existing_cfg.session_scope_key)
+                    used_engine_state_keys.add(existing_cfg.engine_app_state_key)
+                    used_session_maker_keys.add(existing_cfg.session_maker_app_state_key)
+
+        for config in self.config:
+            if config.session_scope_key in used_scope_keys:
+                if config._before_send_preset is None:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                    raise ImproperConfigurationError(
+                        detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, if you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
+                    )
+                config.session_scope_key = claim_unique_key(used_scope_keys, config.session_scope_key)
+                config._rebuild_preset_before_send_handler()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            else:
+                used_scope_keys.add(config.session_scope_key)
+            config.engine_app_state_key = claim_unique_key(used_engine_state_keys, config.engine_app_state_key)
+            config.session_maker_app_state_key = claim_unique_key(
+                used_session_maker_keys,
+                config.session_maker_app_state_key,
+            )
 
     def _validate_config(self) -> None:
         configs = self._config if isinstance(self._config, Sequence) else [self._config]
@@ -200,7 +231,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         session_keys = {config.session_dependency_key for config in configs}
         if len(configs) > 1 and any(len(i) != len(configs) for i in (scope_keys, engine_keys, session_keys)):
             raise ImproperConfigurationError(
-                detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, iF you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
+                detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, if you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
             )
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
@@ -209,17 +240,10 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         Args:
             app_config: The :class:`~litestar.config.app.AppConfig` instance.
         """
+        self._deduplicate_config_keys(app_config)
         self._validate_config()
 
         namespace = signature_namespace_values.copy()
-        with contextlib.suppress(ImportError):
-            from asyncpg.pgproto import pgproto  # pyright: ignore[reportMissingImports]
-
-            namespace["pgproto.UUID"] = pgproto.UUID
-        with contextlib.suppress(ImportError):
-            import uuid_utils  # pyright: ignore[reportMissingImports]
-
-            namespace["uuid_utils.UUID"] = uuid_utils.UUID  # pyright: ignore[reportUnknownMemberType]
         from advanced_alchemy.extensions.litestar.plugins.serialization import merge_aa_litestar_type_encoders
 
         merge_aa_litestar_type_encoders(app_config, include_default_encoders=False)
@@ -228,6 +252,8 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         async_configs: list[SQLAlchemyAsyncConfig] = []
         sync_configs: list[SQLAlchemySyncConfig] = []
         dependencies = cast("dict[Any, Any]", app_config.dependencies)
+        app_scope = resolve_app_scope(app_config) if HAS_LITESTAR_PROVIDER else None
+        handler_scope = resolve_handler_scope(app_config) if HAS_LITESTAR_PROVIDER else None
         for config in self.config:
             if config.set_default_exception_handler:
                 configure_exception_handler = True
@@ -237,21 +263,23 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
             session_callable: Callable[..., Any] = (
                 _build_session_provider_callable(config) if HAS_LITESTAR_PROVIDER else config.provide_session
             )
-            dependencies.update(
-                {
-                    config.engine_dependency_key: create_dependency_provider(
-                        config.provide_engine,
-                        key=config.engine_dependency_key,
-                        sync_to_thread=False,
-                        scope="handler" if HAS_LITESTAR_PROVIDER else None,
-                    ),
-                    config.session_dependency_key: create_dependency_provider(
-                        session_callable,
-                        key=config.session_dependency_key,
-                        sync_to_thread=False,
-                        scope="handler" if HAS_LITESTAR_PROVIDER else None,
-                    ),
-                },
+            dependencies.setdefault(
+                config.engine_dependency_key,
+                create_dependency_provider(
+                    config.provide_engine,
+                    key=config.engine_dependency_key,
+                    sync_to_thread=False,
+                    scope=app_scope,
+                ),
+            )
+            dependencies.setdefault(
+                config.session_dependency_key,
+                create_dependency_provider(
+                    session_callable,
+                    key=config.session_dependency_key,
+                    sync_to_thread=False,
+                    scope=handler_scope,
+                ),
             )
             app_config.before_send.append(cast("BeforeMessageSendHookHandler", config.before_send_handler))
             if isinstance(config, SQLAlchemyAsyncConfig):
@@ -268,33 +296,35 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
                 ),
             )
         if HAS_LITESTAR_PROVIDER:
+            alias_scope = handler_scope or "handler"
+            type_aliases: list[tuple[type[Any], str]] = []
             if len(async_configs) == 1:
                 async_cfg = async_configs[0]
-                async_aliases: tuple[tuple[type[Any], str], ...] = (
-                    (AsyncEngine, async_cfg.engine_dependency_key),
-                    (AsyncSession, async_cfg.session_dependency_key),
+                type_aliases.extend(
+                    (
+                        (AsyncEngine, async_cfg.engine_dependency_key),
+                        (AsyncSession, async_cfg.session_dependency_key),
+                    ),
                 )
-                for target_type, named_key in async_aliases:
-                    if target_type not in dependencies:
-                        dependencies[target_type] = create_type_alias_provider(named_key, target_type)
             if len(sync_configs) == 1:
                 sync_cfg = sync_configs[0]
-                sync_aliases: tuple[tuple[type[Any], str], ...] = (
-                    (Engine, sync_cfg.engine_dependency_key),
-                    (Session, sync_cfg.session_dependency_key),
+                type_aliases.extend(
+                    (
+                        (Engine, sync_cfg.engine_dependency_key),
+                        (Session, sync_cfg.session_dependency_key),
+                    ),
                 )
-                for target_type, named_key in sync_aliases:
-                    if target_type not in dependencies:
-                        dependencies[target_type] = create_type_alias_provider(named_key, target_type)
+            for target_type, named_key in type_aliases:
+                if target_type not in dependencies:
+                    dependencies[target_type] = create_type_alias_provider(named_key, target_type, scope=alias_scope)
         if session_configs:
             app_config.middleware.insert(
                 0,
-                DefineMiddleware(
-                    SQLAlchemySessionCleanupMiddleware,
+                SQLAlchemySessionCleanupMiddleware(
                     session_configs=tuple(session_configs),
                 ),
             )
-        app_config.signature_namespace.update(namespace)
+        app_config.signature_namespace = {**namespace, **app_config.signature_namespace}
         if configure_exception_handler and not any(
             isinstance(exc, type) and issubclass(exc, RepositoryError)
             for exc in app_config.exception_handlers  # pyright: ignore[reportUnknownMemberType]
@@ -304,7 +334,7 @@ class SQLAlchemyInitPlugin(InitPluginProtocol, CLIPlugin, _slots_base.SlotsBase)
         return app_config
 
 
-class SQLAlchemySessionCleanupMiddleware:
+class SQLAlchemySessionCleanupMiddleware(ASGIMiddleware):
     """ASGI middleware that finalizes SQLAlchemy sessions left open on exit.
 
     The configured ``before_send`` hook handles transaction decisions on normal
@@ -318,15 +348,16 @@ class SQLAlchemySessionCleanupMiddleware:
     cannot be joined by this middleware.
     """
 
-    __slots__ = ("app", "session_configs")
+    __slots__ = ("session_configs",)
+    scopes = (ScopeType.HTTP, ScopeType.WEBSOCKET)
+    constraints = build_cleanup_middleware_constraints()
 
-    def __init__(self, app: "ASGIApp", *, session_configs: tuple[tuple[str, str, bool], ...]) -> None:
-        self.app = app
+    def __init__(self, *, session_configs: tuple[tuple[str, str, bool], ...]) -> None:
         self.session_configs = session_configs
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
         try:
-            await self.app(scope, receive, send)
+            await next_app(scope, receive, send)
         finally:
             if scope["type"] in _CLEANUP_SCOPE_TYPES:
                 namespace = get_aa_scope_namespace(scope)

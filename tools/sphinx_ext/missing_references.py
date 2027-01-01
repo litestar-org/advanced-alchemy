@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 from docutils.utils import get_source_line
 from sphinx.addnodes import pending_xref
 from sphinx.domains.python import ObjectEntry, PythonDomain
+from sphinx.errors import PycodeError
 from sphinx.ext.autodoc import (
     ClassDocumenter,
     DataDocumenter,
@@ -24,7 +25,7 @@ from sphinx.ext.autodoc import (
     MethodDocumenter,
 )
 from sphinx.ext.autodoc import directive as autodoc_directive
-from sphinx.pycode import ModuleAnalyzer, PycodeError
+from sphinx.pycode import ModuleAnalyzer
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator

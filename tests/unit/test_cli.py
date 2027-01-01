@@ -1934,6 +1934,13 @@ def test_shell_help_and_ipython_discoverability_banner(
     assert help_result.exit_code == 0, help_result.output
     assert "advanced-alchemy[shell]" in help_result.output
 
+    rich_click_mod = sys.modules.get("rich_click")
+    if rich_click_mod is not None:
+        monkeypatch.setattr(rich_click_mod.rich_click, "TEXT_MARKUP", "rich")
+        rich_help_result = cli_runner.invoke(cli, ["shell", "--help"])
+        assert rich_help_result.exit_code == 0, rich_help_result.output
+        assert "advanced-alchemy[shell]" in rich_help_result.output
+
     config = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
     monkeypatch.setitem(sys.modules, "IPython", None)
     captured_banners: list[str] = []

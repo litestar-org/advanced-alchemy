@@ -308,6 +308,85 @@ jobs:
           assert not CRYPTOGRAPHY_INSTALLED
           "
 
+      - name: Install Litestar extra without CLI
+        run: uv sync --no-dev --no-default-groups --extra litestar
+
+      - name: Verify Litestar extension imports and app creation without click
+        run: |
+          uv run --no-sync python -c "
+          import importlib.util
+          from litestar import Litestar
+          from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
+
+          assert importlib.util.find_spec('click') is None
+          app = Litestar(
+              plugins=[
+                  SQLAlchemyPlugin(
+                      config=SQLAlchemyAsyncConfig(connection_string='sqlite+aiosqlite:///:memory:')
+                  )
+              ]
+          )
+          assert app is not None
+          "
+
+  test-litestar-main:
+    name: "test-litestar-main (3.13)"
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.ci_required == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --all-extras --no-default-groups --group test --group extras
+
+      - name: Install Litestar main
+        run: >-
+          uv pip install --prerelease=if-necessary
+          "litestar[cli,testing] @ git+https://github.com/litestar-org/litestar@main"
+          "httpx<1"
+          "anyio>=4.10"
+
+      - name: Verify native Litestar 3 providers without deprecation warnings
+        run: |
+          uv run --no-sync python -W error::litestar.exceptions.LitestarDeprecationWarning -c "
+          from litestar import Litestar
+          from litestar.di import Provider
+          from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
+          from advanced_alchemy.extensions.litestar._compat import HAS_LITESTAR_PROVIDER
+
+          assert HAS_LITESTAR_PROVIDER is True
+          app = Litestar(
+              plugins=[
+                  SQLAlchemyPlugin(
+                      config=SQLAlchemyAsyncConfig(connection_string='sqlite+aiosqlite:///:memory:')
+                  )
+              ]
+          )
+          assert isinstance(app.dependencies['db_engine'], Provider)
+          assert isinstance(app.dependencies['db_session'], Provider)
+          "
+
+      - name: Run Litestar and CLI tests against Litestar main
+        run: >-
+          uv run --no-sync pytest
+          tests/unit/test_extensions/test_litestar tests/unit/test_cli.py
+          -W error::litestar.exceptions.LitestarDeprecationWarning
+
   test-canary:
     name: "test-canary (3.14)"
     needs: [ci-scope]

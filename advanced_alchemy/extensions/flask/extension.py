@@ -12,6 +12,7 @@ from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.flask.cli import database_group
 from advanced_alchemy.extensions.flask.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
+from advanced_alchemy.utils.cli_tools import add_command_with_aliases
 from advanced_alchemy.utils.portals import Portal, PortalProvider
 
 if TYPE_CHECKING:
@@ -121,7 +122,7 @@ class AdvancedAlchemy:
 
         app.extensions["advanced_alchemy"] = self
         db_group_cmd = cast("click.Command", database_group)
-        app.cli.add_command(db_group_cmd)
+        add_command_with_aliases(app.cli, db_group_cmd)
 
     def _teardown_appcontext(self, _exception: "Optional[BaseException]" = None) -> None:
         """Clean up resources when the application context ends."""

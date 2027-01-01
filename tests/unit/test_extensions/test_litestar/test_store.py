@@ -1,4 +1,5 @@
 import datetime as dt
+import logging
 from collections.abc import Awaitable, Generator
 from typing import Any, Callable, TypeVar, Union
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -626,3 +627,14 @@ async def test_sqlalchemy_store_sync_works_with_routing_session(tmp_path: Any) -
             close_all()
         engine.dispose()
         reset_routing_context()
+
+
+def test_store_decode_base64_value_logs_debug_on_invalid_payload(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Malformed Spanner base64 values log at debug level and fall back to raw bytes."""
+    store = SQLAlchemyStore(config=SQLAlchemySyncConfig(connection_string="sqlite://"))
+    raw = b"not-valid-base64!!!"
+    with caplog.at_level(logging.DEBUG, logger="advanced_alchemy.extensions.litestar"):
+        assert store._decode_base64_value(raw, "spanner+spanner") == raw
+    assert "Failed to base64-decode Spanner store value" in caplog.text

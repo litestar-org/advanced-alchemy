@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import Union
 
 from litestar.config.app import AppConfig
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 
 from advanced_alchemy.extensions.litestar.plugins import _slots_base
 from advanced_alchemy.extensions.litestar.plugins.init import (
@@ -14,7 +14,7 @@ from advanced_alchemy.extensions.litestar.plugins.init import (
 from advanced_alchemy.extensions.litestar.plugins.serialization import SQLAlchemySerializationPlugin
 
 
-class SQLAlchemyPlugin(InitPluginProtocol, _slots_base.SlotsBase):
+class SQLAlchemyPlugin(InitPlugin, _slots_base.SlotsBase):
     """A plugin that provides SQLAlchemy integration."""
 
     def __init__(

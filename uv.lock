@@ -109,6 +109,8 @@ fsspec = [
     { name = "fsspec", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 litestar = [
+    { name = "anyio", version = "4.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "anyio", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "litestar" },
 ]
 mssql-python = [
@@ -341,6 +343,7 @@ dev = [
     { name = "starlette", version = "0.49.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "starlette", version = "1.7.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "starlette", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "svcs", marker = "python_full_version >= '3.10'" },
     { name = "sybil", version = "9.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "sybil", version = "10.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "time-machine", version = "2.19.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -606,6 +609,7 @@ test = [
     { name = "sqlmodel", version = "0.0.34", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "sqlmodel", version = "0.0.49", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "sqlmodel", version = "0.0.50", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "svcs", marker = "python_full_version >= '3.10'" },
     { name = "time-machine", version = "2.19.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "time-machine", version = "3.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
     { name = "time-machine", version = "3.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -619,6 +623,7 @@ requires-dist = [
     { name = "alembic-postgresql-enum", marker = "extra == 'asyncpg'", specifier = ">=1.10.0" },
     { name = "alembic-postgresql-enum", marker = "extra == 'psycopg'", specifier = ">=1.10.0" },
     { name = "alembic-postgresql-enum", marker = "extra == 'psycopg2'", specifier = ">=1.10.0" },
+    { name = "anyio", marker = "extra == 'litestar'", specifier = ">=3" },
     { name = "argon2-cffi", marker = "extra == 'argon2'" },
     { name = "asyncmy", marker = "extra == 'asyncmy'", specifier = ">=0.2.9" },
     { name = "asyncpg", marker = "extra == 'asyncpg'", specifier = ">=0.29.0" },
@@ -639,7 +644,7 @@ requires-dist = [
     { name = "fsspec", marker = "extra == 'fsspec'" },
     { name = "greenlet" },
     { name = "ipython", marker = "extra == 'shell'" },
-    { name = "litestar", marker = "extra == 'litestar'", specifier = ">=2.23.0" },
+    { name = "litestar", marker = "extra == 'litestar'", specifier = ">=2.25.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10' and extra == 'mssql-python'" },
     { name = "obstore", marker = "extra == 'obstore'" },
     { name = "oracledb", marker = "extra == 'oracledb'", specifier = ">=2.4.1" },
@@ -715,7 +720,7 @@ dev = [
     { name = "fsspec", extras = ["s3"] },
     { name = "httpx" },
     { name = "ipython" },
-    { name = "litestar", specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.25.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "mypy", specifier = ">=1.13.0" },
     { name = "myst-parser" },
@@ -762,6 +767,7 @@ dev = [
     { name = "sqlalchemy-spanner", specifier = ">=1.11.0" },
     { name = "sqlmodel" },
     { name = "starlette" },
+    { name = "svcs", marker = "python_full_version >= '3.10'" },
     { name = "sybil" },
     { name = "time-machine", specifier = ">=2.15.0" },
     { name = "types-aiofiles" },
@@ -812,7 +818,7 @@ extras = [
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
     { name = "httpx" },
     { name = "ipython" },
-    { name = "litestar", specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.25.0" },
     { name = "mssql-python", marker = "python_full_version >= '3.10'" },
     { name = "oracledb", specifier = ">=2.4.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2.3" },
@@ -859,7 +865,7 @@ lint = [
 ]
 litestar = [
     { name = "httpx" },
-    { name = "litestar", specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.25.0" },
 ]
 mssql = [
     { name = "aioodbc", specifier = ">=0.5.0" },
@@ -922,6 +928,7 @@ test = [
     { name = "pytest-xdist", specifier = ">=3.6.1" },
     { name = "rich-click" },
     { name = "sqlmodel" },
+    { name = "svcs", marker = "python_full_version >= '3.10'" },
     { name = "time-machine", specifier = ">=2.15.0" },
 ]
 
@@ -12723,6 +12730,19 @@ resolution-markers = [
 sdist = { url = "https://files.pythonhosted.org/packages/7a/ec/b628c3b1613fe9340de1c5daba957f5b152159ac350b6ce4ad3d2469f822/stevedore-5.10.0.tar.gz", hash = "sha256:6005f32c09dc3159802a61c04862770e439e32db22f6da78ba56e8a735466882", size = 520466, upload-time = "2026-11-12T11:47:05.38Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/10/78/918aaff2864a8829d061db40acb9da04c89e5c3a01d65932b34432ebd78b/stevedore-5.10.0-py3-none-any.whl", hash = "sha256:47c48dc09e75933106c1bba0a7690eef3b5acecdb807df6d47cc40b2532fa927", size = 56789, upload-time = "2026-11-12T11:47:04.273Z" },
+]
+
+[[package]]
+name = "svcs"
+version = "26.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9b/5e/89463bf7613fe723801b8f7000f37c4c36486adcda0d115ca417e513c7cc/svcs-26.2.0.tar.gz", hash = "sha256:129efb89586c2c52295ee00b00562af7d85d5535dad149534993e25fccbd76a6", size = 915193, upload-time = "2026-08-24T12:54:16.474Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/30/75/57ff9e594ee14d0948d3a77546894c5eb89616eeb7d8989962d6bcd1557b/svcs-26.2.0-py3-none-any.whl", hash = "sha256:a1f074f345195b961fbf29af07f6ce181f7598813793773db20cf43870949c81", size = 22319, upload-time = "2026-08-24T12:54:14.953Z" },
 ]
 
 [[package]]

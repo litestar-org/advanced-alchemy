@@ -78,3 +78,60 @@ Choose Your Framework
       :link-type: doc
 
       Full class, provider, DTO, store, and CLI signatures for all five framework packages.
+
+Using an External Dependency Injection Container
+------------------------------------------------
+
+You can wire Advanced Alchemy into any external dependency injection container
+without depending on framework-specific session hooks. Bind the database
+configuration and engine at application scope, yield a session per request, and
+construct services or :class:`~advanced_alchemy.service.ServiceGroup` instances
+inside request scope:
+
+.. code-block:: python
+
+    from collections.abc import AsyncIterator
+
+    from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+    from sqlalchemy.orm import Mapped
+
+    from advanced_alchemy.base import UUIDBase
+    from advanced_alchemy.config import SQLAlchemyAsyncConfig
+    from advanced_alchemy.repository import SQLAlchemyAsyncRepository
+    from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
+
+
+    class ItemModel(UUIDBase):
+        __tablename__ = "external_di_item"
+        name: Mapped[str]
+
+
+    class ItemService(SQLAlchemyAsyncRepositoryService[ItemModel]):
+        class Repo(SQLAlchemyAsyncRepository[ItemModel]):
+            model_type = ItemModel
+
+        repository_type = Repo
+
+
+    async def provide_engine(config: SQLAlchemyAsyncConfig) -> AsyncIterator[AsyncEngine]:
+        engine = config.get_engine()
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
+
+
+    async def provide_session(config: SQLAlchemyAsyncConfig) -> AsyncIterator[AsyncSession]:
+        async with config.get_session() as session:
+            yield session
+
+
+    async def provide_item_service(session: AsyncSession) -> AsyncIterator[ItemService]:
+        async with ItemService.new(session=session) as service:
+            yield service
+
+Keep query filter and pagination providers (such as
+:func:`~advanced_alchemy.extensions.litestar.providers.create_filter_dependencies`
+or :func:`~advanced_alchemy.extensions.fastapi.providers.provide_filters`) on
+the web framework's native route dependency layer so OpenAPI query parameter
+inspection continues to work alongside your container's injected services.

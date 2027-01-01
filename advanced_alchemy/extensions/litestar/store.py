@@ -1,5 +1,7 @@
 import base64
+import binascii
 import datetime as dt
+import logging
 from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Any, Final, Generic, Optional, TypeVar, Union, cast
 
@@ -46,6 +48,7 @@ SQLAlchemyConfigT = TypeVar("SQLAlchemyConfigT", bound=Union[SQLAlchemyAsyncConf
 
 __all__ = ("SQLAlchemyStore", "StoreModelMixin")
 
+logger = logging.getLogger("advanced_alchemy.extensions.litestar")
 _POSTGRES_VERSION_SUPPORTING_MERGE: Final = 15
 
 # Temporary toggle to disable PostgreSQL MERGE due to locking concerns
@@ -216,7 +219,8 @@ class SQLAlchemyStore(NamespacedStore, Generic[SQLAlchemyConfigT]):
 
         try:
             return base64.b64decode(value)
-        except Exception:  # noqa: BLE001
+        except (binascii.Error, ValueError, TypeError):
+            logger.debug("Failed to base64-decode Spanner store value", exc_info=True)
             return value
 
     def _set_sync(
