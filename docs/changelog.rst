@@ -4,6 +4,7 @@
 =============
 
 .. changelog:: 1.13.0
+    :date: 2027-01-01
 
     .. note::
         **1.13.0 upgrade notes**
