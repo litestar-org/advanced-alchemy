@@ -56,7 +56,7 @@
           expecting ``exists()`` to call it should override or mock ``exists()``
           (or ``_execute()``) instead.
         - The ``litestar`` optional extra now requires ``litestar>=2.25.0`` and
-          ``anyio>=3`` and no longer installs ``click`` or ``litestar[cli]``.
+          no longer installs ``click`` or ``litestar[cli]``.
           Install ``advanced-alchemy[litestar,cli]`` (or ``click``) when using
           ``litestar db`` CLI commands.
         - :class:`~advanced_alchemy.extensions.litestar.plugins.init.plugin.SQLAlchemyInitPlugin`
@@ -96,7 +96,7 @@
         parameter, narrows base64 decode handling with debug logging in
         ``SQLAlchemyStore._decode_base64_value``, fixes OpenAPI titles on
         ``sortOrder`` and ``searchIgnoreCase`` filter parameters, raises the
-        ``litestar`` extra to ``litestar>=2.25.0`` and ``anyio>=3``, adds
+        ``litestar`` extra to ``litestar>=2.25.0``, adds
         ``disable_di`` and ``manage_lifespan`` options across the Litestar,
         FastAPI, Starlette, Sanic, and Flask configs so external DI containers
         can opt out of built-in session hooks and engine lifespan without

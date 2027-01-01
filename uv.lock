@@ -109,8 +109,6 @@ fsspec = [
     { name = "fsspec", version = "2026.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 litestar = [
-    { name = "anyio", version = "4.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "anyio", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "litestar" },
 ]
 mssql-python = [
@@ -623,7 +621,6 @@ requires-dist = [
     { name = "alembic-postgresql-enum", marker = "extra == 'asyncpg'", specifier = ">=1.10.0" },
     { name = "alembic-postgresql-enum", marker = "extra == 'psycopg'", specifier = ">=1.10.0" },
     { name = "alembic-postgresql-enum", marker = "extra == 'psycopg2'", specifier = ">=1.10.0" },
-    { name = "anyio", marker = "extra == 'litestar'", specifier = ">=3" },
     { name = "argon2-cffi", marker = "extra == 'argon2'" },
     { name = "asyncmy", marker = "extra == 'asyncmy'", specifier = ">=0.2.9" },
     { name = "asyncpg", marker = "extra == 'asyncpg'", specifier = ">=0.29.0" },
@@ -657,7 +654,6 @@ requires-dist = [
     { name = "pyodbc", marker = "extra == 'pyodbc'", specifier = ">=5.2.0" },
     { name = "pyotp", marker = "extra == 'pyotp'" },
     { name = "pytz", marker = "extra == 'duckdb'", specifier = ">=2024.2" },
-    { name = "sanic", marker = "extra == 'sanic'" },
     { name = "sanic", extras = ["ext"], marker = "extra == 'sanic'", specifier = ">=24.6.0" },
     { name = "sqlalchemy", specifier = ">=2.0.41" },
     { name = "sqlalchemy-cockroachdb", marker = "extra == 'cockroachdb-asyncpg'", specifier = ">=2.0.2" },
@@ -749,7 +745,6 @@ dev = [
     { name = "pytz", specifier = ">=2024.2" },
     { name = "rich-click" },
     { name = "ruff", specifier = ">=0.7.1" },
-    { name = "sanic" },
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
     { name = "shibuya" },
@@ -826,7 +821,6 @@ extras = [
     { name = "pyodbc", specifier = ">=5.2.0" },
     { name = "pytz", specifier = ">=2024.2" },
     { name = "rich-click" },
-    { name = "sanic" },
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
     { name = "sqlalchemy-cockroachdb", specifier = ">=2.0.2" },
@@ -891,7 +885,6 @@ psycopg2 = [
 ]
 pyodbc = [{ name = "pyodbc", specifier = ">=5.2.0" }]
 sanic = [
-    { name = "sanic" },
     { name = "sanic", extras = ["ext"], specifier = ">=24.6.0" },
     { name = "sanic-testing", specifier = ">=24.6.0" },
 ]

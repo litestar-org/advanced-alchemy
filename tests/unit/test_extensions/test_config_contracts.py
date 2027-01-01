@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from flask import Flask
@@ -58,6 +59,9 @@ from advanced_alchemy.extensions.starlette.config import serializer as starlette
 from advanced_alchemy.routing import RoutingAsyncSessionMaker, RoutingSyncSessionMaker
 from advanced_alchemy.utils.dependencies import resolve_manage_lifespan
 from advanced_alchemy.utils.serialization import decode_json
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
 
 
 @pytest.mark.parametrize(
@@ -265,7 +269,15 @@ def test_starlette_disable_di_and_manage_lifespan_combinations(
         session = alchemy.get_session(request)
         return StarletteJSONResponse({"session_ok": session is not None})
 
-    app = Starlette(routes=[StarletteRoute("/check", check_endpoint)])
+    @asynccontextmanager
+    async def _external_lifespan(_app: Starlette) -> AsyncGenerator[None, None]:
+        try:
+            yield
+        finally:
+            if not expected_lifespan:
+                await cfg.close_engine()
+
+    app = Starlette(routes=[StarletteRoute("/check", check_endpoint)], lifespan=_external_lifespan)
     original_lifespan = app.router.lifespan_context
     alchemy.init_app(app)
 

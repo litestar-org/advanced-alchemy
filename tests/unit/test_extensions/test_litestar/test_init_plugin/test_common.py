@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, cast, get_type_hints
 from unittest.mock import MagicMock, patch
 
@@ -37,6 +38,7 @@ from advanced_alchemy.extensions.litestar.plugins.init.config.common import SESS
 from advanced_alchemy.extensions.litestar.plugins.init.plugin import SQLAlchemySessionCleanupMiddleware
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
     from typing import Any
 
     from litestar.types import Scope
@@ -424,13 +426,23 @@ def test_disable_di_and_manage_lifespan_combinations(
     assert RepositoryError in app.exception_handlers
 
     if expected_di:
+        client_config = config_cls(connection_string=url, disable_di=disable_di, manage_lifespan=manage_lifespan)
+
+        @asynccontextmanager
+        async def _external_engine_lifespan(_app: Litestar) -> AsyncGenerator[None, None]:
+            try:
+                yield
+            finally:
+                if client_config.engine_instance is not None:
+                    if isinstance(client_config.engine_instance, AsyncEngine):
+                        await client_config.engine_instance.dispose()
+                    else:
+                        client_config.engine_instance.dispose()
+
         with create_test_client(
             route_handlers=route_handlers,
-            plugins=[
-                SQLAlchemyPlugin(
-                    config=config_cls(connection_string=url, disable_di=disable_di, manage_lifespan=manage_lifespan)
-                )
-            ],
+            plugins=[SQLAlchemyPlugin(config=client_config)],
+            lifespan=None if expected_lifespan else [_external_engine_lifespan],
         ) as client:
             response = client.get("/check")
             assert response.status_code == 200
