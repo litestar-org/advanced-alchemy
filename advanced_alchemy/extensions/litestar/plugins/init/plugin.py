@@ -77,6 +77,7 @@ from advanced_alchemy.utils.dependencies import (
     finalize_async_session,
     finalize_sync_session_async,
     resolve_cursor_defaults,
+    resolve_manage_lifespan,
 )
 
 if TYPE_CHECKING:
@@ -204,28 +205,44 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
                 break
             if isinstance(existing_plugin, SQLAlchemyInitPlugin):
                 for existing_cfg in existing_plugin.config:
-                    used_scope_keys.add(existing_cfg.session_scope_key)
-                    used_engine_state_keys.add(existing_cfg.engine_app_state_key)
-                    used_session_maker_keys.add(existing_cfg.session_maker_app_state_key)
+                    existing_manages_lifespan = resolve_manage_lifespan(
+                        disable_di=existing_cfg.disable_di,
+                        manage_lifespan=existing_cfg.manage_lifespan,
+                    )
+                    if not existing_cfg.disable_di:
+                        used_scope_keys.add(existing_cfg.session_scope_key)
+                    if not existing_cfg.disable_di or existing_manages_lifespan:
+                        used_engine_state_keys.add(existing_cfg.engine_app_state_key)
+                        used_session_maker_keys.add(existing_cfg.session_maker_app_state_key)
 
         for config in self.config:
-            if config.session_scope_key in used_scope_keys:
-                if config._before_send_preset is None:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-                    raise ImproperConfigurationError(
-                        detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, if you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
-                    )
-                config.session_scope_key = claim_unique_key(used_scope_keys, config.session_scope_key)
-                config._rebuild_preset_before_send_handler()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-            else:
-                used_scope_keys.add(config.session_scope_key)
-            config.engine_app_state_key = claim_unique_key(used_engine_state_keys, config.engine_app_state_key)
-            config.session_maker_app_state_key = claim_unique_key(
-                used_session_maker_keys,
-                config.session_maker_app_state_key,
+            manages_lifespan = resolve_manage_lifespan(
+                disable_di=config.disable_di,
+                manage_lifespan=config.manage_lifespan,
             )
+            if not config.disable_di:
+                if config.session_scope_key in used_scope_keys:
+                    if config._before_send_preset is None:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                        raise ImproperConfigurationError(
+                            detail="When using multiple configurations, please ensure the `session_dependency_key` and `engine_dependency_key` settings are unique across all configs.  Additionally, if you are using a custom `before_send` handler, ensure `session_scope_key` is unique.",
+                        )
+                    config.session_scope_key = claim_unique_key(used_scope_keys, config.session_scope_key)
+                    config._rebuild_preset_before_send_handler()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                else:
+                    used_scope_keys.add(config.session_scope_key)
+            if not config.disable_di or manages_lifespan:
+                config.engine_app_state_key = claim_unique_key(used_engine_state_keys, config.engine_app_state_key)
+                config.session_maker_app_state_key = claim_unique_key(
+                    used_session_maker_keys,
+                    config.session_maker_app_state_key,
+                )
 
     def _validate_config(self) -> None:
-        configs = self._config if isinstance(self._config, Sequence) else [self._config]
+        configs = [
+            config
+            for config in (self._config if isinstance(self._config, Sequence) else [self._config])
+            if not config.disable_di
+        ]
         scope_keys = {config.session_scope_key for config in configs}
         engine_keys = {config.engine_dependency_key for config in configs}
         session_keys = {config.session_dependency_key for config in configs}
@@ -258,7 +275,11 @@ class SQLAlchemyInitPlugin(InitPlugin, CLIPlugin, _slots_base.SlotsBase):
             if config.set_default_exception_handler:
                 configure_exception_handler = True
             namespace.update(config.signature_namespace)
-            app_config.lifespan.append(config.lifespan)  # pyright: ignore[reportUnknownMemberType]
+            if resolve_manage_lifespan(disable_di=config.disable_di, manage_lifespan=config.manage_lifespan):
+                app_config.lifespan.append(config.lifespan)  # pyright: ignore[reportUnknownMemberType]
+
+            if config.disable_di:
+                continue
 
             session_callable: Callable[..., Any] = (
                 _build_session_provider_callable(config) if HAS_LITESTAR_PROVIDER else config.provide_session

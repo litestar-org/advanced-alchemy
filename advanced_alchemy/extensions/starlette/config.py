@@ -6,6 +6,7 @@ including both synchronous and asynchronous database configurations.
 
 import contextlib
 import logging
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
 
@@ -24,6 +25,7 @@ from advanced_alchemy.utils.dependencies import (
     claim_unique_attr_key,
     finalize_async_session,
     finalize_sync_session_async,
+    resolve_manage_lifespan,
     should_commit_for_status,
 )
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
@@ -180,23 +182,12 @@ def serializer(value: Any) -> str:
 
 @dataclass
 class EngineConfig(_EngineConfig):
-    """Configuration for SQLAlchemy's Engine.
-
-    This class extends the base EngineConfig with Starlette-specific JSON serialization options.
-
-    For details see: https://docs.sqlalchemy.org/en/20/core/engines.html
-
-    Attributes:
-        json_deserializer: Callable for converting JSON strings to Python objects.
-        json_serializer: Callable for converting Python objects to JSON strings.
-    """
+    """Configuration for SQLAlchemy's Engine with Starlette JSON serialization defaults."""
 
     json_deserializer: Callable[[str], Any] = decode_json
-    """For dialects that support the :class:`~sqlalchemy.types.JSON` datatype, this is a Python callable that will
-    convert a JSON string to a Python object.  But default, this uses the built-in serializers."""
+    """Callable converting a JSON string to a Python object."""
     json_serializer: Callable[[Any], str] = serializer
-    """For dialects that support the JSON datatype, this is a Python callable that will render a given object as JSON.
-    By default, By default, the built-in serializer is used."""
+    """Callable rendering a Python object as a JSON string."""
 
 
 @dataclass(repr=False)
@@ -206,20 +197,24 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     app: "Optional[Starlette]" = None
     """The Starlette application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
-    """The commit mode to use for database sessions."""
+    """Commit mode for database sessions."""
     engine_key: str = "db_engine"
-    """Key to use for the dependency injection of database engines."""
+    """App state key for the database engine."""
     session_key: str = "db_session"
-    """Key to use for the dependency injection of database sessions."""
+    """Request state key for the database session."""
     session_maker_key: str = "session_maker_class"
-    """Key under which to store the SQLAlchemy :class:`sessionmaker <sqlalchemy.orm.sessionmaker>` in the application state instance.
-    """
+    """App state key for the session maker."""
 
     engine_config: EngineConfig = field(default_factory=EngineConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
-    """Configuration for the SQLAlchemy engine.
-
-    The configuration options are documented in the SQLAlchemy documentation.
-    """
+    """SQLAlchemy engine configuration."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable ``SessionMiddleware`` request session management."""
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Manage engine startup and shutdown in lifespan. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     async def create_all_metadata(self) -> None:  # pragma: no cover
         """Create all metadata tables in the database."""
@@ -244,16 +239,19 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
-        session_maker = self.create_session_maker()
-        self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_session_{self.session_key}")
-        self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_engine_{self.engine_key}")
-        self.session_maker_key = claim_unique_attr_key(
-            app.state, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
-        )
-        setattr(app.state, self.engine_key, self.get_engine())
-        setattr(app.state, self.session_maker_key, session_maker)
-
-        app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if manages_lifespan or not self.disable_di:
+            self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_session_{self.session_key}")
+            self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_async_engine_{self.engine_key}")
+            self.session_maker_key = claim_unique_attr_key(
+                app.state, f"advanced_alchemy_async_session_maker_{self.session_maker_key}"
+            )
+        if manages_lifespan:
+            session_maker = self.create_session_maker()
+            setattr(app.state, self.engine_key, self.get_engine())
+            setattr(app.state, self.session_maker_key, session_maker)
+        if not self.disable_di:
+            app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
 
     async def on_startup(self) -> None:
         """Initialize the Starlette application with this configuration."""
@@ -261,15 +259,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             await self.create_all_metadata()
 
     def create_session_maker(self) -> Callable[[], "AsyncSession"]:
-        """Get a session maker. If none exists yet, create one.
-
-        Preserves ``engine_instance`` caching and then delegates to the
-        base-class implementation so configured session listeners for file
-        objects, timestamps, and cache invalidation are registered.
-
-        Returns:
-            Callable[[], Session]: Session factory used by the plugin.
-        """
+        """Return or create the async session maker with configured listeners."""
         if self.session_maker:
             return self.session_maker
         if self.engine_instance is None and self.routing_config is None:
@@ -279,15 +269,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     async def session_handler(
         self, session: "AsyncSession", request: "Request", response: "Response"
     ) -> None:  # pragma: no cover
-        """Handles the session after a request is processed.
-
-        Applies the commit strategy and ensures the session is closed.
-
-        Args:
-            session: The database session.
-            request: The incoming HTTP request.
-            response: The outgoing HTTP response.
-        """
+        """Finalize and close the request session according to :attr:`commit_mode`."""
         should_commit = should_commit_for_status(self.commit_mode, response.status_code)
         try:
             await finalize_async_session(session, should_commit=should_commit, logger=logger)
@@ -298,37 +280,18 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     async def middleware_dispatch(
         self, request: "Request", call_next: "RequestResponseEndpoint"
     ) -> "Response":  # pragma: no cover
-        """Middleware dispatch function to handle requests and responses.
-
-        Processes the request, invokes the next middleware or route handler, and
-        applies the session handler after the response is generated.
-
-        For generator-managed sessions (e.g., from provide_service()), the middleware
-        stores the response status but skips cleanup, allowing the generator to handle
-        commit/rollback/close operations properly.
-
-        Args:
-            request: The incoming HTTP request.
-            call_next: The next middleware or route handler.
-
-        Returns:
-            The HTTP response.
-        """
-        # Reset routing context for request-scoped isolation
+        """Dispatch the request and finalize any non-generator-managed session."""
         reset_routing_context()
 
         response = await call_next(request)
 
-        # Store response status for generator dependencies to access during cleanup
         setattr(request.state, f"{self.session_key}_response_status", response.status_code)
 
         session = cast("Optional[AsyncSession]", getattr(request.state, self.session_key, None))
 
-        # Check if session is managed by a generator dependency (e.g., provide_service)
         is_generator_managed = getattr(request.state, f"{self.session_key}_generator_managed", False)
 
         if session is not None and not is_generator_managed:
-            # Only handle cleanup for non-generator-managed sessions
             await self.session_handler(session=session, request=request, response=response)
 
         return response
@@ -359,20 +322,24 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     app: "Optional[Starlette]" = None
     """The Starlette application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
-    """The commit mode to use for database sessions."""
+    """Commit mode for database sessions."""
     engine_key: str = "db_engine"
-    """Key to use for the dependency injection of database engines."""
+    """App state key for the database engine."""
     session_key: str = "db_session"
-    """Key to use for the dependency injection of database sessions."""
+    """Request state key for the database session."""
     session_maker_key: str = "session_maker_class"
-    """Key under which to store the SQLAlchemy :class:`sessionmaker <sqlalchemy.orm.sessionmaker>` in the application state instance.
-    """
+    """App state key for the session maker."""
 
     engine_config: EngineConfig = field(default_factory=EngineConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
-    """Configuration for the SQLAlchemy engine.
-
-    The configuration options are documented in the SQLAlchemy documentation.
-    """
+    """SQLAlchemy engine configuration."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable ``SessionMiddleware`` request session management."""
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Manage engine startup and shutdown in lifespan. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     async def create_all_metadata(self) -> None:  # pragma: no cover
         """Create all metadata tables in the database."""
@@ -396,15 +363,19 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
-        session_maker = self.create_session_maker()
-        self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_session_{self.session_key}")
-        self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_engine_{self.engine_key}")
-        self.session_maker_key = claim_unique_attr_key(
-            app.state, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
-        )
-        setattr(app.state, self.engine_key, self.get_engine())
-        setattr(app.state, self.session_maker_key, session_maker)
-        app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if manages_lifespan or not self.disable_di:
+            self.session_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_session_{self.session_key}")
+            self.engine_key = claim_unique_attr_key(app.state, f"advanced_alchemy_sync_engine_{self.engine_key}")
+            self.session_maker_key = claim_unique_attr_key(
+                app.state, f"advanced_alchemy_sync_session_maker_{self.session_maker_key}"
+            )
+        if manages_lifespan:
+            session_maker = self.create_session_maker()
+            setattr(app.state, self.engine_key, self.get_engine())
+            setattr(app.state, self.session_maker_key, session_maker)
+        if not self.disable_di:
+            app.add_middleware(SessionMiddleware, config=self)  # pyright: ignore[reportUnknownMemberType]
 
     async def on_startup(self) -> None:
         """Initialize the Starlette application with this configuration."""
@@ -412,15 +383,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             await self.create_all_metadata()
 
     def create_session_maker(self) -> Callable[[], "Session"]:
-        """Get a session maker. If none exists yet, create one.
-
-        Preserves ``engine_instance`` caching and then delegates to the
-        base-class implementation so configured session listeners are
-        registered.
-
-        Returns:
-            Callable[[], Session]: Session factory used by the plugin.
-        """
+        """Return or create the sync session maker with configured listeners."""
         if self.session_maker:
             return self.session_maker
         if self.engine_instance is None and self.routing_config is None:
@@ -430,15 +393,7 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     async def session_handler(
         self, session: "Session", request: "Request", response: "Response"
     ) -> None:  # pragma: no cover
-        """Handles the session after a request is processed.
-
-        Applies the commit strategy and ensures the session is closed.
-
-        Args:
-            session: The database session.
-            request: The incoming HTTP request.
-            response: The outgoing HTTP response.
-        """
+        """Finalize and close the request session according to :attr:`commit_mode`."""
         should_commit = should_commit_for_status(self.commit_mode, response.status_code)
         try:
             await finalize_sync_session_async(
@@ -454,28 +409,11 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     async def middleware_dispatch(
         self, request: "Request", call_next: "RequestResponseEndpoint"
     ) -> "Response":  # pragma: no cover
-        """Middleware dispatch function to handle requests and responses.
-
-        Processes the request, invokes the next middleware or route handler, and
-        applies the session handler after the response is generated.
-
-        For generator-managed sessions (e.g., from provide_service()), the middleware
-        stores the response status but skips cleanup, allowing the generator to handle
-        commit/rollback/close operations properly.
-
-        Args:
-            request: The incoming HTTP request.
-            call_next: The next middleware or route handler.
-
-        Returns:
-            The HTTP response.
-        """
-        # Reset routing context for request-scoped isolation
+        """Dispatch the request and finalize any non-generator-managed session."""
         reset_routing_context()
 
         response = await call_next(request)
 
-        # Store response status for generator dependencies to access during cleanup
         setattr(request.state, f"{self.session_key}_response_status", response.status_code)
 
         session = cast("Optional[Session]", getattr(request.state, self.session_key, None))

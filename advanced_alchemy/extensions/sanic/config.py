@@ -9,6 +9,7 @@ import contextlib
 import functools
 import inspect as pyinspect
 import logging
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
@@ -41,6 +42,7 @@ from advanced_alchemy.utils.dependencies import (
     claim_unique_attr_key,
     finalize_async_session,
     finalize_sync_session_async,
+    resolve_manage_lifespan,
     should_commit_for_status,
 )
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
@@ -110,23 +112,12 @@ def _wrap_streaming_fn(
 
 @dataclass
 class EngineConfig(_EngineConfig):
-    """Configuration for SQLAlchemy's Engine.
-
-    This class extends the base EngineConfig with Sanic-specific JSON serialization options.
-
-    For details see: https://docs.sqlalchemy.org/en/20/core/engines.html
-
-    Attributes:
-        json_deserializer: Callable for converting JSON strings to Python objects.
-        json_serializer: Callable for converting Python objects to JSON strings.
-    """
+    """Configuration for SQLAlchemy's Engine with Sanic JSON serialization defaults."""
 
     json_deserializer: Callable[[str], Any] = decode_json
-    """For dialects that support the :class:`~sqlalchemy.types.JSON` datatype, this is a Python callable that will
-    convert a JSON string to a Python object.  But default, this uses the built-in serializers."""
+    """Callable converting a JSON string to a Python object."""
     json_serializer: Callable[[Any], str] = serializer
-    """For dialects that support the JSON datatype, this is a Python callable that will render a given object as JSON.
-    By default, By default, the built-in serializer is used."""
+    """Callable rendering a Python object as a JSON string."""
 
 
 @dataclass(repr=False)
@@ -136,20 +127,24 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     _app: "Optional[Sanic[Any, Any]]" = None
     """The Sanic application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
-    """The commit mode to use for database sessions."""
+    """Commit mode for database sessions."""
     engine_key: str = "db_engine"
-    """Key to use for the dependency injection of database engines."""
+    """App context key for the database engine."""
     session_key: str = "db_session"
-    """Key to use for the dependency injection of database sessions."""
+    """Request context key for the database session."""
     session_maker_key: str = "session_maker_class"
-    """Key under which to store the SQLAlchemy :class:`sessionmaker <sqlalchemy.orm.sessionmaker>` in the application state instance.
-    """
+    """App context key for the session maker."""
 
     engine_config: EngineConfig = field(default_factory=EngineConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
-    """Configuration for the SQLAlchemy engine.
-
-    The configuration options are documented in the SQLAlchemy documentation.
-    """
+    """SQLAlchemy engine configuration."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable Sanic DI, request middleware, and disconnect cleanup."""
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Manage engine startup and shutdown hooks. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     async def create_all_metadata(self) -> None:  # pragma: no cover
         """Create all metadata tables in the database."""
@@ -187,7 +182,11 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         self._app = app
         self.bind_key = self.bind_key or "default"
-        _ = self.create_session_maker()
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if not manages_lifespan and self.disable_di:
+            return
+        if manages_lifespan:
+            _ = self.create_session_maker()
         self.session_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_async_session_{self.session_key}")
         self.engine_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_async_engine_{self.engine_key}")
         self.session_maker_key = claim_unique_attr_key(
@@ -201,35 +200,70 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         Args:
             bootstrap: The Sanic extension bootstrap.
         """
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        self._register_server_listeners(cast("Any", bootstrap), manages_lifespan=manages_lifespan)
+        if not self.disable_di:
+            self._register_request_middleware()
 
-        @self.app.before_server_start  # pyright: ignore[reportUnknownMemberType]
-        async def on_startup(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
-            setattr(self.app.ctx, self.engine_key, self.get_engine())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-            setattr(self.app.ctx, self.session_maker_key, self.create_session_maker())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                AsyncEngine,
-                self.get_engine_from_request,
-            )
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                async_sessionmaker[AsyncSession],
-                self.get_sessionmaker_from_request,
-            )
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                AsyncSession,
-                self.get_session_from_request,
-            )
-            await self.on_startup()
+    async def on_startup(self) -> None:
+        """Initialize the Sanic application with this configuration."""
+        if self.create_all:
+            await self.create_all_metadata()
 
-        @self.app.after_server_stop  # pyright: ignore[reportUnknownMemberType]
-        async def on_shutdown(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
-            if self.engine_instance is not None:
-                await self.engine_instance.dispose()
-            await dispose_session_maker_async(self.session_maker)
-            if hasattr(self.app.ctx, self.engine_key):  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-                delattr(self.app.ctx, self.engine_key)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-            if hasattr(self.app.ctx, self.session_maker_key):  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-                delattr(self.app.ctx, self.session_maker_key)  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
+    def create_session_maker(self) -> Callable[[], "AsyncSession"]:
+        """Return or create the async session maker with configured listeners."""
+        if self.session_maker:
+            return self.session_maker
+        if self.engine_instance is None and self.routing_config is None:
+            self.engine_instance = self.get_engine()
+        return super().create_session_maker()
 
+    async def session_handler(
+        self, session: "AsyncSession", request: "Request", response: "BaseHTTPResponse"
+    ) -> None:  # pragma: no cover
+        """Finalize and close the request session according to :attr:`commit_mode`."""
+        should_commit = should_commit_for_status(self.commit_mode, response.status)
+        try:
+            await finalize_async_session(session, should_commit=should_commit, logger=logger)
+        finally:
+            self._clear_request_session(request)
+
+    def _register_server_listeners(
+        self,
+        bootstrap: Any,
+        *,
+        manages_lifespan: bool,
+    ) -> None:
+        if manages_lifespan or not self.disable_di:
+
+            @self.app.before_server_start  # pyright: ignore[reportUnknownMemberType]
+            async def on_startup(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+                if manages_lifespan:
+                    setattr(self.app.ctx, self.engine_key, self.get_engine())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
+                    setattr(self.app.ctx, self.session_maker_key, self.create_session_maker())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
+                if not self.disable_di:
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        AsyncEngine,
+                        self.get_engine_from_request,
+                    )
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        async_sessionmaker[AsyncSession],
+                        self.get_sessionmaker_from_request,
+                    )
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        AsyncSession,
+                        self.get_session_from_request,
+                    )
+                if manages_lifespan:
+                    await self.on_startup()
+
+        if manages_lifespan:
+
+            @self.app.after_server_stop  # pyright: ignore[reportUnknownMemberType]
+            async def on_shutdown(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+                await self.on_shutdown()
+
+    def _register_request_middleware(self) -> None:
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
         async def on_request(_request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
             reset_routing_context()
@@ -248,50 +282,6 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
             return None
 
         self._register_lifecycle_complete_signal(self.app)
-
-    async def on_startup(self) -> None:
-        """Initialize the Sanic application with this configuration."""
-        if self.create_all:
-            await self.create_all_metadata()
-
-    def create_session_maker(self) -> Callable[[], "AsyncSession"]:
-        """Get a session maker. If none exists yet, create one.
-
-        Preserves ``engine_instance`` caching and then delegates to the
-        base-class implementation so configured session listeners for file
-        objects, timestamps, and cache invalidation are registered.
-
-        Returns:
-            Callable[[], Session]: Session factory used by the plugin.
-        """
-        if self.session_maker:
-            return self.session_maker
-        if self.engine_instance is None and self.routing_config is None:
-            self.engine_instance = self.get_engine()
-        return super().create_session_maker()
-
-    async def session_handler(
-        self, session: "AsyncSession", request: "Request", response: "BaseHTTPResponse"
-    ) -> None:  # pragma: no cover
-        """Handles the session after a request is processed.
-
-        Applies the commit strategy and ensures the session is closed. Commit failures on
-        successful responses are logged at ERROR, rolled back, and re-raised so callers do
-        not receive a false success response.
-
-        Args:
-            session (sqlalchemy.ext.asyncio.AsyncSession):
-                The database session.
-            request (sanic.Request):
-                The incoming HTTP request.
-            response (sanic.response.BaseHTTPResponse):
-                The outgoing HTTP response.
-        """
-        should_commit = should_commit_for_status(self.commit_mode, response.status)
-        try:
-            await finalize_async_session(session, should_commit=should_commit, logger=logger)
-        finally:
-            self._clear_request_session(request)
 
     def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:
         registered_attr = f"_aa_complete_signal_{id(self)}"
@@ -371,38 +361,21 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 delattr(conn_ctx, self.session_key)
 
     def get_engine_from_request(self, request: "Request") -> AsyncEngine:
-        """Retrieve the engine from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            AsyncEngine: The SQLAlchemy engine.
-        """
-        return cast("AsyncEngine", getattr(request.app.ctx, self.engine_key, self.get_engine()))  # pragma: no cover
+        """Retrieve the engine from the request context."""
+        engine = getattr(request.app.ctx, self.engine_key, None)
+        if engine is None:
+            return self.get_engine()
+        return cast("AsyncEngine", engine)
 
     def get_sessionmaker_from_request(self, request: "Request") -> async_sessionmaker[AsyncSession]:
-        """Retrieve the session maker from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            SessionMakerT: The session maker.
-        """
-        return cast(
-            "async_sessionmaker[AsyncSession]", getattr(request.app.ctx, self.session_maker_key, None)
-        )  # pragma: no cover
+        """Retrieve the session maker from the request context."""
+        session_maker = getattr(request.app.ctx, self.session_maker_key, None)
+        if session_maker is None:
+            return cast("async_sessionmaker[AsyncSession]", self.create_session_maker())
+        return cast("async_sessionmaker[AsyncSession]", session_maker)
 
     def get_session_from_request(self, request: Request) -> AsyncSession:
-        """Retrieve the session from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            SessionT: The session associated with the request.
-        """
+        """Retrieve or create the session for the current request."""
         session = cast("Optional[AsyncSession]", getattr(request.ctx, self.session_key, None))
         if session is None:
             reset_routing_context()
@@ -435,25 +408,29 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
 
 @dataclass(repr=False)
 class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
-    """SQLAlchemy Sync config for Starlette."""
+    """SQLAlchemy Sync config for Sanic."""
 
     _app: "Optional[Sanic[Any, Any]]" = None
     """The Sanic application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
-    """The commit mode to use for database sessions."""
+    """Commit mode for database sessions."""
     engine_key: str = "db_engine"
-    """Key to use for the dependency injection of database engines."""
+    """App context key for the database engine."""
     session_key: str = "db_session"
-    """Key to use for the dependency injection of database sessions."""
+    """Request context key for the database session."""
     session_maker_key: str = "session_maker_class"
-    """Key under which to store the SQLAlchemy :class:`sessionmaker <sqlalchemy.orm.sessionmaker>` in the application state instance.
-    """
+    """App context key for the session maker."""
 
     engine_config: EngineConfig = field(default_factory=EngineConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
-    """Configuration for the SQLAlchemy engine.
-
-    The configuration options are documented in the SQLAlchemy documentation.
-    """
+    """SQLAlchemy engine configuration."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable Sanic DI, request middleware, and disconnect cleanup."""
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Manage engine startup and shutdown hooks. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     @property
     def app(self) -> "Sanic[Any, Any]":
@@ -489,7 +466,11 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         self._app = app
         self.bind_key = self.bind_key or "default"
-        _ = self.create_session_maker()
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if not manages_lifespan and self.disable_di:
+            return
+        if manages_lifespan:
+            _ = self.create_session_maker()
         self.session_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_sync_session_{self.session_key}")
         self.engine_key = claim_unique_attr_key(app.ctx, f"advanced_alchemy_sync_engine_{self.engine_key}")
         self.session_maker_key = claim_unique_attr_key(
@@ -503,29 +484,76 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Args:
             bootstrap: The Sanic extension bootstrap.
         """
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        self._register_server_listeners(cast("Any", bootstrap), manages_lifespan=manages_lifespan)
+        if not self.disable_di:
+            self._register_request_middleware()
 
-        @self.app.before_server_start  # pyright: ignore[reportUnknownMemberType]
-        async def on_startup(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
-            setattr(self.app.ctx, self.engine_key, self.get_engine())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-            setattr(self.app.ctx, self.session_maker_key, self.create_session_maker())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                Engine,
-                self.get_engine_from_request,
-            )
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                sessionmaker[Session],
-                self.get_sessionmaker_from_request,
-            )
-            bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
-                Session,
-                self.get_session_from_request,
-            )
-            await self.on_startup()
+    async def on_startup(self) -> None:
+        """Initialize the Sanic application with this configuration."""
+        if self.create_all:
+            await self.create_all_metadata()
 
-        @self.app.after_server_stop  # pyright: ignore[reportUnknownMemberType]
-        async def on_shutdown(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
-            await self.on_shutdown()
+    def create_session_maker(self) -> Callable[[], "Session"]:
+        """Return or create the sync session maker with configured listeners."""
+        if self.session_maker:
+            return self.session_maker
+        if self.engine_instance is None and self.routing_config is None:
+            self.engine_instance = self.get_engine()
+        return super().create_session_maker()
 
+    async def session_handler(
+        self, session: "Session", request: "Request", response: "BaseHTTPResponse"
+    ) -> None:  # pragma: no cover
+        """Finalize and close the request session according to :attr:`commit_mode`."""
+        loop = asyncio.get_running_loop()
+        should_commit = should_commit_for_status(self.commit_mode, response.status)
+        try:
+            await finalize_sync_session_async(
+                session,
+                should_commit=should_commit,
+                logger=logger,
+                run_sync=functools.partial(loop.run_in_executor, None),
+            )
+        finally:
+            self._clear_request_session(request)
+
+    def _register_server_listeners(
+        self,
+        bootstrap: Any,
+        *,
+        manages_lifespan: bool,
+    ) -> None:
+        if manages_lifespan or not self.disable_di:
+
+            @self.app.before_server_start  # pyright: ignore[reportUnknownMemberType]
+            async def on_startup(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+                if manages_lifespan:
+                    setattr(self.app.ctx, self.engine_key, self.get_engine())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
+                    setattr(self.app.ctx, self.session_maker_key, self.create_session_maker())  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType,reportOptionalMemberAccess]
+                if not self.disable_di:
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        Engine,
+                        self.get_engine_from_request,
+                    )
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        sessionmaker[Session],
+                        self.get_sessionmaker_from_request,
+                    )
+                    bootstrap.add_dependency(  # pyright: ignore[reportUnknownMemberType]
+                        Session,
+                        self.get_session_from_request,
+                    )
+                if manages_lifespan:
+                    await self.on_startup()
+
+        if manages_lifespan:
+
+            @self.app.after_server_stop  # pyright: ignore[reportUnknownMemberType]
+            async def on_shutdown(_: Any) -> None:  # pyright: ignore[reportUnusedFunction]
+                await self.on_shutdown()
+
+    def _register_request_middleware(self) -> None:
         @self.app.middleware("request")  # pyright: ignore[reportUnknownMemberType]
         async def on_request(_request: Request) -> None:  # pyright: ignore[reportUnusedFunction]
             reset_routing_context()
@@ -544,56 +572,6 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             return None
 
         self._register_lifecycle_complete_signal(self.app)
-
-    async def on_startup(self) -> None:
-        """Initialize the Sanic application with this configuration."""
-        if self.create_all:
-            await self.create_all_metadata()
-
-    def create_session_maker(self) -> Callable[[], "Session"]:
-        """Get a session maker. If none exists yet, create one.
-
-        Preserves ``engine_instance`` caching and then delegates to the
-        base-class implementation so configured session listeners are
-        registered.
-
-        Returns:
-            Callable[[], Session]: Session factory used by the plugin.
-        """
-        if self.session_maker:
-            return self.session_maker
-        if self.engine_instance is None and self.routing_config is None:
-            self.engine_instance = self.get_engine()
-        return super().create_session_maker()
-
-    async def session_handler(
-        self, session: "Session", request: "Request", response: "BaseHTTPResponse"
-    ) -> None:  # pragma: no cover
-        """Handles the session after a request is processed.
-
-        Applies the commit strategy and ensures the session is closed. Commit failures on
-        successful responses are logged at ERROR, rolled back, and re-raised so callers do
-        not receive a false success response.
-
-        Args:
-            session (sqlalchemy.orm.Session):
-                The database session.
-            request (sanic.Request):
-                The incoming HTTP request.
-            response (sanic.response.BaseHTTPResponse):
-                The outgoing HTTP response.
-        """
-        loop = asyncio.get_running_loop()
-        should_commit = should_commit_for_status(self.commit_mode, response.status)
-        try:
-            await finalize_sync_session_async(
-                session,
-                should_commit=should_commit,
-                logger=logger,
-                run_sync=functools.partial(loop.run_in_executor, None),
-            )
-        finally:
-            self._clear_request_session(request)
 
     def _register_lifecycle_complete_signal(self, app: "Sanic[Any, Any]") -> None:
         registered_attr = f"_aa_complete_signal_{id(self)}"
@@ -685,37 +663,22 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
             with contextlib.suppress(AttributeError, KeyError):
                 delattr(conn_ctx, self.session_key)
 
-    def get_engine_from_request(self, request: Request) -> "AsyncEngine":
-        """Retrieve the engine from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            AsyncEngine: The SQLAlchemy engine.
-        """
-        return cast("AsyncEngine", getattr(request.app.ctx, self.engine_key, self.get_engine()))  # pragma: no cover
+    def get_engine_from_request(self, request: Request) -> Engine:
+        """Retrieve the engine from the request context."""
+        engine = getattr(request.app.ctx, self.engine_key, None)
+        if engine is None:
+            return self.get_engine()
+        return cast("Engine", engine)
 
     def get_sessionmaker_from_request(self, request: Request) -> sessionmaker[Session]:
-        """Retrieve the session maker from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            SessionMakerT: The session maker.
-        """
-        return cast("sessionmaker[Session]", getattr(request.app.ctx, self.session_maker_key, None))  # pragma: no cover
+        """Retrieve the session maker from the request context."""
+        session_maker = getattr(request.app.ctx, self.session_maker_key, None)
+        if session_maker is None:
+            return cast("sessionmaker[Session]", self.create_session_maker())
+        return cast("sessionmaker[Session]", session_maker)
 
     def get_session_from_request(self, request: Request) -> "Session":
-        """Retrieve the session from the request context.
-
-        Args:
-            request (sanic.Request): The incoming request.
-
-        Returns:
-            SessionT: The session associated with the request.
-        """
+        """Retrieve or create the session for the current request."""
         session = cast("Optional[Session]", getattr(request.ctx, self.session_key, None))
         if session is None:
             reset_routing_context()

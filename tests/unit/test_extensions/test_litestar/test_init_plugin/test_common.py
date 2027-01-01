@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import TYPE_CHECKING, get_type_hints
+from typing import TYPE_CHECKING, cast, get_type_hints
 from unittest.mock import MagicMock, patch
 
 import pytest
 from litestar import Litestar, MediaType, Request, Response, get
 from litestar.datastructures import State
+from litestar.di import NamedDependency
 from litestar.params import FromQuery
 from litestar.plugins import InitPlugin
 from litestar.status_codes import HTTP_500_INTERNAL_SERVER_ERROR
+from litestar.testing import create_test_client
 from sqlalchemy import Engine, create_engine
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import Session
 
 from advanced_alchemy.exceptions import ImproperConfigurationError, NotFoundError, RepositoryError
 from advanced_alchemy.extensions.litestar import (
@@ -20,13 +23,18 @@ from advanced_alchemy.extensions.litestar import (
     SQLAlchemyPlugin,
     SQLAlchemySerializationPlugin,
 )
-from advanced_alchemy.extensions.litestar._compat import create_dependency_provider, get_provider_callable
+from advanced_alchemy.extensions.litestar._compat import (
+    HAS_LITESTAR_PROVIDER,
+    create_dependency_provider,
+    get_provider_callable,
+)
 from advanced_alchemy.extensions.litestar._utils import _SCOPE_NAMESPACE  # pyright: ignore[reportPrivateUsage]
 from advanced_alchemy.extensions.litestar.exception_handler import exception_to_http_response
 from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.extensions.litestar.plugins.init import plugin as init_plugin_module
 from advanced_alchemy.extensions.litestar.plugins.init.config import sync as sync_config_module
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import SESSION_SCOPE_KEY
+from advanced_alchemy.extensions.litestar.plugins.init.plugin import SQLAlchemySessionCleanupMiddleware
 
 if TYPE_CHECKING:
     from typing import Any
@@ -358,3 +366,108 @@ async def test_sync_lifespan_offloads_blocking_calls_via_sync_to_thread(monkeypa
     assert any(getattr(fn, "__name__", None) == "create_all_metadata" for fn in recorded_calls)
     assert any(getattr(fn, "__name__", None) == "dispose" for fn in recorded_calls)
     assert sync_config_module.dispose_session_maker_sync in recorded_calls
+
+
+@pytest.mark.parametrize(
+    ("disable_di", "manage_lifespan", "expected_lifespan", "expected_di"),
+    [
+        (False, None, True, True),
+        (True, None, False, False),
+        (True, True, True, False),
+        (False, False, False, True),
+    ],
+    ids=["defaults", "disable_di", "disable_di_manage_lifespan", "manage_lifespan_false"],
+)
+def test_disable_di_and_manage_lifespan_combinations(
+    config_cls: type[SQLAlchemySyncConfig | SQLAlchemyAsyncConfig],
+    disable_di: bool,
+    manage_lifespan: bool | None,
+    expected_lifespan: bool,
+    expected_di: bool,
+) -> None:
+    """disable_di and manage_lifespan gate DI providers, session hooks, cleanup middleware, and lifespan."""
+    is_async = issubclass(config_cls, SQLAlchemyAsyncConfig)
+    url = "sqlite+aiosqlite://" if is_async else "sqlite://"
+    config = config_cls(connection_string=url, disable_di=disable_di, manage_lifespan=manage_lifespan)
+
+    @get("/check")
+    def check_sync(db_engine: NamedDependency[Engine], db_session: NamedDependency[Session]) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(db_engine, Engine),
+            "session_ok": isinstance(db_session, Session),
+        }
+
+    @get("/check")
+    async def check_async(
+        db_engine: NamedDependency[AsyncEngine], db_session: NamedDependency[AsyncSession]
+    ) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(db_engine, AsyncEngine),
+            "session_ok": isinstance(db_session, AsyncSession),
+        }
+
+    route_handlers = [check_async if is_async else check_sync] if expected_di else []
+    app = Litestar(route_handlers=route_handlers, plugins=[SQLAlchemyPlugin(config=config)])
+
+    assert (config.lifespan in app._lifespan_managers) is expected_lifespan
+    assert (config.engine_dependency_key in app.dependencies) is expected_di
+    assert (config.session_dependency_key in app.dependencies) is expected_di
+    assert len(app.before_send or ()) == int(expected_di)
+    has_cleanup_middleware = any(isinstance(mw, SQLAlchemySessionCleanupMiddleware) for mw in app.middleware)
+    assert has_cleanup_middleware is expected_di
+
+    if HAS_LITESTAR_PROVIDER:
+        expected_engine_type = AsyncEngine if is_async else Engine
+        assert (expected_engine_type in cast("dict[Any, Any]", app.dependencies)) is expected_di
+
+    assert "FilterTypes" in app.signature_namespace
+    assert RepositoryError in app.exception_handlers
+
+    if expected_di:
+        with create_test_client(
+            route_handlers=route_handlers,
+            plugins=[
+                SQLAlchemyPlugin(
+                    config=config_cls(connection_string=url, disable_di=disable_di, manage_lifespan=manage_lifespan)
+                )
+            ],
+        ) as client:
+            response = client.get("/check")
+            assert response.status_code == 200
+            assert response.json() == {"engine_ok": True, "session_ok": True}
+
+
+def test_disable_di_and_manage_lifespan_apply_per_config() -> None:
+    """Multiple configs in one plugin respect disable_di and manage_lifespan independently."""
+    cfg_external_full = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://", disable_di=True)
+    cfg_external_lifespan = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite://",
+        disable_di=True,
+        manage_lifespan=True,
+        bind_key="external_lifespan",
+    )
+    cfg_managed = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite://",
+        engine_dependency_key="managed_engine",
+        session_dependency_key="managed_session",
+        bind_key="managed",
+    )
+
+    app = Litestar(
+        route_handlers=[],
+        plugins=[SQLAlchemyPlugin(config=[cfg_external_full, cfg_external_lifespan, cfg_managed])],
+    )
+
+    assert cfg_external_full.lifespan not in app._lifespan_managers
+    assert cfg_external_lifespan.lifespan in app._lifespan_managers
+    assert cfg_managed.lifespan in app._lifespan_managers
+
+    assert "db_engine" not in app.dependencies
+    assert "db_session" not in app.dependencies
+    assert "managed_engine" in app.dependencies
+    assert "managed_session" in app.dependencies
+
+    cleanup_mws = [mw for mw in app.middleware if isinstance(mw, SQLAlchemySessionCleanupMiddleware)]
+    assert len(cleanup_mws) == 1
+    assert len(cleanup_mws[0].session_configs) == 1
+    assert cfg_external_lifespan.engine_app_state_key != cfg_managed.engine_app_state_key

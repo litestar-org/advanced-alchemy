@@ -2560,10 +2560,24 @@ def test_filter_parameter_openapi_titles() -> None:
 
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="svcs requires Python 3.10+")
-def test_create_filter_dependencies_with_external_di_container() -> None:
-    """Litestar filter dependencies work alongside an external DI container stored on scope state."""
+@pytest.mark.parametrize(
+    ("manage_lifespan", "expect_app_state_engine"),
+    [
+        pytest.param(None, False, id="external-lifespan"),
+        pytest.param(True, True, id="plugin-lifespan"),
+    ],
+)
+def test_create_filter_dependencies_with_external_di_container(
+    manage_lifespan: bool | None,
+    expect_app_state_engine: bool,
+) -> None:
+    """SQLAlchemyPlugin(disable_di=True) pairs cleanly with an external DI container and filter dependencies."""
     svcs = importlib.import_module("svcs")
-    config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        disable_di=True,
+        manage_lifespan=manage_lifespan,
+    )
 
     async def _provide_session() -> AsyncGenerator[AsyncSession, None]:
         async with config.get_session() as db_session:
@@ -2584,7 +2598,8 @@ def test_create_filter_dependencies_with_external_di_container() -> None:
             yield
         finally:
             await registry.aclose()
-            await config.get_engine().dispose()
+            if not expect_app_state_engine and config.engine_instance is not None:
+                await config.engine_instance.dispose()
 
     class _ContainerScopeMiddleware(ASGIMiddleware):
         async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
@@ -2601,7 +2616,7 @@ def test_create_filter_dependencies_with_external_di_container() -> None:
         }
     )
 
-    @get("/external-items", dependencies=filter_deps, signature_namespace=signature_namespace_values)
+    @get("/external-items", dependencies=filter_deps)
     async def list_external_items(
         request: Request[Any, Any, Any],
         filters: NamedDependency[SkipValidation[list[FilterTypes]]],
@@ -2611,17 +2626,24 @@ def test_create_filter_dependencies_with_external_di_container() -> None:
         return {
             "service_type": type(svc).__name__,
             "filters": [type(f).__name__ for f in filters],
+            "same_engine": svc.repository.session.get_bind() is config.get_engine().sync_engine,
         }
 
     app = Litestar(
         route_handlers=[list_external_items],
+        plugins=[SQLAlchemyPlugin(config=config)],
         lifespan=[_container_lifespan],
         middleware=[_ContainerScopeMiddleware()],
     )
+    assert "db_engine" not in app.dependencies
+    assert "db_session" not in app.dependencies
+
     with TestClient(app) as client:
+        assert (config.engine_app_state_key in client.app.state) is expect_app_state_engine
         response = client.get("/external-items?currentPage=1&pageSize=10&searchString=abc")
         assert response.status_code == 200, response.text
         data = response.json()
         assert data["service_type"] == "MockAsyncService"
+        assert data["same_engine"] is True
         assert "LimitOffsetFilter" in data["filters"]
         assert "SearchFilter" in data["filters"]

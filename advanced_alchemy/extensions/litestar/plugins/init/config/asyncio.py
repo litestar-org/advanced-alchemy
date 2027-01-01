@@ -1,4 +1,5 @@
 import logging
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
@@ -178,6 +179,22 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """
     set_default_exception_handler: bool = True
     """Sets the default exception handler on application start."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable built-in Litestar dependency injection, ``before_send`` hooks, and session cleanup middleware.
+
+        Engine startup and disposal follow :attr:`manage_lifespan`, which defaults to ``False`` when ``disable_di`` is
+        ``True``.
+        """
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Register the plugin's engine lifespan handler. Defaults to ``not disable_di``.
+
+        Set to ``True`` alongside ``disable_di=True`` to keep plugin-managed engine startup, ``create_all``, and
+        shutdown disposal while an external DI container manages request sessions.
+        """
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
     _before_send_preset: Optional[BeforeSendPreset] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -228,7 +245,10 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         Returns:
             An engine instance.
         """
-        return cast("AsyncEngine", state.get(self.engine_app_state_key))
+        engine = state.get(self.engine_app_state_key)
+        if engine is not None:
+            return cast("AsyncEngine", engine)
+        return self.get_engine()
 
     def provide_session(self, state: State, scope: "Scope") -> AsyncSession:
         """Create a session instance.
@@ -247,6 +267,7 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
                 scope,
                 session_scope_key=self.session_scope_key,
                 session_maker_app_state_key=self.session_maker_app_state_key,
+                session_maker_factory=self.create_session_maker,
             ),
         )
 

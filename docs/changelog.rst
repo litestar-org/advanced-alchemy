@@ -29,11 +29,11 @@
           Flush pending changes in their original group before switching writers,
           or use separate sessions for each group.
         - On Python 3.10 and later, ``close_resets_only``, ``pagination_cursor_secret``,
-          ``pagination_cursor_ttl``, ``pagination_cursor_encrypted``, and ``encryption_key``
-          are keyword-only, so existing positional configuration calls keep working.
-          Python 3.9 has no keyword-only dataclass fields. There, pass
-          ``sync_session_class``, ``alembic_config``, ``routing_config``, and framework
-          options by keyword.
+          ``pagination_cursor_ttl``, ``pagination_cursor_encrypted``, ``encryption_key``,
+          ``disable_di``, and ``manage_lifespan`` are keyword-only, so existing
+          positional configuration calls keep working. Python 3.9 has no
+          keyword-only dataclass fields. There, pass ``sync_session_class``,
+          ``alembic_config``, ``routing_config``, and framework options by keyword.
         - On CockroachDB, use ``OnConflictUpsert.create_upsert()`` or
           ``create_upsert_many()`` for ``ON CONFLICT``. The ``MERGE`` builders
           now raise ``NotImplementedError`` for this dialect.
@@ -96,9 +96,12 @@
         parameter, narrows base64 decode handling with debug logging in
         ``SQLAlchemyStore._decode_base64_value``, fixes OpenAPI titles on
         ``sortOrder`` and ``searchIgnoreCase`` filter parameters, raises the
-        ``litestar`` extra to ``litestar>=2.25.0`` and ``anyio>=3``, documents
-        generic external DI container usage, and adds bare no-Click and
-        ``litestar@main`` CI checks.
+        ``litestar`` extra to ``litestar>=2.25.0`` and ``anyio>=3``, adds
+        ``disable_di`` and ``manage_lifespan`` options across the Litestar,
+        FastAPI, Starlette, Sanic, and Flask configs so external DI containers
+        can opt out of built-in session hooks and engine lifespan without
+        duplicate pools, documents container-agnostic external DI usage, and
+        adds bare no-Click and ``litestar@main`` CI checks.
 
     .. change:: add AlembicCommands.use_connection() sync and async context manager
         :type: feature

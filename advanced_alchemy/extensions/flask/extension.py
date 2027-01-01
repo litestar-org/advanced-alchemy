@@ -13,6 +13,7 @@ from advanced_alchemy.extensions.flask.cli import database_group
 from advanced_alchemy.extensions.flask.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
 from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.utils.cli_tools import add_command_with_aliases
+from advanced_alchemy.utils.dependencies import resolve_manage_lifespan
 from advanced_alchemy.utils.portals import Portal, PortalProvider
 
 if TYPE_CHECKING:
@@ -98,11 +99,21 @@ class AdvancedAlchemy:
             msg = "Advanced Alchemy extension is already registered on this Flask application."
             raise ImproperConfigurationError(msg)
 
-        if self._has_async_config:
+        has_managed_async = any(
+            isinstance(cfg, SQLAlchemyAsyncConfig)
+            and (
+                not cfg.disable_di
+                or resolve_manage_lifespan(disable_di=cfg.disable_di, manage_lifespan=cfg.manage_lifespan)
+            )
+            for cfg in self._config
+        )
+        if has_managed_async:
             self.portal_provider.start()
 
             for cfg in self._config:
-                if isinstance(cfg, SQLAlchemyAsyncConfig):
+                if isinstance(cfg, SQLAlchemyAsyncConfig) and resolve_manage_lifespan(
+                    disable_di=cfg.disable_di, manage_lifespan=cfg.manage_lifespan
+                ):
                     self.portal_provider.portal.call(cfg.create_all_metadata)
 
             @app.teardown_appcontext
@@ -112,13 +123,21 @@ class AdvancedAlchemy:
                     with suppress(Exception):
                         self.portal_provider.stop()
 
+        has_di_config = False
         for config in self.config:
-            config.init_app(app, self.portal_provider.portal)
+            manages_lifespan = resolve_manage_lifespan(
+                disable_di=config.disable_di, manage_lifespan=config.manage_lifespan
+            )
+            config.init_app(app, self.portal_provider.portal if has_managed_async else None)
             bind_key = config.bind_key if config.bind_key is not None else "default"
-            session_maker = config.create_session_maker()
-            self._session_makers[bind_key] = session_maker
+            if not config.disable_di:
+                has_di_config = True
+            if not config.disable_di or manages_lifespan:
+                session_maker = config.create_session_maker()
+                self._session_makers[bind_key] = session_maker
 
-        app.teardown_appcontext(self._teardown_appcontext)
+        if has_di_config:
+            app.teardown_appcontext(self._teardown_appcontext)
 
         app.extensions["advanced_alchemy"] = self
         db_group_cmd = cast("click.Command", database_group)

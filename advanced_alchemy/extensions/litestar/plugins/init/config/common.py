@@ -152,14 +152,19 @@ def get_or_create_scope_session(
     *,
     session_scope_key: str,
     session_maker_app_state_key: str,
+    session_maker_factory: Optional[Callable[[], Callable[[], Any]]] = None,
 ) -> Any:
     """Return the connection's cached session or create a fresh one with reset routing context.
+
+    Falls back to ``session_maker_factory`` when ``session_maker_app_state_key`` has not been populated
+    in application state (for example, when ``manage_lifespan=False``).
 
     Args:
         state: Application state containing the session maker.
         scope: Current ASGI connection scope.
         session_scope_key: Internal scope key storing the active session.
         session_maker_app_state_key: App state key storing the session maker.
+        session_maker_factory: Optional fallback callable returning a session maker.
 
     Returns:
         The active SQLAlchemy session for the connection.
@@ -167,7 +172,13 @@ def get_or_create_scope_session(
     session = get_aa_scope_state(scope, session_scope_key)
     if session is None:
         reset_routing_context()
-        session_maker = cast("Callable[[], Any]", state[session_maker_app_state_key])
+        session_maker = cast("Optional[Callable[[], Any]]", state.get(session_maker_app_state_key))
+        if session_maker is None:
+            session_maker = (
+                cast("Callable[[], Any]", state[session_maker_app_state_key])
+                if session_maker_factory is None
+                else session_maker_factory()
+            )
         session = session_maker()
         set_aa_scope_state(scope, session_scope_key, session)
     return session
