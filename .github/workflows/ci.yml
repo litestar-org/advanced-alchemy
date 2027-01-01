@@ -309,25 +309,37 @@ jobs:
           "
 
       - name: Install Litestar extra without CLI
-        run: uv sync --no-dev --no-default-groups --extra litestar
+        run: |
+          uv sync --no-dev --no-default-groups --extra litestar
+          uv pip uninstall click rich rich-click
 
       - name: Verify Litestar extension imports and app creation without click
         run: |
-          uv run --no-sync python -c "
+          uv run --no-sync python - <<'PY'
+          import importlib.metadata
           import importlib.util
           from litestar import Litestar
           from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 
-          assert importlib.util.find_spec('click') is None
+          litestar_extra_reqs = [
+              req
+              for req in (importlib.metadata.requires("advanced-alchemy") or [])
+              if 'extra == "litestar"' in req.replace("'", '"')
+          ]
+          assert litestar_extra_reqs, "expected litestar extra requirements"
+          for forbidden in ("click", "rich", "rich-click", "uvicorn"):
+              assert not any(req.lower().startswith(forbidden) for req in litestar_extra_reqs), litestar_extra_reqs
+          for mod in ("click", "rich", "rich_click", "uvicorn"):
+              assert importlib.util.find_spec(mod) is None, mod
           app = Litestar(
               plugins=[
                   SQLAlchemyPlugin(
-                      config=SQLAlchemyAsyncConfig(connection_string='sqlite+aiosqlite:///:memory:')
+                      config=SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
                   )
               ]
           )
           assert app is not None
-          "
+          PY
 
   test-litestar-main:
     name: "test-litestar-main (3.13)"

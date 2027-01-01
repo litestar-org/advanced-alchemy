@@ -73,6 +73,7 @@
     .. change:: align Litestar extension with Litestar 2.25+ and 3.0 contracts
         :type: feature
         :issue: 855
+        :pr: 1016
 
         Migrates :class:`~advanced_alchemy.extensions.litestar.plugins.SQLAlchemyPlugin`,
         :class:`~advanced_alchemy.extensions.litestar.plugins.init.plugin.SQLAlchemyInitPlugin`,
