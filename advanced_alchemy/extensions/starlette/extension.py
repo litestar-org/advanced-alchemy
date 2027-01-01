@@ -14,7 +14,11 @@ from starlette.requests import Request
 
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.extensions.starlette.config import SQLAlchemyAsyncConfig, SQLAlchemySyncConfig
-from advanced_alchemy.utils.dependencies import CursorDefaults, resolve_cursor_defaults
+from advanced_alchemy.utils.dependencies import (
+    CursorDefaults,
+    resolve_cursor_defaults,
+    resolve_manage_lifespan,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
@@ -83,14 +87,18 @@ class AdvancedAlchemy:
 
         app.state.advanced_alchemy = self
 
-        original_lifespan = app.router.lifespan_context
+        if any(
+            resolve_manage_lifespan(disable_di=config.disable_di, manage_lifespan=config.manage_lifespan)
+            for config in self.config
+        ):
+            original_lifespan = app.router.lifespan_context
 
-        @asynccontextmanager
-        async def wrapped_lifespan(app: "Starlette") -> AsyncGenerator[Any, None]:  # pragma: no cover
-            async with self.lifespan(app), original_lifespan(app) as state:
-                yield state
+            @asynccontextmanager
+            async def wrapped_lifespan(app: "Starlette") -> AsyncGenerator[Any, None]:  # pragma: no cover
+                async with self.lifespan(app), original_lifespan(app) as state:
+                    yield state
 
-        app.router.lifespan_context = wrapped_lifespan
+            app.router.lifespan_context = wrapped_lifespan
 
     @asynccontextmanager
     async def lifespan(self, app: "Starlette") -> AsyncGenerator[Any, None]:  # pragma: no cover
@@ -128,7 +136,8 @@ class AdvancedAlchemy:
     async def on_startup(self) -> None:  # pragma: no cover
         """Initializes the database."""
         for config in self.config:
-            await config.on_startup()
+            if resolve_manage_lifespan(disable_di=config.disable_di, manage_lifespan=config.manage_lifespan):
+                await config.on_startup()
 
     async def on_shutdown(self) -> None:  # pragma: no cover
         """Handles the shutdown event by disposing of the SQLAlchemy engine.
@@ -136,7 +145,8 @@ class AdvancedAlchemy:
         Ensures that all connections are properly closed during application shutdown.
         """
         for config in self.config:
-            await config.on_shutdown()
+            if resolve_manage_lifespan(disable_di=config.disable_di, manage_lifespan=config.manage_lifespan):
+                await config.on_shutdown()
         with contextlib.suppress(AttributeError, KeyError):
             delattr(self.app.state, "advanced_alchemy")
 

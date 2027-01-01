@@ -34,23 +34,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypeVar
 
 from advanced_alchemy.alembic.commands import AlembicCommands
-from advanced_alchemy.config.common import GenericSQLAlchemyConfig
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin, SQLAlchemySyncConfig
 
 LITESTAR_NO_LOGGING_KWARGS: dict[str, Any] = (
     {"logging_config": None} if "logging_config" in inspect.signature(Litestar.__init__).parameters else {}
 )
-
-
-@pytest.fixture(autouse=True)
-def reload_package() -> Generator[None, None, None]:
-    GenericSQLAlchemyConfig._SESSION_SCOPE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._ENGINE_APP_STATE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._SESSIONMAKER_APP_STATE_KEY_REGISTRY.clear()
-    yield
-    GenericSQLAlchemyConfig._SESSION_SCOPE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._ENGINE_APP_STATE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._SESSIONMAKER_APP_STATE_KEY_REGISTRY.clear()
 
 
 def _reset_dto_caches() -> None:

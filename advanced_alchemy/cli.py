@@ -722,7 +722,7 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
     Returns:
         The database group with the migration commands added.
     """
-    from advanced_alchemy.utils.cli_tools import BYTE_SIZE, argument, click, option
+    from advanced_alchemy.utils.cli_tools import BYTE_SIZE, LiteralHelpCommand, argument, click, option
 
     console = _ConsoleProxy()
 
@@ -953,6 +953,7 @@ def add_migration_commands(database_group: Optional["Group"] = None) -> "Group":
 
     @database_group.command(
         name="shell",
+        cls=LiteralHelpCommand,
         help="Launch an interactive Python shell with database models and session helpers. Install 'advanced-alchemy[shell]' for IPython.",
     )
     @config_option

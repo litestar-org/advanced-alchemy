@@ -338,8 +338,12 @@ class SQLAlchemyAsyncSessionBackend(SQLAlchemySessionBackendBase[SQLAlchemyAsync
             await db_session.execute(delete(self._model).where(self._model.session_id == session_id))
             await db_session.commit()
 
-    async def delete_all(self, /, store: "Store") -> None:
-        """Delete all session data."""
+    async def delete_all(self, /, store: "Optional[Store]" = None) -> None:
+        """Delete all session data.
+
+        Args:
+            store: Optional store argument retained for interface parity.
+        """
         async with self.alchemy.get_session() as db_session:
             await db_session.execute(delete(self._model))
             await db_session.commit()
@@ -475,8 +479,12 @@ class SQLAlchemySyncSessionBackend(SQLAlchemySessionBackendBase[SQLAlchemySyncCo
             db_session.execute(delete(self._model))
             db_session.commit()
 
-    async def delete_all(self) -> None:
-        """Delete all session data."""
+    async def delete_all(self, /, store: "Optional[Store]" = None) -> None:
+        """Delete all session data.
+
+        Args:
+            store: Optional store argument retained for interface parity.
+        """
         return await async_(self._delete_all_sync)()
 
     def _delete_expired_sync(self) -> None:

@@ -37,7 +37,7 @@ EXPECTED_UTILS_EXPORTS = {
 
 def test_repository_re_exports() -> None:
     """Verify legacy litestar.contrib.sqlalchemy deprecation warning."""
-    pytest.importorskip("litestar.contrib.sqlalchemy")
+    pytest.importorskip("litestar.contrib.sqlalchemy.types")
     with pytest.warns(DeprecationWarning):
         contrib_types = importlib.import_module("litestar.contrib.sqlalchemy.types")
         contrib_repo = importlib.import_module("litestar.contrib.sqlalchemy.repository")

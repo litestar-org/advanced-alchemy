@@ -3,7 +3,7 @@ import threading
 from types import MemberDescriptorType
 from typing import TYPE_CHECKING, Any, Optional
 
-from litestar.plugins import InitPluginProtocol, SerializationPlugin
+from litestar.plugins import InitPlugin, SerializationPlugin
 from litestar.typing import FieldDefinition
 from sqlalchemy.orm import DeclarativeBase
 
@@ -98,7 +98,7 @@ def merge_aa_litestar_type_encoders(app_config: "AppConfig", *, include_default_
 _PLUGIN_LOCK_INIT = threading.Lock()
 
 
-class SQLAlchemySerializationPlugin(SerializationPlugin, InitPluginProtocol, _slots_base.SlotsBase):
+class SQLAlchemySerializationPlugin(SerializationPlugin, InitPlugin, _slots_base.SlotsBase):
     def __init__(self) -> None:
         self._type_dto_map: dict[type[DeclarativeBase], type[SQLAlchemyDTO[Any]]] = {}
         self._type_dto_lock = threading.Lock()

@@ -4,7 +4,8 @@ This module provides configuration classes for integrating SQLAlchemy with Flask
 including both synchronous and asynchronous database configurations.
 """
 
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union, cast
 
 from click import echo
@@ -18,7 +19,7 @@ from advanced_alchemy.config.asyncio import SQLAlchemyAsyncConfig as _SQLAlchemy
 from advanced_alchemy.config.sync import SQLAlchemySyncConfig as _SQLAlchemySyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
 from advanced_alchemy.routing.maker import dispose_session_maker_async, dispose_session_maker_sync
-from advanced_alchemy.utils.dependencies import should_commit_for_status
+from advanced_alchemy.utils.dependencies import resolve_manage_lifespan, should_commit_for_status
 from advanced_alchemy.utils.serialization import decode_json, encode_json, schema_dump
 
 if TYPE_CHECKING:
@@ -83,6 +84,18 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """The Flask application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
     """The commit mode to use for database sessions."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable built-in Flask request session hooks.
+
+        Startup metadata creation follows :attr:`manage_lifespan`, which defaults to ``False`` when ``disable_di`` is
+        ``True``.
+        """
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Run startup metadata creation and manage engine lifecycle on app init. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     def create_session_maker(self) -> "Callable[[], Session]":
         """Get a session maker. If none exists yet, create one.
@@ -109,9 +122,10 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
-        if self.create_all:
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if manages_lifespan and self.create_all:
             self.create_all_metadata()
-        if self.commit_mode != "manual":
+        if not self.disable_di and self.commit_mode != "manual":
             self._setup_session_handling(app)
 
     def _setup_session_handling(self, app: "Flask") -> None:
@@ -170,6 +184,18 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
     """The Flask application instance."""
     commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
     """The commit mode to use for database sessions."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable built-in Flask request session hooks.
+
+        Startup metadata creation and portal lifecycle follow :attr:`manage_lifespan`, which defaults to ``False`` when
+        ``disable_di`` is ``True``.
+        """
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Run startup metadata creation and manage portal lifecycle on app init. Defaults to ``not disable_di``."""
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
 
     def create_session_maker(self) -> "Callable[[], AsyncSession]":
         """Get a session maker. If none exists yet, create one.
@@ -198,12 +224,16 @@ class SQLAlchemyAsyncConfig(_SQLAlchemyAsyncConfig):
         """
         self.app = app
         self.bind_key = self.bind_key or "default"
+        manages_lifespan = resolve_manage_lifespan(disable_di=self.disable_di, manage_lifespan=self.manage_lifespan)
+        if not manages_lifespan and self.disable_di:
+            return
         if portal is None:
             msg = "Portal is required for asynchronous configurations"
             raise ImproperConfigurationError(msg)
-        if self.create_all:
+        if manages_lifespan and self.create_all:
             _ = portal.call(self.create_all_metadata)
-        self._setup_session_handling(app, portal)
+        if not self.disable_di:
+            self._setup_session_handling(app, portal)
 
     def _setup_session_handling(self, app: "Flask", portal: "Portal") -> None:
         """Set up the session handling for the Flask application.

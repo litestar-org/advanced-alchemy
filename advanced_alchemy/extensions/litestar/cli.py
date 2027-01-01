@@ -41,10 +41,11 @@ def get_database_migration_plugin(app: "Litestar") -> "SQLAlchemyInitPlugin":
 def _build_database_group() -> "click.Group":
     """Construct the Litestar CLI database command group on demand."""
     from advanced_alchemy.cli import add_migration_commands
+    from advanced_alchemy.extensions.litestar._compat import get_litestar_cli_group
     from advanced_alchemy.utils.cli_tools import group
 
     try:
-        from litestar.cli._utils import LitestarGroup  # pyright: ignore[reportPrivateImportUsage]
+        litestar_group_cls = get_litestar_cli_group()
     except ModuleNotFoundError as exc:
         missing_root = exc.name.split(".", 1)[0] if exc.name else None
         if missing_root == "click":
@@ -55,7 +56,7 @@ def _build_database_group() -> "click.Group":
             raise MissingDependencyException(package=missing_root.replace("_", "-"), extra="cli") from exc
         raise
 
-    @group(cls=LitestarGroup, name="database", aliases=["db"])  # pyright: ignore[reportArgumentType]
+    @group(cls=litestar_group_cls, name="database", aliases=["db"])  # pyright: ignore[reportArgumentType]
     def database_group(ctx: "click.Context") -> None:
         """Manage SQLAlchemy database components."""
         ctx.obj = {"app": ctx.obj, "configs": get_database_migration_plugin(ctx.obj.app).config}

@@ -61,7 +61,8 @@ class AdvancedAlchemy(Extension):  # type: ignore[no-untyped-call]  # pyright: i
         """Initialize the extension with the given Sanic app."""
         self._app = sanic_app
         for config in self.sqlalchemy_config:
-            config._register_lifecycle_complete_signal(sanic_app)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            if not config.disable_di:
+                config._register_lifecycle_complete_signal(sanic_app)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         Extend.register(self)  # pyright: ignore[reportUnknownMemberType,reportAttributeAccessIssue]
         self._initialized = True
 

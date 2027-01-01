@@ -12,7 +12,7 @@ import pytest
 from litestar import Litestar, get, post
 from litestar.config.app import AppConfig
 from litestar.params import JSONBody
-from litestar.plugins import InitPluginProtocol, SerializationPlugin
+from litestar.plugins import InitPlugin, SerializationPlugin
 from litestar.status_codes import HTTP_200_OK
 from litestar.testing import RequestFactory, create_test_client
 from litestar.typing import FieldDefinition
@@ -33,10 +33,10 @@ from advanced_alchemy.typing import _UUIDUtilsStub
 
 
 def test_serialization_plugin_implements_both_protocols() -> None:
-    """It is registered as both a SerializationPlugin and an InitPluginProtocol."""
+    """It is registered as both a SerializationPlugin and an InitPlugin."""
     plugin = SQLAlchemySerializationPlugin()
     assert isinstance(plugin, SerializationPlugin)
-    assert isinstance(plugin, InitPluginProtocol)
+    assert isinstance(plugin, InitPlugin)
 
 
 def test_init_plugin_preserves_legacy_uuid_type_encoder_registration() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import importlib
 import inspect
 import sys
 import unittest.mock
@@ -17,8 +18,9 @@ from typing import TYPE_CHECKING, Annotated, Any, cast, get_type_hints
 from unittest.mock import MagicMock, patch
 
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, Request, get
 from litestar.di import Dependency, NamedDependency, Provide
+from litestar.middleware import ASGIMiddleware
 from litestar.openapi.config import OpenAPIConfig
 from litestar.params import SkipValidation
 from litestar.testing import TestClient
@@ -34,11 +36,14 @@ from advanced_alchemy.extensions.litestar import (
     SQLAlchemyPlugin,
     SQLAlchemySyncConfig,
 )
-from advanced_alchemy.extensions.litestar._di import (
+from advanced_alchemy.extensions.litestar._compat import (
     HAS_LITESTAR_PROVIDER,
     TypeDependency,
     create_dependency_provider,
+    create_type_alias_provider,
     get_provider_callable,
+    resolve_app_scope,
+    resolve_handler_scope,
 )
 from advanced_alchemy.extensions.litestar.plugins.init.plugin import signature_namespace_values
 from advanced_alchemy.extensions.litestar.providers import (
@@ -749,7 +754,7 @@ def test_litestar_openapi_schema_uses_typed_sort_parameters() -> None:
     assert sort_order_param["schema"] == {
         "type": ["null", "string"],
         "enum": ["asc", "desc", None],
-        "title": "Field to search",
+        "title": "Sort order",
         "default": "asc",
     }
 
@@ -2448,3 +2453,256 @@ def test_litestar_v3_service_type_only_registration_and_named_override() -> None
     with TestClient(app) as client:
         assert client.get("/type-only").json() == {"ok": True}
         assert client.get("/overridden").json() == {"same": True}
+
+
+@pytest.mark.parametrize(
+    ("dependency_scopes", "expected_app", "expected_handler"),
+    [
+        (None, "app", "handler"),
+        ((), "app", "handler"),
+        (("app", "request", "handler"), "app", "handler"),
+        (("process", "app", "request", "handler"), "app", "handler"),
+        (("request", "endpoint"), "request", "endpoint"),
+    ],
+)
+def test_compat_resolve_dependency_scopes(
+    dependency_scopes: tuple[str, ...] | None,
+    expected_app: str,
+    expected_handler: str,
+) -> None:
+    """Resolve app and handler scopes honoring app_config.dependency_scopes."""
+
+    class _FakeAppConfig:
+        def __init__(self, scopes: tuple[str, ...] | None) -> None:
+            self.dependency_scopes = scopes
+
+    cfg = _FakeAppConfig(dependency_scopes)
+    assert resolve_app_scope(cast("Any", cfg)) == expected_app
+    assert resolve_handler_scope(cast("Any", cfg)) == expected_handler
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_type_alias_uses_named_dependency_for_identifiers() -> None:
+    """Identifier keys use NamedDependency while non-identifier keys use Dependency(key=...)."""
+    id_provider = create_type_alias_provider("db_session", AsyncSession, scope="handler")
+    id_fn = get_provider_callable(id_provider)
+    id_sig = inspect.signature(id_fn)
+    assert list(id_sig.parameters) == ["db_session"]
+    assert id_sig.parameters["db_session"].annotation == NamedDependency[AsyncSession]
+
+    non_id_provider = create_type_alias_provider("my-service", TrackedSyncService, scope="handler")
+    non_id_fn = get_provider_callable(non_id_provider)
+    non_id_sig = inspect.signature(non_id_fn)
+    assert list(non_id_sig.parameters) == ["dependency"]
+    dependency_marker = cast("Callable[..., Any]", Dependency)(key="my-service")
+    assert non_id_sig.parameters["dependency"].annotation == Annotated[TrackedSyncService, dependency_marker]
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_db_engine_app_scope_allows_route_override() -> None:
+    """db_engine registers on app scope while Engine type alias stays on handler scope for route overrides."""
+    from litestar.di import Provider
+
+    sync_cfg = SQLAlchemySyncConfig(connection_string="sqlite:///:memory:")
+    override_engine = create_engine("sqlite:///:memory:")
+
+    def provide_override_engine() -> Engine:
+        return override_engine
+
+    @get("/default-engine", sync_to_thread=False)
+    def default_engine_handler(engine: TypeDependency[Engine]) -> dict[str, bool]:
+        return {"is_override": engine is override_engine}
+
+    @get(
+        "/override-engine",
+        sync_to_thread=False,
+        dependencies={
+            "db_engine": Provider(provide_override_engine, key="db_engine", scope="handler", sync_to_thread=False)
+        },
+    )
+    def override_engine_handler(engine: TypeDependency[Engine]) -> dict[str, bool]:
+        return {"is_override": engine is override_engine}
+
+    app = Litestar(
+        route_handlers=[default_engine_handler, override_engine_handler],
+        plugins=[SQLAlchemyInitPlugin(config=sync_cfg)],
+    )
+    app_deps = cast("dict[Any, Any]", app.dependencies)
+    assert app_deps["db_engine"].scope == "app"
+    assert app_deps[Engine].scope == "handler"
+
+    with TestClient(app) as client:
+        assert client.get("/default-engine").json() == {"is_override": False}
+        assert client.get("/override-engine").json() == {"is_override": True}
+
+    override_engine.dispose()
+
+
+@pytest.mark.skipif(not HAS_LITESTAR_PROVIDER, reason="Requires Litestar 3.0 Provider and TypeDependency")
+def test_litestar_v3_separate_plugins_type_aliases_and_ambiguity() -> None:
+    """Separate plugins bind distinct sync/async type aliases and skip ambiguous same-kind aliases."""
+    async_cfg = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+    sync_cfg = SQLAlchemySyncConfig(
+        connection_string="sqlite:///:memory:",
+        engine_dependency_key="sync_engine",
+        session_dependency_key="sync_session",
+    )
+
+    @get("/check-async")
+    async def check_async(
+        engine: TypeDependency[AsyncEngine],
+        session: TypeDependency[AsyncSession],
+    ) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(engine, AsyncEngine),
+            "session_ok": isinstance(session, AsyncSession),
+        }
+
+    @get("/check-sync", sync_to_thread=False)
+    def check_sync(
+        engine: TypeDependency[Engine],
+        session: TypeDependency[Session],
+    ) -> dict[str, bool]:
+        return {
+            "engine_ok": isinstance(engine, Engine),
+            "session_ok": isinstance(session, Session),
+        }
+
+    mixed_app = Litestar(
+        route_handlers=[check_async, check_sync],
+        plugins=[SQLAlchemyPlugin(config=async_cfg), SQLAlchemyPlugin(config=sync_cfg)],
+    )
+    with TestClient(mixed_app) as client:
+        assert client.get("/check-async").json() == {"engine_ok": True, "session_ok": True}
+        assert client.get("/check-sync").json() == {"engine_ok": True, "session_ok": True}
+
+    async_cfg1 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        engine_dependency_key="async_e1",
+        session_dependency_key="async_s1",
+    )
+    async_cfg2 = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        engine_dependency_key="async_e2",
+        session_dependency_key="async_s2",
+    )
+    ambiguous_app = Litestar(
+        route_handlers=[],
+        plugins=[SQLAlchemyPlugin(config=async_cfg1), SQLAlchemyPlugin(config=async_cfg2)],
+    )
+    ambiguous_deps = cast("dict[Any, Any]", ambiguous_app.dependencies)
+    assert AsyncEngine not in ambiguous_deps
+    assert AsyncSession not in ambiguous_deps
+    assert "async_e1" in ambiguous_deps
+    assert "async_e2" in ambiguous_deps
+
+
+def test_filter_parameter_openapi_titles() -> None:
+    """Order-by sortOrder and searchIgnoreCase expose accurate OpenAPI parameter titles."""
+    deps = create_filter_dependencies(
+        {
+            "sort_field": "name",
+            "sort_order": "asc",
+            "search": "name",
+        }
+    )
+
+    @get("/items", dependencies=deps, signature_namespace=signature_namespace_values, sync_to_thread=False)
+    def list_items(filters: NamedDependency[list[Any]]) -> list[str]:
+        return [type(f).__name__ for f in filters]
+
+    app = Litestar(route_handlers=[list_items])
+    schema = app.openapi_schema.to_schema()
+    params = {p["name"]: p for p in schema["paths"]["/items"]["get"]["parameters"]}
+    assert params["sortOrder"]["schema"]["title"] == "Sort order"
+    assert params["searchIgnoreCase"]["schema"]["title"] == "Ignore case when searching"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="svcs requires Python 3.10+")
+@pytest.mark.parametrize(
+    ("manage_lifespan", "expect_app_state_engine"),
+    [
+        pytest.param(None, False, id="external-lifespan"),
+        pytest.param(True, True, id="plugin-lifespan"),
+    ],
+)
+def test_create_filter_dependencies_with_external_di_container(
+    manage_lifespan: bool | None,
+    expect_app_state_engine: bool,
+) -> None:
+    """SQLAlchemyPlugin(disable_di=True) pairs cleanly with an external DI container and filter dependencies."""
+    svcs = importlib.import_module("svcs")
+    config = SQLAlchemyAsyncConfig(
+        connection_string="sqlite+aiosqlite:///:memory:",
+        disable_di=True,
+        manage_lifespan=manage_lifespan,
+    )
+
+    async def _provide_session() -> AsyncGenerator[AsyncSession, None]:
+        async with config.get_session() as db_session:
+            yield db_session
+
+    async def _provide_service(svcs_container: Any) -> AsyncGenerator[MockAsyncService, None]:
+        db_session = await svcs_container.aget(AsyncSession)
+        async with MockAsyncService.new(session=db_session) as svc:
+            yield svc
+
+    @contextlib.asynccontextmanager
+    async def _container_lifespan(litestar_app: Litestar) -> AsyncGenerator[None, None]:
+        registry = svcs.Registry()
+        registry.register_factory(AsyncSession, _provide_session)
+        registry.register_factory(MockAsyncService, _provide_service)
+        litestar_app.state.external_di_registry = registry
+        try:
+            yield
+        finally:
+            await registry.aclose()
+            if not expect_app_state_engine and config.engine_instance is not None:
+                await config.engine_instance.dispose()
+
+    class _ContainerScopeMiddleware(ASGIMiddleware):
+        async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+            registry = scope["app"].state.external_di_registry
+            async with svcs.Container(registry) as container:
+                scope.setdefault("state", {})["external_container"] = container
+                await next_app(scope, receive, send)
+
+    filter_deps = create_filter_dependencies(
+        {
+            "id_filter": uuid.UUID,
+            "pagination_type": "limit_offset",
+            "search": "name",
+        }
+    )
+
+    @get("/external-items", dependencies=filter_deps)
+    async def list_external_items(
+        request: Request[Any, Any, Any],
+        filters: NamedDependency[SkipValidation[list[FilterTypes]]],
+    ) -> dict[str, Any]:
+        container = request.state.external_container
+        svc = await container.aget(MockAsyncService)
+        return {
+            "service_type": type(svc).__name__,
+            "filters": [type(f).__name__ for f in filters],
+            "same_engine": svc.repository.session.get_bind() is config.get_engine().sync_engine,
+        }
+
+    app = Litestar(
+        route_handlers=[list_external_items],
+        plugins=[SQLAlchemyPlugin(config=config)],
+        lifespan=[_container_lifespan],
+        middleware=[_ContainerScopeMiddleware()],
+    )
+    assert "db_engine" not in app.dependencies
+    assert "db_session" not in app.dependencies
+
+    with TestClient(app) as client:
+        assert (config.engine_app_state_key in client.app.state) is expect_app_state_engine
+        response = client.get("/external-items?currentPage=1&pageSize=10&searchString=abc")
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["service_type"] == "MockAsyncService"
+        assert data["same_engine"] is True
+        assert "LimitOffsetFilter" in data["filters"]
+        assert "SearchFilter" in data["filters"]

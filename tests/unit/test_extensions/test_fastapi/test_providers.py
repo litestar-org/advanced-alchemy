@@ -1,9 +1,12 @@
 """Tests for the FastAPI DI module."""
 
+import functools
+import importlib
 import inspect
 import sys
 import typing
 from collections.abc import AsyncGenerator, Callable, Generator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, IntEnum
@@ -860,47 +863,25 @@ def test_openapi_schema_edge_cases() -> None:
     assert "BeforeAfterFilter" in data
 
 
-class SimpleDishkaTable(UUIDBase):
+class ExternalDITable(UUIDBase):
     name: Mapped[str] = mapped_column(String(length=50), index=True)
 
 
-class SimpleDishkaService(SQLAlchemyAsyncRepositoryService[SimpleDishkaTable]):
-    class Repo(SQLAlchemyAsyncRepository[SimpleDishkaTable]):
-        model_type = SimpleDishkaTable
+class ExternalDIService(SQLAlchemyAsyncRepositoryService[ExternalDITable]):
+    class Repo(SQLAlchemyAsyncRepository[ExternalDITable]):
+        model_type = ExternalDITable
 
     repository_type = Repo
 
 
-@pytest.mark.skipif(sys.version_info < (3, 10), reason="Dishka integration requires Python 3.10+")
-async def test_provide_filters_with_dishka_integration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test provide_filters integration with FastAPI and Dishka."""
-    from dishka import (  # type: ignore # pyright: ignore
-        Provider,  # type: ignore
-        Scope,  # type: ignore
-        make_async_container,  # type: ignore
-        provide,  # type: ignore
-    )
-    from dishka.integrations.fastapi import (  # type: ignore # pyright: ignore
-        FastapiProvider,  # type: ignore
-        FromDishka,  # type: ignore
-        inject,  # type: ignore
-        setup_dishka,  # type: ignore
-    )
+@pytest.mark.parametrize("container_kind", ["signature_wrapper", "svcs", "container"])
+async def test_provide_filters_with_external_di_container(container_kind: str) -> None:
+    """Test provide_filters alongside external DI containers and signature-rewriting wrappers."""
+    if container_kind in {"svcs", "container"} and sys.version_info < (3, 10):
+        pytest.skip("External DI container packages require Python 3.10+")
 
-    # Clear cache before test
     dep_cache.dependencies.clear()
     sqlalchemy_config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
-
-    class SimpleDishkaProvider(Provider):  # type: ignore
-        @provide(scope=Scope.REQUEST)  # type: ignore
-        async def provide_session(self, request: Request) -> AsyncGenerator[AsyncSession, None]:
-            async with sqlalchemy_config.get_session() as session:
-                yield session
-
-        @provide(scope=Scope.REQUEST)  # type: ignore
-        async def provide_simple_dishka_service(self, db_session: FromDishka[AsyncSession]) -> SimpleDishkaService:  # type: ignore
-            return SimpleDishkaService(session=db_session)  # type: ignore
-
     filter_deps = provide_filters(
         {
             "id_filter": UUID,
@@ -910,58 +891,137 @@ async def test_provide_filters_with_dishka_integration(monkeypatch: pytest.Monke
         }
     )
 
-    app = FastAPI()
-    container = make_async_container(SimpleDishkaProvider(), FastapiProvider())  # type: ignore
-    setup_dishka(container=container, app=app)
+    cleanup_callbacks: list[Callable[[], Any]] = []
 
-    @app.get("/diska-items")
-    @inject  # pyright: ignore
-    async def get_diska_items(
-        filters: Annotated[list[FilterTypes], Depends(filter_deps)],
-        simple_model_service: FromDishka[SimpleDishkaService],  # type: ignore
-    ) -> dict[str, typing.Any]:
-        # Return filter types and dummy service value for verification
-        return {
-            "filters": [type(f).__name__ for f in filters],
-            "simple_model_table_name": simple_model_service.model_type.__tablename__,
-        }
+    if container_kind == "signature_wrapper":
+        app = FastAPI()
 
-    client = TestClient(app)
+        def inject_service(fn: Callable[..., Any]) -> Callable[..., Any]:
+            original_sig = inspect.signature(fn)
+            new_params = [param for name, param in original_sig.parameters.items() if name != "service"]
 
-    # Test case: Apply multiple filters
-    response = client.get(
-        "/diska-items?ids=123e4567-e89b-12d3-a456-426614174000&currentPage=1&pageSize=10&searchString=test&createdAfter=2023-01-01T00:00:00Z"
-    )
-    assert response.status_code == 200
-    data = response.json()
-    assert isinstance(data, dict)
-    assert data["simple_model_table_name"] == "simple_dishka_table"
-    filter_types = data.get("filters", [])  # type: ignore
-    assert isinstance(filter_types, list)
-    assert "InCollectionFilter" in filter_types
-    assert "LimitOffsetFilter" in filter_types
-    assert "SearchFilter" in filter_types
-    assert "BeforeAfterFilter" in filter_types
-    # OrderByFilter is not explicitly configured but might have defaults, let's check if it's NOT there unless configured
-    assert "OrderByFilter" not in filter_types  # OrderByFilter was not configured in this specific provide_filters call
-    assert len(filter_types) == 4  # type: ignore
+            @functools.wraps(fn)
+            async def wrapper(*args: Any, **kwargs: Any) -> Any:
+                async with (
+                    sqlalchemy_config.get_session() as db_session,
+                    ExternalDIService.new(session=db_session) as service,
+                ):
+                    return await fn(*args, service=service, **kwargs)
 
-    # Test case: Only defaults (expect LimitOffsetFilter)
-    response = client.get("/diska-items")
-    assert response.status_code == 200
-    data = response.json()
-    assert isinstance(data, dict)
-    assert data["simple_model_table_name"] == "simple_dishka_table"
-    filter_types = data.get("filters", [])  # type: ignore
-    assert isinstance(filter_types, list)
-    assert "LimitOffsetFilter" in filter_types  # Default pagination
-    assert "InCollectionFilter" not in filter_types
-    assert "SearchFilter" not in filter_types
-    assert "BeforeAfterFilter" not in filter_types
-    assert "OrderByFilter" not in filter_types
-    assert len(filter_types) == 1  # type: ignore
+            wrapper.__signature__ = original_sig.replace(parameters=new_params)  # type: ignore[attr-defined]
+            return wrapper
 
-    await container.close()
+        @app.get("/external-di-items")
+        @inject_service
+        async def get_wrapped_items(
+            filters: Annotated[list[FilterTypes], Depends(filter_deps)],
+            service: ExternalDIService,
+        ) -> dict[str, typing.Any]:
+            return {
+                "filters": [type(f).__name__ for f in filters],
+                "model_table_name": service.model_type.__tablename__,
+            }
+
+    elif container_kind == "svcs":
+        svcs = importlib.import_module("svcs")
+
+        async def _provide_svcs_session() -> AsyncGenerator[AsyncSession, None]:
+            async with sqlalchemy_config.get_session() as db_session:
+                yield db_session
+
+        async def _provide_svcs_service(svcs_container: Any) -> AsyncGenerator[ExternalDIService, None]:
+            db_session = await svcs_container.aget(AsyncSession)
+            async with ExternalDIService.new(session=db_session) as service:
+                yield service
+
+        @asynccontextmanager
+        async def _lifespan(fastapi_app: FastAPI) -> AsyncGenerator[None, None]:
+            registry = svcs.Registry()
+            registry.register_factory(AsyncSession, _provide_svcs_session)
+            registry.register_factory(ExternalDIService, _provide_svcs_service)
+            fastapi_app.state.di_registry = registry
+            try:
+                yield
+            finally:
+                await registry.aclose()
+
+        app = FastAPI(lifespan=_lifespan)
+
+        async def _resolve_service(request: Request) -> AsyncGenerator[ExternalDIService, None]:
+            async with svcs.Container(request.app.state.di_registry) as container:
+                yield await container.aget(ExternalDIService)
+
+        @app.get("/external-di-items")
+        async def get_svcs_items(
+            filters: Annotated[list[FilterTypes], Depends(filter_deps)],
+            service: Annotated[ExternalDIService, Depends(_resolve_service)],
+        ) -> dict[str, typing.Any]:
+            return {
+                "filters": [type(f).__name__ for f in filters],
+                "model_table_name": service.model_type.__tablename__,
+            }
+
+    else:
+        container_pkg = importlib.import_module("dishka")
+        fastapi_integration = importlib.import_module("dishka.integrations.fastapi")
+        provider_base: type[Any] = container_pkg.Provider
+        scope_enum: Any = container_pkg.Scope
+        provide_decorator: Any = container_pkg.provide
+        from_container: Any = fastapi_integration.FromDishka
+
+        class _ExternalProvider(provider_base):  # type: ignore[misc,valid-type]
+            @provide_decorator(scope=scope_enum.REQUEST)
+            async def provide_session(self, request: Request) -> AsyncGenerator[AsyncSession, None]:
+                async with sqlalchemy_config.get_session() as db_session:
+                    yield db_session
+
+            @provide_decorator(scope=scope_enum.REQUEST)
+            async def provide_service(self, db_session: AsyncSession) -> ExternalDIService:
+                return ExternalDIService(session=db_session)
+
+        app = FastAPI()
+        container = container_pkg.make_async_container(_ExternalProvider(), fastapi_integration.FastapiProvider())
+        fastapi_integration.setup_dishka(container=container, app=app)
+        cleanup_callbacks.append(container.close)
+
+        async def get_container_items(
+            filters: Annotated[list[FilterTypes], Depends(filter_deps)],
+            service: Any,
+        ) -> dict[str, typing.Any]:
+            return {
+                "filters": [type(f).__name__ for f in filters],
+                "model_table_name": service.model_type.__tablename__,
+            }
+
+        get_container_items.__annotations__["service"] = from_container[ExternalDIService]
+        app.get("/external-di-items")(fastapi_integration.inject(get_container_items))
+
+    try:
+        with TestClient(app) as client:
+            response = client.get(
+                "/external-di-items?ids=123e4567-e89b-12d3-a456-426614174000&currentPage=1&pageSize=10&searchString=test&createdAfter=2023-01-01T00:00:00Z"
+            )
+            assert response.status_code == 200
+            data = response.json()
+            assert data["model_table_name"] == "external_di_table"
+            filter_types = data["filters"]
+            assert "InCollectionFilter" in filter_types
+            assert "LimitOffsetFilter" in filter_types
+            assert "SearchFilter" in filter_types
+            assert "BeforeAfterFilter" in filter_types
+            assert "OrderByFilter" not in filter_types
+            assert len(filter_types) == 4
+
+            response = client.get("/external-di-items")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["model_table_name"] == "external_di_table"
+            filter_types = data["filters"]
+            assert filter_types == ["LimitOffsetFilter"]
+    finally:
+        for callback in cleanup_callbacks:
+            await callback()
+        await sqlalchemy_config.get_engine().dispose()
 
 
 CONFIG: dict[str, Any] = {

@@ -55,26 +55,27 @@ if TYPE_CHECKING:
 def test_default_before_send_handler() -> None:
     """Test default_before_send_handler."""
 
-    captured_scope_state: dict[str, Any] | None = None
+    captured_scope: Scope | None = None
     config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://")
     plugin = SQLAlchemyInitPlugin(config=config)
 
     @get()
-    async def test_handler(db_session: NamedDependency[AsyncSession], scope: Scope) -> None:
-        nonlocal captured_scope_state
-        captured_scope_state = scope["state"]
-        assert db_session is captured_scope_state[config.session_dependency_key]
+    async def test_handler(db_session: NamedDependency[AsyncSession], request: Request[Any, Any, Any]) -> None:
+        nonlocal captured_scope
+        captured_scope = request.scope
+        assert db_session is get_aa_scope_state(request.scope, config.session_scope_key)
 
-    with create_test_client(route_handlers=[test_handler], plugins=[plugin]) as client:
-        client.get("/")
-        assert captured_scope_state is not None
-        assert config.session_dependency_key not in captured_scope_state  # pyright: ignore
+    with create_test_client(route_handlers=[test_handler], plugins=[plugin], **LITESTAR_NO_LOGGING_KWARGS) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert captured_scope is not None
+        assert get_aa_scope_state(captured_scope, config.session_scope_key) is None
 
 
 def test_default_before_send_handle_multi() -> None:
-    """Test default_before_send_handler."""
+    """Test default_before_send_handler with multiple configs."""
 
-    captured_scope_state: dict[str, Any] | None = None
+    captured_scope: Scope | None = None
     config1 = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://")
     config2 = SQLAlchemyAsyncConfig(
         connection_string="sqlite+aiosqlite://",
@@ -85,15 +86,16 @@ def test_default_before_send_handle_multi() -> None:
     plugin = SQLAlchemyInitPlugin(config=[config1, config2])
 
     @get()
-    async def test_handler(db_session: NamedDependency[AsyncSession], scope: Scope) -> None:
-        nonlocal captured_scope_state
-        captured_scope_state = scope["state"]
-        assert db_session is captured_scope_state[config1.session_dependency_key]
+    async def test_handler(db_session: NamedDependency[AsyncSession], request: Request[Any, Any, Any]) -> None:
+        nonlocal captured_scope
+        captured_scope = request.scope
+        assert db_session is get_aa_scope_state(request.scope, config1.session_scope_key)
 
-    with create_test_client(route_handlers=[test_handler], plugins=[plugin]) as client:
-        client.get("/")
-        assert captured_scope_state is not None
-        assert config1.session_dependency_key not in captured_scope_state
+    with create_test_client(route_handlers=[test_handler], plugins=[plugin], **LITESTAR_NO_LOGGING_KWARGS) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert captured_scope is not None
+        assert get_aa_scope_state(captured_scope, config1.session_scope_key) is None
 
 
 async def test_create_all_default(monkeypatch: MonkeyPatch) -> None:
@@ -545,11 +547,12 @@ async def test_create_all_metadata_logs_error_when_litestar_cli_unavailable(
     monkeypatch: MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fallback to logger.error when litestar.cli._utils cannot be imported during metadata creation."""
+    """Fallback to logger.error when neither litestar.cli.console nor rich can be imported."""
     config = SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite://")
     fake_metadata = MagicMock()
     fake_metadata.create_all.side_effect = OperationalError("CREATE TABLE", {}, RuntimeError("db unavailable"))
-    monkeypatch.setitem(sys.modules, "litestar.cli._utils", None)
+    monkeypatch.setitem(sys.modules, "litestar.cli", None)
+    monkeypatch.setitem(sys.modules, "rich", None)
 
     with (
         patch(

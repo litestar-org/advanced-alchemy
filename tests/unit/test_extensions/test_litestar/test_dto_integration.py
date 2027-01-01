@@ -8,7 +8,7 @@ from uuid import UUID
 
 import pytest
 from litestar import get, post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.dto import DTOField, Mark
 from litestar.dto.field import DTO_FIELD_META_KEY
 from litestar.dto.types import RenameStrategy
@@ -27,6 +27,7 @@ from sqlalchemy.orm import (
     relationship,
 )
 
+from advanced_alchemy.extensions.litestar._compat import create_dependency_provider
 from advanced_alchemy.extensions.litestar.dto import SQLAlchemyDTO, SQLAlchemyDTOConfig
 
 
@@ -749,7 +750,13 @@ async def test_disable_implicitly_mapped_columns_using_annotated_notation() -> N
         dto=None,
         return_dto=dto_type,
         signature_namespace={"Model": Model, "NamedDependency": NamedDependency},
-        dependencies={"model": Provide(lambda: Model(id=123, field="hi"), sync_to_thread=False)},
+        dependencies={
+            "model": create_dependency_provider(
+                lambda: Model(id=123, field="hi"),
+                key="model",
+                sync_to_thread=False,
+            )
+        },
     )
     async def post_handler(model: NamedDependency[Model]) -> Model:
         return model
@@ -786,7 +793,13 @@ async def test_disable_implicitly_mapped_columns_special() -> None:
         dto=None,
         return_dto=dto_type,
         signature_namespace={"Model": Model, "NamedDependency": NamedDependency},
-        dependencies={"model": Provide(lambda: Model(id=123, field="hi"), sync_to_thread=False)},
+        dependencies={
+            "model": create_dependency_provider(
+                lambda: Model(id=123, field="hi"),
+                key="model",
+                sync_to_thread=False,
+            )
+        },
     )
     async def post_handler(model: NamedDependency[Model]) -> Model:
         return model
@@ -837,8 +850,9 @@ async def test_disable_implicitly_mapped_columns_with_hybrid_properties_and_Mark
         return_dto=dto_type,
         signature_namespace={"Model": Model, "NamedDependency": NamedDependency},
         dependencies={
-            "model": Provide(
+            "model": create_dependency_provider(
                 lambda: Model(id=12, field="hi", field2="bye2", field3="bye3", field4="bye4"),
+                key="model",
                 sync_to_thread=False,
             ),
         },
@@ -867,7 +881,7 @@ from __future__ import annotations
 from typing import Dict, List, Set, Tuple, Type, Generator
 
 from litestar import post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.dto import DTOData
 from litestar.params import JSONBody
 from sqlalchemy import create_engine
@@ -875,6 +889,7 @@ from sqlalchemy.orm import Mapped, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig, base, repository, service
+from advanced_alchemy.extensions.litestar._compat import create_dependency_provider
 
 engine = create_engine(
     "sqlite:///:memory:",
@@ -905,7 +920,7 @@ def provide_service( ) -> Generator[ModelService, None, None]:
     Model.metadata.drop_all(engine)
 
 
-@post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
+@post("/", dependencies={"service": create_dependency_provider(provide_service, key="service")}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
 def post_handler(data: JSONBody[DTOData[Model]], service: NamedDependency[ModelService]) -> Model:
     return service.create(data, auto_commit=True)
 
@@ -924,13 +939,14 @@ from __future__ import annotations
 from typing import Dict, List, Set, Tuple, Type, AsyncGenerator
 
 from litestar import post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.dto import DTOData  # noqa: TCH002
 from litestar.params import JSONBody
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Mapped  # noqa: TCH002
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig, base, repository, service
+from advanced_alchemy.extensions.litestar._compat import create_dependency_provider
 
 engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=True, connect_args={"check_same_thread": False})
 Session = async_sessionmaker(bind=engine, expire_on_commit=False)
@@ -957,7 +973,7 @@ async def provide_service( ) -> AsyncGenerator[ModelService, None]:
     async with engine.begin() as conn:
         await conn.run_sync(AModel.metadata.create_all)
 
-@post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
+@post("/", dependencies={"service": create_dependency_provider(provide_service, key="service")}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
 async def post_handler(data: JSONBody[DTOData[AModel]], service: NamedDependency[ModelService]) -> AModel:
     return await service.create(data, auto_commit=True)
 
@@ -976,7 +992,7 @@ from __future__ import annotations
 from typing import Dict, List, Set, Tuple, Type, Union
 
 from litestar import post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.dto import DTOData, DTOField, Mark
 from litestar.dto.field import DTO_FIELD_META_KEY
 from litestar.params import JSONBody
@@ -985,6 +1001,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, column_property, declared_at
 from sqlalchemy.pool import StaticPool
 
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig, base, repository, service
+from advanced_alchemy.extensions.litestar._compat import create_dependency_provider
 
 engine = create_engine(
     "sqlite:///:memory:",
@@ -1019,7 +1036,7 @@ def provide_service( ) -> Generator[ModelService, None, None]:
         yield service
     Model.metadata.drop_all(engine)
 
-@post("/", dependencies={"service": Provide(provide_service)}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
+@post("/", dependencies={"service": create_dependency_provider(provide_service, key="service")}, dto=ModelCreateDTO, return_dto=ModelReturnDTO)
 def post_handler(data: JSONBody[DTOData[Model]], service: NamedDependency[ModelService]) -> Model:
     return service.create(data, auto_commit=True)
 

@@ -1,14 +1,21 @@
-from typing import Annotated, Any, Optional, Union
+from typing import TYPE_CHECKING, Annotated, Any, Optional, Union
 from uuid import UUID
 
 import uvicorn
 from litestar import Controller, Litestar, delete, get, patch, post
-from litestar.datastructures import UploadFile
 from litestar.di import NamedDependency
 from litestar.enums import RequestEncodingType
 from litestar.params import Body, FromPath, SkipValidation
 from pydantic import BaseModel, Field, computed_field
 from sqlalchemy.orm import Mapped, mapped_column
+
+if TYPE_CHECKING:
+    from litestar.datastructures import UploadFile
+else:
+    from litestar.datastructures import UploadFile as _LitestarUploadFile
+    from litestar.plugins import pydantic as _litestar_pydantic
+
+    UploadFile = getattr(_litestar_pydantic, "PydanticUploadFile", _LitestarUploadFile)
 
 from advanced_alchemy.extensions.litestar import (
     AsyncSessionConfig,
@@ -44,7 +51,7 @@ class DocumentModel(base.UUIDBase):
 
 
 class Document(BaseModel):
-    id: Optional[UUID]
+    id: Optional[UUID] = None
     name: str
     file: Optional[FileObject] = Field(default=None, exclude=True)
 
@@ -89,7 +96,7 @@ class DocumentController(Controller):
         filters={"pagination_type": "limit_offset", "id_filter": UUID, "search": "name", "search_ignore_case": True},
     )
 
-    @get(path="/", response_model=service.OffsetPagination[Document])
+    @get(path="/")
     async def list_documents(
         self,
         documents_service: NamedDependency[DocumentService],

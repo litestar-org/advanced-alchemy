@@ -1,9 +1,12 @@
 import logging
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Union, cast
 
+from litestar.concurrency import sync_to_thread
 from litestar.constants import HTTP_RESPONSE_START
+from litestar.datastructures import State
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -18,10 +21,15 @@ from advanced_alchemy.extensions.litestar._utils import (
 from advanced_alchemy.extensions.litestar.plugins.init.config.common import (
     SESSION_SCOPE_KEY,
     SESSION_TERMINUS_ASGI_EVENTS,
+    BeforeSendPreset,
+    build_app_state_items,
+    get_or_create_scope_session,
     log_metadata_creation_error,
+    resolve_before_send_handler,
+    resolve_before_send_preset,
+    validate_autocommit_statuses,
 )
 from advanced_alchemy.extensions.litestar.plugins.init.config.engine import EngineConfig
-from advanced_alchemy.routing.context import reset_routing_context
 from advanced_alchemy.routing.maker import dispose_session_maker_sync
 from advanced_alchemy.utils.dependencies import finalize_sync_session
 
@@ -31,7 +39,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from litestar import Litestar
-    from litestar.datastructures.state import State
     from litestar.types import BeforeMessageSendHookHandler, Message, Scope
 
 __all__ = (
@@ -101,17 +108,11 @@ def autocommit_handler_maker(
     Returns:
         The handler callable
     """
-    if extra_commit_statuses is None:
-        extra_commit_statuses = set()
-
-    if extra_rollback_statuses is None:
-        extra_rollback_statuses = set()
-
-    if len(extra_commit_statuses & extra_rollback_statuses) > 0:
-        msg = "Extra rollback statuses and commit statuses must not share any status codes"
-        raise ValueError(msg)
-
-    commit_range = range(200, 400 if commit_on_redirect else 300)
+    commit_range, commit_statuses, rollback_statuses = validate_autocommit_statuses(
+        commit_on_redirect,
+        extra_commit_statuses,
+        extra_rollback_statuses,
+    )
     closed_scope_key = get_closed_session_scope_key(session_scope_key)
 
     def handler(message: "Message", scope: "Scope") -> None:
@@ -131,9 +132,9 @@ def autocommit_handler_maker(
         if session is None:
             return
         if message["type"] == HTTP_RESPONSE_START:
-            should_commit = (
-                message["status"] in commit_range or message["status"] in extra_commit_statuses
-            ) and message["status"] not in extra_rollback_statuses
+            should_commit = (message["status"] in commit_range or message["status"] in commit_statuses) and message[
+                "status"
+            ] not in rollback_statuses
             finalize_sync_session(session, should_commit=should_commit, logger=logger)
             set_aa_scope_state(scope, closed_scope_key, session)
         else:
@@ -181,48 +182,44 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
     """
     set_default_exception_handler: bool = True
     """Sets the default exception handler on application start."""
+    if sys.version_info >= (3, 10):
+        disable_di: bool = field(default=False, kw_only=True)
+        """Disable built-in Litestar dependency injection, ``before_send`` hooks, and session cleanup middleware.
 
-    def _ensure_unique(self, registry_name: str, key: str, new_key: Optional[str] = None, _iter: int = 0) -> str:
-        new_key = new_key if new_key is not None else key
-        if new_key in getattr(self.__class__, registry_name, {}):
-            _iter += 1
-            new_key = self._ensure_unique(registry_name, key, f"{key}_{_iter}", _iter)
-        return new_key
+        Engine startup and disposal follow :attr:`manage_lifespan`, which defaults to ``False`` when ``disable_di`` is
+        ``True``.
+        """
+        manage_lifespan: Optional[bool] = field(default=None, kw_only=True)
+        """Register the plugin's engine lifespan handler. Defaults to ``not disable_di``.
+
+        Set to ``True`` alongside ``disable_di=True`` to keep plugin-managed engine startup, ``create_all``, and
+        shutdown disposal while an external DI container manages request sessions.
+        """
+    else:
+        disable_di: bool = False
+        manage_lifespan: Optional[bool] = None
+    _before_send_preset: Optional[BeforeSendPreset] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.session_scope_key = self._ensure_unique("_SESSION_SCOPE_KEY_REGISTRY", self.session_scope_key)
-        self.engine_app_state_key = self._ensure_unique("_ENGINE_APP_STATE_KEY_REGISTRY", self.engine_app_state_key)
-        self.session_maker_app_state_key = self._ensure_unique(
-            "_SESSIONMAKER_APP_STATE_KEY_REGISTRY",
-            self.session_maker_app_state_key,
-        )
-        self.__class__._SESSION_SCOPE_KEY_REGISTRY.add(self.session_scope_key)  # noqa: SLF001
-        self.__class__._ENGINE_APP_STATE_KEY_REGISTRY.add(self.engine_app_state_key)  # noqa: SLF001
-        self.__class__._SESSIONMAKER_APP_STATE_KEY_REGISTRY.add(self.session_maker_app_state_key)  # noqa: SLF001
-        if self.before_send_handler is None:
-            self.before_send_handler = default_handler_maker(session_scope_key=self.session_scope_key)
-        if self.before_send_handler == "autocommit":
-            self.before_send_handler = autocommit_handler_maker(session_scope_key=self.session_scope_key)
-        if self.before_send_handler == "autocommit_include_redirects":
-            self.before_send_handler = autocommit_handler_maker(
+        self._before_send_preset = resolve_before_send_preset(self.before_send_handler)
+        if self._before_send_preset is not None:
+            self.before_send_handler = resolve_before_send_handler(
+                self._before_send_preset,
                 session_scope_key=self.session_scope_key,
-                commit_on_redirect=True,
+                default_maker=default_handler_maker,
+                autocommit_maker=autocommit_handler_maker,
             )
         super().__post_init__()
 
-    def create_session_maker(self) -> "Callable[[], Session]":
-        """Get a session maker. If none exists yet, create one.
-
-        Delegates to the base-class implementation so configured session
-        listeners for file objects, timestamps, and cache invalidation are
-        registered.
-
-        Returns:
-            Session factory used by the plugin.
-        """
-        if self.session_maker:
-            return self.session_maker
-        return super().create_session_maker()
+    def _rebuild_preset_before_send_handler(self) -> None:
+        """Rebind a built-in ``before_send_handler`` after ``session_scope_key`` deduplication."""
+        if self._before_send_preset is not None:
+            self.before_send_handler = resolve_before_send_handler(
+                self._before_send_preset,
+                session_scope_key=self.session_scope_key,
+                default_maker=default_handler_maker,
+                autocommit_maker=autocommit_handler_maker,
+            )
 
     @asynccontextmanager
     async def lifespan(
@@ -233,16 +230,16 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         app.state.update(deps)
         try:
             if self.create_all:
-                self.create_all_metadata(app)
+                await sync_to_thread(self.create_all_metadata, app)
             yield
         finally:
             if self.engine_app_state_key in deps:
                 engine = deps[self.engine_app_state_key]
                 if hasattr(engine, "dispose"):
-                    cast("Engine", engine).dispose()
-            dispose_session_maker_sync(self.session_maker)
+                    await sync_to_thread(cast("Engine", engine).dispose)
+            await sync_to_thread(dispose_session_maker_sync, self.session_maker)
 
-    def provide_engine(self, state: "State") -> "Engine":
+    def provide_engine(self, state: State) -> Engine:
         """Create an engine instance.
 
         Args:
@@ -251,9 +248,12 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Returns:
             An engine instance.
         """
-        return cast("Engine", state.get(self.engine_app_state_key))
+        engine = state.get(self.engine_app_state_key)
+        if engine is not None:
+            return cast("Engine", engine)
+        return self.get_engine()
 
-    def provide_session(self, state: "State", scope: "Scope") -> "Session":
+    def provide_session(self, state: State, scope: "Scope") -> Session:
         """Create a session instance.
 
         Args:
@@ -263,15 +263,16 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Returns:
             A session instance.
         """
-        session = cast("Optional[Session]", get_aa_scope_state(scope, self.session_scope_key))
-        if session is None:
-            # Reset routing context for request-scoped isolation when creating a new session
-            reset_routing_context()
-            session_maker = cast("Callable[[], Session]", state[self.session_maker_app_state_key])
-            session = session_maker()
-            set_aa_scope_state(scope, self.session_scope_key, session)
-
-        return session
+        return cast(
+            "Session",
+            get_or_create_scope_session(
+                state,
+                scope,
+                session_scope_key=self.session_scope_key,
+                session_maker_app_state_key=self.session_maker_app_state_key,
+                session_maker_factory=self.create_session_maker,
+            ),
+        )
 
     @property
     def signature_namespace(self) -> "dict[str, Any]":
@@ -300,10 +301,12 @@ class SQLAlchemySyncConfig(_SQLAlchemySyncConfig):
         Returns:
             A dictionary of key/value pairs to be stored in application state.
         """
-        return {
-            self.engine_app_state_key: self.get_engine(),
-            self.session_maker_app_state_key: self.create_session_maker(),
-        }
+        return build_app_state_items(
+            engine_app_state_key=self.engine_app_state_key,
+            session_maker_app_state_key=self.session_maker_app_state_key,
+            engine=self.get_engine(),
+            session_maker=self.create_session_maker(),
+        )
 
     def update_app_state(self, app: "Litestar") -> None:
         """Set the app state with engine and session.

@@ -77,6 +77,7 @@ __all__ = (
     "resolve_cursor_settings",
     "resolve_filter_aliases",
     "resolve_filter_fields",
+    "resolve_manage_lifespan",
     "resolve_pagination_bounds",
     "should_commit_for_status",
 )
@@ -1147,6 +1148,19 @@ def claim_unique_attr_key(target: Any, key: str) -> str:
             return key
         key = f"{key}_{i}"
         i += 1
+
+
+def resolve_manage_lifespan(*, disable_di: bool, manage_lifespan: Optional[bool]) -> bool:
+    """Resolve whether a framework extension should manage engine startup and shutdown.
+
+    Args:
+        disable_di: Whether built-in framework dependency injection and request hooks are disabled.
+        manage_lifespan: Explicit lifespan override, or ``None`` to default to ``not disable_di``.
+
+    Returns:
+        ``True`` when the extension should manage engine startup and disposal.
+    """
+    return (not disable_di) if manage_lifespan is None else manage_lifespan
 
 
 def should_commit_for_status(commit_mode: str, status_code: int) -> bool:

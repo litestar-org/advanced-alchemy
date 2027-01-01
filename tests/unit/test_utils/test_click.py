@@ -2,6 +2,7 @@ import builtins
 import importlib
 import sys
 import types
+from typing import Optional
 
 import click as base_click
 import pytest
@@ -127,57 +128,95 @@ def test_command_wrapper_stores_aliases_on_plain_click(monkeypatch: pytest.Monke
     assert getattr(ping, "aliases", ()) == ("p",)
 
 
-def test_parent_group_resolves_child_aliases_plain_click(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parent group (like Litestar CLI) should resolve aliases of child groups.
+def test_importing_cli_tools_does_not_patch_click_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Importing cli_tools leaves global click.Group.add_command and get_command untouched."""
+    original_add = base_click.Group.add_command
+    original_get = base_click.Group.get_command
 
-    This tests the scenario where a child group with aliases is added to a parent
-    group that was created with plain click (not our wrapper). The global patch
-    should make the parent group alias-aware.
-    """
+    _reload_utils_click(monkeypatch, "none")
+
+    assert base_click.Group.add_command is original_add
+    assert base_click.Group.get_command is original_get
+    assert not hasattr(base_click.Group, "_aa_alias_patched")
+
+
+def test_parent_group_resolves_child_aliases_plain_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    """add_command_with_aliases registers hidden aliases on plain click parent groups."""
     mod = _reload_utils_click(monkeypatch, "none")
 
-    # Create a parent group using base click (simulating Litestar's main CLI)
     @base_click.group(name="main")
     def parent_group() -> None:
         pass
 
-    # Create child group with aliases (simulating database_group)
     @mod.group(name="database", aliases=("db",))
     def child_group() -> None:
         pass
 
-    # Add child to parent (this is what Litestar does)
-    parent_group.add_command(child_group)
+    mod.add_command_with_aliases(parent_group, child_group)
 
-    # Parent should resolve "db" to "database"
     ctx = base_click.Context(parent_group)
+    by_name = parent_group.get_command(ctx, "database")
     resolved = parent_group.get_command(ctx, "db")
 
+    assert by_name is not None
+    assert not by_name.hidden
     assert resolved is not None
     assert resolved.name == "database"
+    assert resolved.hidden is True
 
 
 def test_parent_group_resolves_child_aliases_old_rich_click(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parent group resolves aliases with old rich-click (< 1.9.0)."""
+    """add_command_with_aliases registers hidden aliases with old rich-click (< 1.9.0)."""
     mod = _reload_utils_click(monkeypatch, "old")
 
-    # Create a parent group using base click
     @base_click.group(name="main")
     def parent_group() -> None:
         pass
 
-    # Create child group with aliases
     @mod.group(name="database", aliases=("db",))
     def child_group() -> None:
         pass
 
-    parent_group.add_command(child_group)
+    mod.add_command_with_aliases(parent_group, child_group)
 
     ctx = base_click.Context(parent_group)
     resolved = parent_group.get_command(ctx, "db")
 
     assert resolved is not None
     assert resolved.name == "database"
+    assert resolved.hidden is True
+
+
+def test_add_command_with_aliases_does_not_double_wrap_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Alias copies are created before add_command so non-idempotent wrappers wrap once per command."""
+    mod = _reload_utils_click(monkeypatch, "none")
+    wrap_counts: dict[str, int] = {}
+
+    class WrappingGroup(base_click.Group):
+        def add_command(self, cmd: base_click.Command, name: Optional[str] = None) -> None:
+            if cmd.callback is not None:
+                original = cmd.callback
+                key = name or cmd.name or ""
+                wrap_counts[key] = getattr(original, "_wrap_depth", 0) + 1
+
+                def wrapped(*args: object, **kwargs: object) -> object:
+                    return original(*args, **kwargs)
+
+                wrapped._wrap_depth = wrap_counts[key]  # type: ignore[attr-defined]
+                cmd.callback = wrapped
+            super().add_command(cmd, name=name)
+
+    @base_click.group(cls=WrappingGroup, name="main")
+    def parent_group() -> None:
+        pass
+
+    @mod.group(name="database", aliases=("db",))
+    def child_group() -> None:
+        pass
+
+    mod.add_command_with_aliases(parent_group, child_group)
+
+    assert wrap_counts == {"database": 1, "db": 1}
 
 
 def test_alias_collision_last_wins(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,29 +282,20 @@ def test_non_aliased_command_lookup_still_works(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_new_rich_click_child_with_plain_click_parent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """New rich-click child group added to plain click parent group.
-
-    This validates the integration scenario where a child group using
-    new rich-click (with native alias support) is added to a parent group
-    that was created with plain click.
-    """
+    """New rich-click child group added to plain click parent group via add_command_with_aliases."""
     mod = _reload_utils_click(monkeypatch, "new")
 
-    # Create parent with plain click (simulating framework CLI)
     @base_click.group(name="main")
     def parent_group() -> None:
         pass
 
-    # Create child with new rich-click (native aliases)
     @mod.group(name="database", aliases=("db",))
     def child_group() -> None:
         pass
 
-    parent_group.add_command(child_group)
+    mod.add_command_with_aliases(parent_group, child_group)
 
     ctx = base_click.Context(parent_group)
-
-    # Should resolve both by name and alias
     by_name = parent_group.get_command(ctx, "database")
     by_alias = parent_group.get_command(ctx, "db")
 
@@ -273,6 +303,7 @@ def test_new_rich_click_child_with_plain_click_parent(monkeypatch: pytest.Monkey
     assert by_name.name == "database"
     assert by_alias is not None
     assert by_alias.name == "database"
+    assert by_alias.hidden is True
 
 
 def test_command_name_not_added_to_own_alias_mapping(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,7 +18,6 @@ import pytest
 from pytest import MonkeyPatch
 
 from advanced_alchemy.base import metadata_registry, orm_registry
-from advanced_alchemy.config.common import GenericSQLAlchemyConfig
 from advanced_alchemy.routing import reset_routing_context
 from advanced_alchemy.types import set_default_encryption_key
 from advanced_alchemy.types.file_object.registry import DEFAULT_BACKEND, storages
@@ -29,9 +28,6 @@ os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 
 def _reset_global_state() -> None:
     """Reset mutable global registries and context variables across tests."""
-    GenericSQLAlchemyConfig._SESSION_SCOPE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._ENGINE_APP_STATE_KEY_REGISTRY.clear()
-    GenericSQLAlchemyConfig._SESSIONMAKER_APP_STATE_KEY_REGISTRY.clear()
     metadata_registry.set(None, orm_registry.metadata)
     storages.set_default_backend(DEFAULT_BACKEND)
     set_default_encryption_key(None)

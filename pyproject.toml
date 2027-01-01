@@ -47,7 +47,7 @@ maintainers = [
 name = "advanced_alchemy"
 readme = "docs/PYPI_README.md"
 requires-python = ">=3.9"
-version = "1.13.0rc1"
+version = "1.13.0"
 
 [project.urls]
 Changelog = "https://advanced-alchemy.litestar.dev/latest/changelog"
@@ -76,7 +76,7 @@ duckdb = ["duckdb>=1.1.2", "duckdb-engine>=0.13.4", "pytz>=2024.2"]
 fastapi = ["fastapi>=0.115.3"]
 flask = ["flask-sqlalchemy>=3.1.1", "flask[async]"]
 fsspec = ["fsspec"]
-litestar = ["litestar>=2.23.0"]
+litestar = ["litestar>=2.25.0"]
 mssql-python = ["mssql-python ; python_version >= '3.10'"]
 nanoid = ["fastnanoid>=0.4.1"]
 obstore = ["obstore"]
@@ -88,7 +88,7 @@ psycopg2 = ["psycopg2-binary>=2.9.10", "alembic-postgresql-enum>=1.10.0"]
 pwdlib = ["pwdlib[argon2]"]
 pyodbc = ["pyodbc>=5.2.0"]
 pyotp = ["pyotp"]
-sanic = ["sanic", "sanic[ext]>=24.6.0"]
+sanic = ["sanic[ext]>=24.6.0"]
 shell = ["ipython", "click"]
 spanner = ["sqlalchemy-spanner>=1.11.0"]
 starlette = ["starlette"]
@@ -174,13 +174,13 @@ lint = [
   "types-cryptography",
   "types-passlib",
 ]
-litestar = ["litestar>=2.23.0", "httpx"]
+litestar = ["litestar>=2.25.0", "httpx"]
 mssql-python = ["mssql-python ; python_version >= '3.10'"]
 oracledb = ["oracledb>=2.4.1"]
 psycopg = ["psycopg[binary,pool]>=3.2.3", "alembic-postgresql-enum>=1.10.0"]
 psycopg2 = ["psycopg2-binary>=2.9.10", "alembic-postgresql-enum>=1.10.0"]
 pyodbc = ["pyodbc>=5.2.0"]
-sanic = ["sanic", "sanic-testing>=24.6.0", "sanic[ext]>=24.6.0"]
+sanic = ["sanic-testing>=24.6.0", "sanic[ext]>=24.6.0"]
 shell = ["ipython", "rich-click"]
 spanner = ["sqlalchemy-spanner>=1.11.0"]
 test = [
@@ -188,6 +188,7 @@ test = [
   "cattrs",
   "sqlmodel",
   "dishka ; python_version >= \"3.10\"",
+  "svcs ; python_version >= \"3.10\"",
   "dogpile.cache",
   "pydantic-extra-types",
   "numpy",
@@ -240,7 +241,7 @@ sqlite = [{ include-group = "aiosqlite" }]
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "1.13.0rc1"
+current_version = "1.13.0"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to v{new_version}"
@@ -333,7 +334,6 @@ omit = [
   "*/tests/*",
   "advanced_alchemy/alembic/templates/asyncio/env.py",
   "advanced_alchemy/alembic/templates/sync/env.py",
-  "advanced_alchemy/extensions/litestar/cli.py",
   "advanced_alchemy/alembic/commands.py",
   "advanced_alchemy/types.py",
   "advanced_alchemy/operations.py",
@@ -536,11 +536,6 @@ module = [
 [[tool.mypy.overrides]]
 follow_imports = "skip"
 ignore_missing_imports = true
-module = ["dishka", "dishka.*"]
-
-[[tool.mypy.overrides]]
-follow_imports = "skip"
-ignore_missing_imports = true
 module = ["pytest", "_pytest.*"]
 
 [[tool.mypy.overrides]]
@@ -594,10 +589,6 @@ module = "advanced_alchemy.base"
 warn_unused_ignores = false
 
 [[tool.mypy.overrides]]
-disallow_untyped_decorators = false
-module = "advanced_alchemy.extensions.litestar.cli"
-
-[[tool.mypy.overrides]]
 disable_error_code = "arg-type,no-any-return,no-untyped-def"
 disallow_untyped_decorators = false
 disallow_untyped_defs = false
@@ -623,7 +614,6 @@ exclude = [
 include = ["advanced_alchemy", "tools", "docs"]
 pythonVersion = "3.9"
 reportMissingTypeStubs = false
-reportPrivateImportUsage = false
 reportUnknownMemberType = false
 reportUnusedFunction = false
 strict = ["advanced_alchemy/**/*"]

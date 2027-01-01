@@ -36,7 +36,6 @@ EXPECTED_INVENTORY_NAMES = frozenset(
         "fsspec",
         "obstore",
         "dogpile_cache",
-        "dishka",
         "opentelemetry",
     }
 )
@@ -54,8 +53,8 @@ def _make_valid_inventory_bytes() -> bytes:
 
 
 def test_upstream_inventories_catalog_completeness() -> None:
-    """Verify all 21 upstream ecosystems are registered as frozen msgspec Structs."""
-    assert len(UPSTREAM_INVENTORIES) == 21
+    """Verify all upstream ecosystems are registered as frozen msgspec Structs."""
+    assert len(UPSTREAM_INVENTORIES) == len(EXPECTED_INVENTORY_NAMES)
     names = {target.name for target in UPSTREAM_INVENTORIES}
     assert names == EXPECTED_INVENTORY_NAMES
     by_name = {target.name: target for target in UPSTREAM_INVENTORIES}

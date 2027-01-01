@@ -373,15 +373,20 @@ async def test_async_backend_delete_non_existent(
     mock_async_session.commit.assert_awaited_once()  # Commit happens regardless
 
 
+@pytest.mark.parametrize("pass_store", [False, True])
 @pytest.mark.asyncio()
 async def test_async_backend_delete_all(
     async_backend: SQLAlchemyAsyncSessionBackend,
     mock_async_config: MagicMock,
     mock_session_model: type[SessionModelMixin],
     mock_async_session: MagicMock,
+    pass_store: bool,
 ) -> None:
-    """Test deleting all sessions."""
-    await async_backend.delete_all(store=Mock())
+    """Test deleting all sessions with or without an explicit store argument."""
+    if pass_store:
+        await async_backend.delete_all(store=Mock())
+    else:
+        await async_backend.delete_all()
 
     mock_async_session.execute.assert_awaited_once()
     call_args, _ = mock_async_session.execute.call_args
@@ -500,20 +505,25 @@ async def test_sync_backend_delete_wraps_sync_call(
         mock_delete_sync.assert_called_once_with(session_id)
 
 
+@pytest.mark.parametrize("pass_store", [False, True])
 @pytest.mark.asyncio()
 async def test_sync_backend_delete_all_wraps_sync_call(
     sync_backend: SQLAlchemySyncSessionBackend,
     mock_sync_config: MagicMock,
     mock_sync_session: MagicMock,
+    pass_store: bool,
 ) -> None:
-    """Test that sync backend's async delete_all() calls the internal _delete_all_sync."""
+    """Test that sync backend's async delete_all() accepts optional store and calls _delete_all_sync."""
     mock_sync_session = mock_sync_config.get_session.return_value
     mock_sync_session.__enter__.return_value = mock_sync_session
     mock_sync_session.__exit__.return_value = None
 
     mock_delete_all_sync = MagicMock()
     with patch.object(sync_backend, "_delete_all_sync", mock_delete_all_sync):
-        await sync_backend.delete_all()
+        if pass_store:
+            await sync_backend.delete_all(store=Mock())
+        else:
+            await sync_backend.delete_all()
         mock_delete_all_sync.assert_called_once()
 
 

@@ -4,6 +4,7 @@
 =============
 
 .. changelog:: 1.13.0
+    :date: 2027-01-01
 
     .. note::
         **1.13.0 upgrade notes**
@@ -28,11 +29,11 @@
           Flush pending changes in their original group before switching writers,
           or use separate sessions for each group.
         - On Python 3.10 and later, ``close_resets_only``, ``pagination_cursor_secret``,
-          ``pagination_cursor_ttl``, ``pagination_cursor_encrypted``, and ``encryption_key``
-          are keyword-only, so existing positional configuration calls keep working.
-          Python 3.9 has no keyword-only dataclass fields. There, pass
-          ``sync_session_class``, ``alembic_config``, ``routing_config``, and framework
-          options by keyword.
+          ``pagination_cursor_ttl``, ``pagination_cursor_encrypted``, ``encryption_key``,
+          ``disable_di``, and ``manage_lifespan`` are keyword-only, so existing
+          positional configuration calls keep working. Python 3.9 has no
+          keyword-only dataclass fields. There, pass ``sync_session_class``,
+          ``alembic_config``, ``routing_config``, and framework options by keyword.
         - On CockroachDB, use ``OnConflictUpsert.create_upsert()`` or
           ``create_upsert_many()`` for ``ON CONFLICT``. The ``MERGE`` builders
           now raise ``NotImplementedError`` for this dialect.
@@ -54,6 +55,199 @@
           ``count() > 0``. Subclasses or tests that override or mock ``count()``
           expecting ``exists()`` to call it should override or mock ``exists()``
           (or ``_execute()``) instead.
+        - The ``litestar`` optional extra now requires ``litestar>=2.25.0`` and
+          no longer installs ``click`` or ``litestar[cli]``.
+          Install ``advanced-alchemy[litestar,cli]`` (or ``click``) when using
+          ``litestar db`` CLI commands.
+        - :class:`~advanced_alchemy.extensions.litestar.plugins.init.plugin.SQLAlchemyInitPlugin`
+          now stores its connection-state mapping under
+          ``scope["state"]["_aa_connection_state"]`` rather than top-level
+          ``scope["_aa_connection_state"]``. Use
+          ``get_sqlalchemy_connection_state`` and
+          ``set_sqlalchemy_connection_state`` instead of reading ``scope`` directly.
+        - Newly initialized Alembic ``script.py.mako`` templates no longer wrap
+          ``upgrade()`` and ``downgrade()`` in ``autocommit_block()``, and
+          ``env.py`` templates preserve caller-supplied engines instead of
+          disposing them unconditionally.
+
+    .. change:: align Litestar extension with Litestar 2.25+ and 3.0 contracts
+        :type: feature
+        :issue: 855
+        :pr: 1016
+
+        Migrates :class:`~advanced_alchemy.extensions.litestar.plugins.SQLAlchemyPlugin`,
+        :class:`~advanced_alchemy.extensions.litestar.plugins.init.plugin.SQLAlchemyInitPlugin`,
+        and :class:`~advanced_alchemy.extensions.litestar.plugins.serialization.SQLAlchemySerializationPlugin`
+        from ``InitPluginProtocol`` to ``InitPlugin``, consolidates Litestar 2/3
+        feature detection into ``advanced_alchemy.extensions.litestar._compat``,
+        registers ``db_engine`` on the app scope with handler-scoped engine type
+        aliases on Litestar 3, imports ``State`` at runtime for DI provider
+        signatures, and preserves user-defined ``signature_namespace`` entries
+        while trimming unused names. Moves connection state under
+        ``scope["state"]["_aa_connection_state"]`` with a deepcopy-safe namespace
+        wrapper, converts ``SQLAlchemySessionCleanupMiddleware`` to an
+        ``ASGIMiddleware`` subclass with ``MiddlewareConstraints`` ordering before
+        ``CompressionMiddleware``, replaces class-level config key registries with
+        per-app deduplication in ``on_app_init``, offloads sync metadata creation
+        and engine disposal in ``SQLAlchemySyncConfig.lifespan`` via
+        ``sync_to_thread``, replaces global ``click.Group`` patching with
+        ``add_command_with_aliases``, aligns ``SQLAlchemyAsyncSessionBackend.delete_all``
+        and ``SQLAlchemySyncSessionBackend.delete_all`` with the base ``store``
+        parameter, narrows base64 decode handling with debug logging in
+        ``SQLAlchemyStore._decode_base64_value``, fixes OpenAPI titles on
+        ``sortOrder`` and ``searchIgnoreCase`` filter parameters, raises the
+        ``litestar`` extra to ``litestar>=2.25.0``, adds
+        ``disable_di`` and ``manage_lifespan`` options across the Litestar,
+        FastAPI, Starlette, Sanic, and Flask configs so external DI containers
+        can opt out of built-in session hooks and engine lifespan without
+        duplicate pools, documents container-agnostic external DI usage, and
+        adds bare no-Click and ``litestar@main`` CI checks.
+
+    .. change:: add AlembicCommands.use_connection() sync and async context manager
+        :type: feature
+        :pr: 1010
+
+        Adds :meth:`~advanced_alchemy.alembic.commands.AlembicCommands.use_connection`,
+        ``AlembicConnectionContext``, and ``AsyncAlembicCommands`` so programmatic
+        migrations can share an existing sync or async SQLAlchemy connection or
+        run safely inside an active asyncio event loop via
+        ``AsyncConnection.run_sync`` while restoring ``config.attributes["connection"]``
+        on exit.
+
+    .. change:: update foreign keys and relink relationships in mock repositories
+        :type: bugfix
+        :pr: 1015
+
+        Updates many-to-one foreign keys and parent relationships during
+        ``SQLAlchemyInMemoryStore.update()`` and adds
+        ``SQLAlchemyMultiStore.relink_relationships()`` so ``update()``,
+        ``update_many()``, ``upsert()``, ``get_and_update()``, and
+        ``get_or_upsert()`` on mock repositories keep foreign keys and
+        ``back_populates`` collections synchronized.
+
+    .. change:: raise DuplicateKeyError and stop masking KeyError in mock repositories
+        :type: bugfix
+        :pr: 1012
+
+        Narrows ``SQLAlchemyAsyncMockRepository.add()`` and
+        ``SQLAlchemySyncMockRepository.add()`` to catch only internal duplicate
+        store-key errors and raise
+        :class:`~advanced_alchemy.exceptions.DuplicateKeyError` (matching SQL
+        repositories) without masking unrelated ``KeyError`` failures or leaving
+        partial cascaded writes on error.
+
+    .. change:: resolve schema-qualified foreign keys in mock repositories
+        :type: bugfix
+        :pr: 1009
+
+        Rewrites ``SQLAlchemyMultiStore._set_relationships_for_fks()`` to resolve
+        many-to-one foreign keys directly from mapper relationships, fixing
+        ``KeyError`` failures on schema-qualified tables, cross-schema name
+        collisions, unmapped foreign-key targets, and polymorphic subclasses.
+
+    .. change:: support Litestar 3.0 DTO reflection and update examples
+        :type: feature
+        :pr: 1006
+
+        Parses ``@hybrid_property`` getter return types and setter parameters
+        without requiring typed ``self`` in
+        :class:`~advanced_alchemy.extensions.litestar.dto.SQLAlchemyDTO`, preserves
+        ``Empty`` annotations on untyped ``@property`` descriptors, and updates
+        Litestar examples to use ``JSONBody`` and
+        :class:`~advanced_alchemy.service.OffsetPagination`.
+
+    .. change:: support Litestar 3.0 DI providers and filter dependencies
+        :type: bugfix
+        :pr: 1005
+
+        Adds feature-detected Litestar 3 ``Provider`` and automatic
+        ``TypeDependency`` support to ``SQLAlchemyInitPlugin``,
+        ``create_service_dependencies``, and ``create_filter_dependencies``,
+        imports ``AsyncSession`` and ``Session`` at runtime for provider
+        signatures, omits ``sync_to_thread`` on async callables and generators,
+        and replaces ``functools.partial`` filter aggregates with plain annotated
+        functions.
+
+    .. change:: add progressive CLI shims and derive Alembic CLI options
+        :type: feature
+        :pr: 1004
+
+        Allows the ``alchemy`` and framework CLIs to run with ``click`` alone
+        while upgrading automatically when ``rich`` or ``rich-click`` is
+        installed, derives options for wrapped Alembic commands from
+        ``alembic.config.CommandLine._KWARGS_OPTS``, adds ``check_heads``,
+        ``splice``, and sequence ``depends_on`` support to ``AlembicCommands``,
+        and trims the ``cli`` extra to ``["click"]``.
+
+    .. change:: lazily load Litestar CLI dependencies and drop cli from litestar extra
+        :type: bugfix
+        :pr: 1003
+
+        Defers ``database_group`` construction and CLI console lookups in
+        ``advanced_alchemy.extensions.litestar`` until CLI commands or metadata
+        error logging run, fixes ``MissingDependencyError`` install hints, and
+        removes ``[cli]`` from the ``litestar`` optional extra.
+
+    .. change:: unescape Docutils text nodes in llms_txt and reject NUL bytes
+        :type: bugfix
+        :pr: 1000
+
+        Switches ``tools/sphinx_ext/llms_txt.py`` to ``node.astext()`` so
+        Docutils escaped-space sentinels do not emit literal NUL bytes in
+        ``llms-full.txt``, and adds NUL-byte checks to documentation artifact
+        verification.
+
+    .. change:: preserve total counts for empty pages on paginated model selects
+        :type: bugfix
+        :pr: 994
+
+        Reuses statement pagination detection on empty pages in
+        ``SQLAlchemyAsyncRepository.get_many_and_count()`` and
+        ``SQLAlchemySyncRepository.get_many_and_count()`` so window-mode queries
+        with manual ``limit()`` or ``offset()`` clauses return the matching row
+        total rather than ``0``.
+
+    .. change:: preserve caller-supplied engines in Alembic env.py templates
+        :type: bugfix
+        :pr: 993
+
+        Updates the default ``sync`` and ``asyncio`` Alembic ``env.py`` templates
+        to honor ``config.attributes["connection"]``, dispose only fallback
+        engines created locally, and detach pooled async migration connections
+        before closing transient event loops.
+
+    .. change:: remove autocommit_block from Alembic migration script templates
+        :type: bugfix
+        :pr: 991
+
+        Removes the top-level ``autocommit_block()`` wrapper from the default
+        ``sync`` and ``asyncio`` Alembic ``script.py.mako`` templates so new
+        migrations run transactionally and roll back DDL and DML failures cleanly.
+
+    .. change:: close Litestar request sessions on request exit
+        :type: bugfix
+        :pr: 989
+
+        Registers ``SQLAlchemySessionCleanupMiddleware`` to remove and close any
+        request-scoped SQLAlchemy session still attached when an ASGI request
+        exits before its terminal ``before_send`` event runs, shielding async
+        cleanup from task cancellation.
+
+    .. change:: honor search_escape_wildcards for startswith and endswith field filters
+        :type: bugfix
+        :pr: 987
+
+        Adds ``ComparisonFilter.escape_wildcards`` and forwards
+        ``search_escape_wildcards`` for ``startswith``, ``endswith``, and their
+        case-insensitive variants in ``build_field_filter()``.
+
+    .. change:: update CI workflows for CodSpeed benchmarks, PR automation, and contributor vouching
+        :type: misc
+        :pr: 984 985 935 1013
+
+        Runs CodSpeed benchmarks in CPU simulation mode on pull requests,
+        moves PR title and labeler checks off ``pull_request_target``, and adds
+        contributor vouching workflows.
 
     .. change:: harden SQLAlchemy cache keys, listeners, routing, filters, and aliased upserts
         :type: bugfix

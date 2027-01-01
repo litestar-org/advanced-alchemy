@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from advanced_alchemy.config import SQLAlchemyAsyncConfig as BaseAsyncConfig
 from advanced_alchemy.config import SQLAlchemySyncConfig as BaseSyncConfig
 from advanced_alchemy.exceptions import ImproperConfigurationError
-from advanced_alchemy.extensions.litestar._di import (
+from advanced_alchemy.extensions.litestar._compat import (
     HAS_LITESTAR_PROVIDER,
     DependencyProvider,
     create_dependency_provider,
@@ -738,7 +738,7 @@ def _create_order_by_filter_provider(
         sort_order: Annotated[
             SortOrderOrNone,
             QueryParameter(
-                title="Field to search",
+                title="Sort order",
                 name=alias_for("sort_order"),
             ),
         ] = sort_order_default,
@@ -876,7 +876,7 @@ def _create_statement_filters(  # noqa: C901, PLR0915
                 BooleanOrNone,
                 QueryParameter(
                     name=alias_for("search_ignore_case"),
-                    title="Search should be case sensitive",
+                    title="Ignore case when searching",
                 ),
             ] = config.get("search_ignore_case", False),
         ) -> SearchFilter:

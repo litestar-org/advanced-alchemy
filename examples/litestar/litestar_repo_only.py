@@ -1,18 +1,17 @@
-from __future__ import annotations
-
-import datetime as dt  # noqa: TC003
-from typing import Annotated, Optional
-from uuid import UUID  # noqa: TC003
+import datetime as dt
+from typing import Annotated, Any, Callable, Optional
+from uuid import UUID
 
 from litestar import Litestar
+from litestar import di as litestar_di
 from litestar.controller import Controller
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.handlers.http_handlers.decorators import delete, get, patch, post
 from litestar.params import JSONBody, PathParameter, QueryParameter
 from pydantic import BaseModel as _BaseModel
 from pydantic import TypeAdapter
 from sqlalchemy import ForeignKey
-from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from advanced_alchemy.base import UUIDAuditBase, UUIDBase
@@ -21,6 +20,17 @@ from advanced_alchemy.extensions.litestar.plugins import SQLAlchemyAsyncConfig, 
 from advanced_alchemy.filters import LimitOffsetFilter
 from advanced_alchemy.repository import SQLAlchemyAsyncRepository
 from advanced_alchemy.service import OffsetPagination
+
+_Provider: Optional[type[Any]] = getattr(litestar_di, "Provider", None)
+
+
+def _dependency(fn: Callable[..., Any], *, key: str, sync_to_thread: Optional[bool] = None) -> Any:
+    """Build a Litestar 3 ``Provider`` or Litestar 2 ``Provide``."""
+    if _Provider is not None:
+        return _Provider(fn, key=key, sync_to_thread=sync_to_thread)
+    if sync_to_thread is None:
+        return litestar_di.Provide(fn)
+    return litestar_di.Provide(fn, sync_to_thread=sync_to_thread)
 
 
 class BaseModel(_BaseModel):
@@ -32,8 +42,8 @@ class BaseModel(_BaseModel):
 class AuthorModel(UUIDBase):
     __tablename__ = "author"
     name: Mapped[str]
-    dob: Mapped[Optional[dt.date]]  # noqa: UP045
-    books: Mapped[list[BookModel]] = relationship(back_populates="author", lazy="noload")
+    dob: Mapped[Optional[dt.date]]
+    books: Mapped[list["BookModel"]] = relationship(back_populates="author", lazy="noload")
 
 
 class BookModel(UUIDAuditBase):
@@ -44,19 +54,19 @@ class BookModel(UUIDAuditBase):
 
 
 class Author(BaseModel):
-    id: UUID | None
+    id: Optional[UUID] = None
     name: str
-    dob: dt.date | None = None
+    dob: Optional[dt.date] = None
 
 
 class AuthorCreate(BaseModel):
     name: str
-    dob: dt.date | None = None
+    dob: Optional[dt.date] = None
 
 
 class AuthorUpdate(BaseModel):
-    name: str | None = None
-    dob: dt.date | None = None
+    name: Optional[str] = None
+    dob: Optional[dt.date] = None
 
 
 class AuthorRepository(SQLAlchemyAsyncRepository[AuthorModel]):
@@ -96,7 +106,7 @@ def provide_limit_offset_pagination(
 class AuthorController(Controller):
     """Author CRUD"""
 
-    dependencies = {"authors_repo": Provide(provide_authors_repo)}
+    dependencies = {"authors_repo": _dependency(provide_authors_repo, key="authors_repo")}
 
     @get(path="/authors")
     async def list_authors(
@@ -127,7 +137,10 @@ class AuthorController(Controller):
         await authors_repo.session.commit()
         return Author.model_validate(obj)
 
-    @get(path="/authors/{author_id:uuid}", dependencies={"authors_repo": Provide(provide_author_details_repo)})
+    @get(
+        path="/authors/{author_id:uuid}",
+        dependencies={"authors_repo": _dependency(provide_author_details_repo, key="authors_repo")},
+    )
     async def get_author(
         self,
         authors_repo: NamedDependency[AuthorRepository],
@@ -145,7 +158,7 @@ class AuthorController(Controller):
 
     @patch(
         path="/authors/{author_id:uuid}",
-        dependencies={"authors_repo": Provide(provide_author_details_repo)},
+        dependencies={"authors_repo": _dependency(provide_author_details_repo, key="authors_repo")},
     )
     async def update_author(
         self,
@@ -194,5 +207,11 @@ alchemy_config = SQLAlchemyAsyncConfig(
 app = Litestar(
     route_handlers=[AuthorController],
     plugins=[SQLAlchemyPlugin(config=alchemy_config)],
-    dependencies={"limit_offset": Provide(provide_limit_offset_pagination, sync_to_thread=False)},
+    dependencies={
+        "limit_offset": _dependency(
+            provide_limit_offset_pagination,
+            key="limit_offset",
+            sync_to_thread=False,
+        )
+    },
 )
